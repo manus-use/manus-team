@@ -91,7 +91,7 @@ export interface ParamPair {
 /** `/kanban workflow …` (workflows spec §10): the workflow files, a chat board's instances, and a start or its preview. */
 export type WorkflowCommand =
   | { verb: 'workflow list' }
-  | { verb: 'workflow instances'; all: boolean }
+  | { verb: 'workflow instances'; all: boolean; board?: string }
   | { verb: 'workflow show' | 'workflow archive'; instanceId: string }
   | { verb: 'workflow preview' | 'workflow start'; name: string; pairs: ParamPair[]; wake?: true; wakeRole?: string };
 
@@ -166,7 +166,7 @@ export const USAGE = {
   'board set': '/kanban board set <name> max_running <number|none>, or workspace <workspace|none>',
   'board archive': '/kanban board archive <name>',
   'workflow list': '/kanban workflow list',
-  'workflow instances': '/kanban workflow instances [all]',
+  'workflow instances': '/kanban workflow instances [all] [board:<name>]',
   'workflow show': '/kanban workflow show <instance>',
   'workflow preview': '/kanban workflow preview <name> key=value ...',
   'workflow start': '/kanban workflow start <name> key=value ...',
@@ -586,10 +586,22 @@ function parseWorkflow(text: string, mentions: readonly string[]): ParsedKanban 
     case 'list':
       return words(rest, 0) === undefined ? usage('workflow list') : { ok: true, command: { verb: 'workflow list' } };
     case 'instances': {
-      const w = words(rest, 0) ?? words(rest, 1);
-      const all = w?.[0]?.toLowerCase();
-      if (w === undefined || (all !== undefined && all !== 'all')) return usage('workflow instances');
-      return { ok: true, command: { verb: 'workflow instances', all: all === 'all' } };
+      // At most `all` and a `board:<name>`, one token, in either order, as task list takes them (workflows spec §19.5).
+      const w = rest.trim() === '' ? [] : rest.trim().split(/\s+/);
+      if (w.length > 2) return usage('workflow instances');
+      let all = false;
+      let board: string | undefined;
+      for (const word of w) {
+        const named = /^board:(.*)$/i.exec(word);
+        if (named !== null) {
+          if (board !== undefined || named[1] === '' || named[1] === undefined) return usage('workflow instances');
+          board = named[1];
+          continue;
+        }
+        if (all || word.toLowerCase() !== 'all') return usage('workflow instances');
+        all = true;
+      }
+      return { ok: true, command: { verb: 'workflow instances', all, ...(board === undefined ? {} : { board }) } };
     }
     case 'show':
     case 'archive': {

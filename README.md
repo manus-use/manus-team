@@ -956,7 +956,7 @@ typed without `task`, such as `/kanban new`, is an unknown command.
 | `/kanban board set <name> max_running <number\|none>`, or `workspace <workspace\|none>` | operate: the board's own limit, inside `kanban.max_running`, or its tasks' default workspace; `none` clears either |
 | `/kanban board archive <name>` | operate: refused while any of its tasks is open, in review or blocked; never `default` |
 | `/kanban workflow list` | talk: the workflow files, each with its params, and each broken one with why |
-| `/kanban workflow instances [all]` | talk: this chat's board's instances, running and blocked ones unless `all` |
+| `/kanban workflow instances [all] [board:<name>]` | talk: this chat's board's instances, or a named board's, running and blocked ones unless `all` |
 | `/kanban workflow show <instance>` | talk: one instance, its steps' tasks in order, and its related tasks apart |
 | `/kanban workflow preview <name> key=value ...` | talk: what a start would make, one line a task; makes nothing |
 | `/kanban workflow start <name> key=value ...` | operate: makes every task of the workflow at once, on this chat's board; this chat hears each |

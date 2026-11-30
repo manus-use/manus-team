@@ -1441,7 +1441,7 @@ would make, with each task's parents and gates, and makes nothing. Anyone allowe
 
 ```
 /kanban workflow list                 # the workflow files: name, description, params
-/kanban workflow instances [all]      # this chat's board's instances: running and blocked unless all
+/kanban workflow instances [all] [board:<name>]  # this chat's board's instances, or a named board's: running and blocked unless all
 /kanban workflow show w_…             # one instance: its steps' tasks, and its related tasks apart
 /kanban workflow archive w_…          # archive every task of it
 ```
