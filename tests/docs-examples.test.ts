@@ -13,12 +13,14 @@ import { CronService } from '../src/cron/service.js';
 import { CronTokens } from '../src/cron/tokens.js';
 import { CronApi } from '../src/cron/worker.js';
 import { bindSession } from '../src/db/bindings.js';
-import { eventsOf, subscriptionsOf } from '../src/db/kanban-read.js';
+import { claim, closeRun } from '../src/db/kanban.js';
+import { eventsOf, getTask, membersOf, parentsOf, pendingOf, subscriptionsOf } from '../src/db/kanban-read.js';
 import { migrate, openDb, type Db } from '../src/db/open.js';
 import { notePerson } from '../src/db/people.js';
 import { createSession } from '../src/db/sessions.js';
 import { createTurn, setTurnState } from '../src/db/turns.js';
 import { parseKanban } from '../src/kanban/chat-parse.js';
+import { renderStarted } from '../src/kanban/chat-render.js';
 import { spawnGate } from '../src/kanban/gates.js';
 import { writeMtShim } from '../src/kanban/shim.js';
 import { KanbanService } from '../src/kanban/service.js';
@@ -34,7 +36,7 @@ import { loadTeam, type Team } from '../src/team.js';
 import type { BindingKey, InboundMessage } from '../src/types.js';
 import { NOW } from './helpers/cron.js';
 import { ManualClock, SCHEMA_DIR, testDb, type TestDb } from './helpers/db.js';
-import { ALICE, VIA } from './helpers/kanban.js';
+import { ALICE, VIA, claimantFor } from './helpers/kanban.js';
 
 /**
  * The examples in the docs, kept correct: docs/examples.md, and the workflow
@@ -62,6 +64,10 @@ const EXPECTED_MARKERS = [
   'workflow onboarding',
   'workflow multi-service-change',
   'workflow triage-and-route',
+  'workflow dependency-exposure',
+  'start dependency-exposure chat',
+  'start dependency-exposure terminal',
+  'show dependency-exposure started',
   'config services',
   'role.md triage',
   'kanban-agent start-workflow',
@@ -369,9 +375,9 @@ describe('the examples are all there, and marked', () => {
     expect(text.includes('\u2014')).toBe(false);
   });
 
-  it('links docs/examples.md from the guide, twice, and the README', () => {
+  it('links docs/examples.md from the guide, three times, and the README', () => {
     const guide = readFileSync(join(REPO, 'docs/kanban-guide.md'), 'utf8');
-    expect(guide.match(/\(examples\.md(#[^)]*)?\)/g)?.length).toBe(2);
+    expect(guide.match(/\(examples\.md(#[^)]*)?\)/g)?.length).toBe(3);
     expect(readFileSync(join(REPO, 'README.md'), 'utf8')).toMatch(/\(docs\/examples\.md\)/);
   });
 });
@@ -458,7 +464,100 @@ describe('/kanban workflow start and preview', () => {
         n += 1;
       }
     }
-    expect(n).toBe(2);
+    expect(n).toBe(3);
+  });
+});
+
+describe('the aggregate step of docs/examples.md, workflow 7', () => {
+  const START = { project: 'web', advisory: 'CVE-2026-1234' };
+  const PACKAGES = ['lodash@4.17.20', 'minimist@1.2.5', 'qs@6.5.2'];
+
+  /** A started dependency-exposure, on the examples' home, and a way to finish its tasks as a run would. */
+  function started(key: string) {
+    const h = docHome.get('docs/examples.md') as Home;
+    const service = boardService(h);
+    const r = service.startWorkflow({ workflow: 'dependency-exposure', params: { from: 'json', params: START }, idempotencyKey: key, createdBy: ALICE, createdVia: VIA, board: 'default' });
+    if (!r.ok) throw new Error(r.message);
+    const id = r.instance.instanceId;
+    const done = async (taskId: string, metadata: Record<string, unknown> = {}): Promise<void> => {
+      const c = claim(h.db, { taskId, claimant: claimantFor(h.db, taskId, { roleWorkspace: 'worker' }), workspaces: new Set(h.team.workspaces.keys()) }, NOW);
+      if (!c.ok) throw new Error(`${c.code}: ${c.message}`);
+      const d = await service.complete(taskId, { kind: 'run', runId: c.run.runId }, { summary: 'checked', metadata });
+      if (!d.ok) throw new Error(`${d.code}: ${d.message}`);
+      closeRun(h.db, c.run.runId, NOW);
+    };
+    const step = (name: string) => membersOf(h.db, id).filter((m) => m.step === name).map((m) => m.taskId);
+    return { h, r, id, done, step };
+  }
+
+  it('starts with the inventory alone, replies and shows the four steps it waits on as documented', async () => {
+    const { h, r, id } = started('agg-show');
+    expect(r.tasks.map((t) => getTask(h.db, t.taskId)?.title)).toEqual(['List the dependencies of web']);
+    expect(r.waiting).toEqual(['exposure', 'summarise', 'patch', 'report']);
+    const reply = renderStarted(
+      {
+        instance: { instanceId: id, name: 'dependency-exposure', board: r.instance.board },
+        tasks: r.tasks.map((t) => ({ taskId: t.taskId, title: t.task.title, assignee: 'worker', assigneeKind: 'role' as const })),
+        count: r.tasks.length,
+        people: false,
+        waiting: r.waiting?.length ?? 0,
+      },
+      'thread',
+      (a) => `role ${a.name}`,
+    );
+    const text = readFileSync(join(REPO, 'docs/examples.md'), 'utf8');
+    const quoted = text
+      .slice(text.indexOf('### 7. dependency-exposure'))
+      .split('\n')
+      .filter((l) => l.startsWith('> ') && /dependency-exposure|List the dependencies of web|more steps are made|This thread hears when/.test(l))
+      .slice(0, 4)
+      .map((l) => l.slice(2));
+    expect(reply.replaceAll(id, 'w_…').replace(/k_[a-z0-9]+/g, 'k_…').split('\n')).toEqual(quoted);
+    const b = (blocks.get('docs/examples.md') ?? []).find((x) => x.marker === 'show dependency-exposure started') as Block;
+    const shown = await h.mt(['kanban', 'workflow', 'show', id]);
+    expect(shown.code, shown.err).toBe(0);
+    // The step lines, without the tasks under them, whose ids are this start's.
+    expect(shown.out.split('\n').filter((l) => /^\S/.test(l) && /^[▶⏳✓⏭↪]/u.test(l)).map((l) => l.trimEnd())).toEqual(b.body.split('\n'));
+  });
+
+  it("is linked to the guide's aggregate step, from the README and from the example, by an anchor that resolves", () => {
+    const heading = "#### Branching on a fan-out's results: an aggregate step";
+    expect(readFileSync(join(REPO, 'docs/kanban-guide.md'), 'utf8').split('\n')).toContain(heading);
+    // GitHub's anchor for the heading.
+    const anchor = heading.replace(/^#+ /, '').toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replace(/ /g, '-');
+    expect(anchor).toBe('branching-on-a-fan-outs-results-an-aggregate-step');
+    expect(readFileSync(join(REPO, 'docs/examples.md'), 'utf8')).toContain(`(kanban-guide.md#${anchor})`);
+    expect(readFileSync(join(REPO, 'README.md'), 'utf8')).toContain(`(docs/kanban-guide.md#${anchor})`);
+  });
+
+  it('fans out over the inventory, joins in summarise, and patches only what summarise lists', async () => {
+    const { h, done, step } = started('agg-exposed');
+    await done(step('inventory')[0] ?? '', { packages: PACKAGES });
+    const checks = step('exposure');
+    expect(checks.map((t) => getTask(h.db, t)?.title)).toEqual(PACKAGES.map((p) => `Check ${p} against CVE-2026-1234`));
+    for (const t of checks) await done(t);
+    const summarise = step('summarise')[0] ?? '';
+    // The aggregate is linked to every check: each one's handoff reaches its prompt.
+    expect(parentsOf(h.db, summarise).map((p) => p.taskId).sort()).toEqual([...checks].sort());
+    await done(summarise, { exposed: ['lodash@4.17.20'], 'any-exposed': true });
+    const patches = step('patch');
+    expect(patches.map((t) => getTask(h.db, t)?.title)).toEqual(['Patch lodash@4.17.20 in web for CVE-2026-1234']);
+    expect(step('report')).toEqual([]);
+    await done(patches[0] ?? '');
+    const report = step('report')[0] ?? '';
+    expect(parentsOf(h.db, report).map((p) => p.taskId).sort()).toEqual([patches[0], summarise].sort());
+  });
+
+  it('skips patch when summarise finds nothing exposed, and makes report linked to summarise', async () => {
+    const { h, id, done, step } = started('agg-clean');
+    await done(step('inventory')[0] ?? '', { packages: PACKAGES });
+    for (const t of step('exposure')) await done(t);
+    const summarise = step('summarise')[0] ?? '';
+    await done(summarise, { exposed: [], 'any-exposed': false });
+    expect(pendingOf(h.db, id).find((p) => p.step === 'patch')).toMatchObject({ state: 'skipped', reason: { by: 'when', why: 'summarise.any-exposed is false' } });
+    expect(step('patch')).toEqual([]);
+    const report = step('report')[0] ?? '';
+    expect(parentsOf(h.db, report).map((p) => p.taskId)).toEqual([summarise]);
   });
 });
 

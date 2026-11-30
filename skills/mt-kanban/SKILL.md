@@ -48,7 +48,9 @@ ends without a report is nudged, then retried or blocked: never leave it to that
 a branch and commit, document links, task ids), and what is left, naming the follow-up that holds
 it. Put structured facts in "metadata". When your task's outcome names outputs, report each as a
 top-level key of "metadata", of the type it names; a completion without them is refused, and you
-report again in the same run. A good `mt kanban complete`:
+report again in the same run. A task after a fan-out whose outputs sum up its items reads every
+parent's handoff, with `mt kanban show` for any the prompt leaves out, and reports the summary
+from them, without redoing the items' work. A good `mt kanban complete`:
 
 ```json
 {"summary": "Wrote notes/contracts.md: 14 contracts, 3 renewing before March. Left: contracts/2026/acme.pdf and brill.pdf are scans with no text, so they are not in it.", "metadata": {"files": ["notes/contracts.md"], "unread": 2}}

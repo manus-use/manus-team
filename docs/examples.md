@@ -467,6 +467,116 @@ step open until the decision is written down. It starts a workflow, not a graph 
 `mt kanban apply-dag`, because a started workflow brings its file's gates, here the draft's, and
 `apply-dag` from a run takes none.
 
+### 7. dependency-exposure
+
+Use it when a project's dependencies are checked against one advisory: list them, check each at
+once, then patch only the exposed ones, and report either way.
+
+No condition reads a fan-out step, as each of its items has a result of its own, and no fan-out
+runs over another's items. So the checks' results are gathered by an **aggregate step**,
+`summarise`: a plain step whose parent is the fan-out, so it waits for every check, and whose
+run reads their handoffs and reports one summary. The patch step's `when` and its fan-out read
+that summary. The guide's section 12 says more, in [Branching on a fan-out's results: an
+aggregate step](kanban-guide.md#branching-on-a-fan-outs-results-an-aggregate-step).
+
+<!-- example: workflow dependency-exposure -->
+```yaml
+description: List a project's dependencies, check each against an advisory, then patch the exposed ones and report
+params:
+  project:  { required: true, description: "the project's directory in the worker's workspace" }
+  advisory: { required: true, description: "the advisory to check against, such as a CVE id" }
+steps:
+  inventory:
+    title: List the dependencies of {{project}}
+    assignee: worker
+    outcome: every dependency of {{project}}, direct or not, one item each as name@version
+    outputs:
+      packages: { list: string, max: 50 }
+  exposure:
+    parents: [inventory]
+    for_each: { step: inventory, output: packages }
+    title: Check {{item}} against {{advisory}}
+    assignee: worker
+    outcome: the summary says whether this dependency is exposed to {{advisory}}, and why
+  summarise:
+    parents: [exposure]
+    title: Sum up which dependencies of {{project}} are exposed to {{advisory}}
+    assignee: worker
+    body: >
+      Each exposure check is a parent of this task: read every one's handoff, with
+      mt kanban show for any the prompt leaves out. Do not check again.
+    outcome: exposed lists the exposed items as name@version, any-exposed says whether there are any
+    outputs:
+      exposed: { list: string, max: 50 }
+      any-exposed: boolean
+  patch:
+    parents: [summarise]
+    when:
+      - { step: summarise, output: any-exposed, is: true }
+    for_each: { step: summarise, output: exposed }
+    title: Patch {{item}} in {{project}} for {{advisory}}
+    assignee: worker
+    verify: the tests of {{project}} pass
+  report:
+    parents: [patch, summarise]
+    title: Report on {{advisory}} for {{project}}
+    assignee: worker
+    reviewer: { role: reviewer }
+    outcome: one page on what was exposed and what was patched, or that nothing was
+```
+
+Start it from chat:
+
+<!-- example: start dependency-exposure chat -->
+```
+/kanban workflow start dependency-exposure project=web advisory=CVE-2026-1234
+```
+
+or from a terminal:
+
+<!-- example: start dependency-exposure terminal -->
+```
+$ mt workflow check dependency-exposure
+dependency-exposure: ok, 5 steps (1 always, 4 on results, 0 handlers); params: project (required), advisory (required)
+  inventory: always
+  exposure: per item of inventory.packages
+  summarise: when its parents are settled
+  patch: per item of summarise.exposed, when summarise.any-exposed is true
+  report: when its parents are settled
+$ mt kanban workflow start dependency-exposure --param project=web --param advisory=CVE-2026-1234 --key exposure-web-1234
+```
+
+What happens: the start makes one task, the inventory, and keeps the other four steps in the
+instance's plan until the results they read are in:
+
+> Started dependency-exposure as `w_…`, 1 task:
+> - `k_…` List the dependencies of web, for role worker
+> 4 more steps are made as results come: `/kanban workflow show w_…` follows them.
+> This thread hears when each task is done, needs review, has changes requested, blocks, is retried after a failure, gives up or is stranded.
+
+`/kanban workflow show w_…` then lists every step, and what each waits for:
+
+<!-- example: show dependency-exposure started -->
+```
+▶ inventory: running
+⏳ exposure: waiting for inventory
+⏳ summarise: waiting for exposure
+⏳ patch: waiting for summarise
+⏳ report: waiting for patch, summarise
+```
+
+When `worker` reports `packages`, one check is made an item, all at once. `summarise` is made
+once every check is through, linked to each, so every check's handoff reaches it: up to 20 in
+its prompt, and all of them in `mt kanban show`. It reports `exposed` and `any-exposed`. With `any-exposed` true, one patch is made an
+item of `exposed`, and `report` waits for them all; with it false, `patch` is skipped, said in
+the thread, and `report` is made at once, linked past it to `summarise`. Either way `report`
+reads the summary, and the `reviewer` role reviews it.
+
+**The pattern:** an aggregate step. A plain step after a fan-out turns its many results into
+one, which a `when` and a second fan-out can read. It costs one more agent run an instance. The
+`when` on `patch` is there for its notice: an empty `exposed` would skip the step too, but
+"summarise.any-exposed is false" says why.
+
 ## Part 2: cron jobs
 
 A cron job is a schedule, a role and a prompt. At each time the gateway opens a fresh session of
