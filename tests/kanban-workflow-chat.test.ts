@@ -342,6 +342,27 @@ describe('/kanban workflow list, instances, show and archive', () => {
     expect((await chat.run('workflow show w_none', message(TEAM), TEAM)).text).toBe('Not done: no workflow instance w\\_none');
   });
 
+  it('lists another board\'s instances with board:, the chat\'s own unchanged', async () => {
+    createBoard(t.db, 'research', 'lark:on_owner', NOW);
+    await chat.run('board use research', message(TEAM), TEAM);
+    const id = instanceOf((await chat.run(START, message(TEAM), TEAM)).text);
+    await chat.run('board use default', message(TEAM), TEAM);
+    expect((await chat.run('workflow instances', message(TEAM), TEAM)).text).toBe(
+      'No running or blocked workflow instances. `/kanban workflow instances all` shows done and archived ones too.',
+    );
+    const listed = (await chat.run('workflow instances board:research', message(TEAM, { sender: GUEST }), TEAM)).text;
+    expect(listed).toMatch(new RegExp(`^Workflow instances on board \\*\\*research\\*\\*:\\n- \`${id}\` \\*\\*vendor-eval\\*\\* running`));
+    expect((await chat.run('workflow instances all board:research', message(TEAM), TEAM)).text).toContain(id);
+    expect((await chat.run('workflow instances board:nowhere', message(TEAM), TEAM)).text).toBe('Not done: there is no board nowhere');
+  });
+
+  it('says how to see an empty named board\'s finished instances', async () => {
+    createBoard(t.db, 'research', 'lark:on_owner', NOW);
+    expect((await chat.run('workflow instances board:research', message(TEAM), TEAM)).text).toBe(
+      'No running or blocked workflow instances on board **research**. `/kanban workflow instances all board:research` shows done and archived ones too.',
+    );
+  });
+
   it("names an instance's board in show when it is not the chat's", async () => {
     createBoard(t.db, 'research', 'lark:on_owner', NOW);
     await chat.run('board use research', message(TEAM), TEAM);

@@ -1816,6 +1816,15 @@ list its tasks. The list now takes a board:
 - **`all`** keeps its meaning, every status, on the named board, and a filter its own.
 - **The terminal** is unchanged: `mt kanban task list` has `--board` already (kanban spec §16.5).
 
+*Amended on 2026-11-30.* **`/kanban workflow instances [all] [board:<name>]`** takes the same
+token, by the same rules: at most `all` and one `board:<name>`, in either order, the usage line
+otherwise; talk tier; the chat's own board unchanged; a board that does not exist refused `there is
+no board vi`, an archived one listed. Given by `board:`, the board is named in the header even when
+it is `default`, and the empty answer's hint carries it, ``No running or blocked workflow instances
+on board **vi**. `/kanban workflow instances all board:vi` shows done and archived ones too.``
+Without `board:`, the answer is today's, word for word. The terminal's `mt kanban workflow instances
+--board` is unchanged.
+
 ### 19.6 The cases
 
 - **A board created after the gateway started**: the file is usable at its next start, as it is

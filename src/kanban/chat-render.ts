@@ -1195,16 +1195,27 @@ export function membersDone(s: { status: string; done: number; total: number }):
   return `${s.done} of ${s.total} ${s.status === 'archived' ? 'finished' : 'done'}`;
 }
 
-/** `/kanban workflow instances [all]` (workflows spec §10): the board's instances, newest first, at most 30 lines. */
+/** `/kanban workflow instances [all] [board:<name>]` (workflows spec §10, §19.5): the board's instances, newest first, at most 30 lines. */
 export function renderInstances(
   summaries: readonly { instance: { instanceId: string; name: string | null; createdBy: string; createdAt: number }; status: string; done: number; total: number; blocked: number }[],
-  opts: { board: string; all: boolean; total: number; read: number; nameOf: (principal: string) => string | undefined },
+  opts: {
+    board: string;
+    all: boolean;
+    total: number;
+    read: number;
+    nameOf: (principal: string) => string | undefined;
+    /** Named by `board:`: the board is always said, and the hint carries it, so it works as typed. */
+    named?: boolean;
+  },
 ): string {
-  const on = opts.board === DEFAULT_BOARD ? '' : ` on board **${label(opts.board)}**`;
+  const on = opts.board === DEFAULT_BOARD && opts.named !== true ? '' : ` on board **${label(opts.board)}**`;
+  const again = opts.named === true ? ` board:${opts.board}` : '';
   const past = opts.total > opts.read ? [`Only the ${opts.read} newest are read; an older instance is shown by its id, with \`/kanban workflow show\`.`] : [];
   if (summaries.length === 0) {
     return [
-      opts.all ? `No workflow instances${on}.` : `No running or blocked workflow instances${on}. \`/kanban workflow instances all\` shows done and archived ones too.`,
+      opts.all
+        ? `No workflow instances${on}.`
+        : `No running or blocked workflow instances${on}. \`/kanban workflow instances all${again}\` shows done and archived ones too.`,
       ...past,
     ].join('\n');
   }

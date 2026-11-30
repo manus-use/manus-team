@@ -26,6 +26,9 @@ describe('/kanban workflow', () => {
     expect(parseKanban('workflow list')).toEqual({ ok: true, command: { verb: 'workflow list' } });
     expect(parseKanban('workflow instances')).toEqual({ ok: true, command: { verb: 'workflow instances', all: false } });
     expect(parseKanban('workflow instances ALL')).toEqual({ ok: true, command: { verb: 'workflow instances', all: true } });
+    expect(parseKanban('workflow instances board:vi')).toEqual({ ok: true, command: { verb: 'workflow instances', all: false, board: 'vi' } });
+    expect(parseKanban('workflow instances all board:vi')).toEqual({ ok: true, command: { verb: 'workflow instances', all: true, board: 'vi' } });
+    expect(parseKanban('workflow instances BOARD:vi all')).toEqual({ ok: true, command: { verb: 'workflow instances', all: true, board: 'vi' } });
     expect(parseKanban('workflow show w_abc')).toEqual({ ok: true, command: { verb: 'workflow show', instanceId: 'w_abc' } });
     expect(parseKanban('workflow archive w_abc')).toEqual({ ok: true, command: { verb: 'workflow archive', instanceId: 'w_abc' } });
     expect(parseKanban('workflow preview vendor-eval topic=logs')).toEqual({
@@ -48,13 +51,13 @@ describe('/kanban workflow', () => {
 
   it('lists its verbs with none or an unknown one, and gives the usage of a verb missing its argument', () => {
     const takes =
-      '`/kanban workflow` takes `/kanban workflow list`, `/kanban workflow instances [all]`, `/kanban workflow show <instance>`, ' +
+      '`/kanban workflow` takes `/kanban workflow list`, `/kanban workflow instances [all] [board:<name>]`, `/kanban workflow show <instance>`, ' +
       '`/kanban workflow preview <name> key=value ...`, `/kanban workflow start <name> key=value ...`, `/kanban workflow archive <instance>`.';
     expect(parseKanban('workflow')).toEqual({ ok: false, usage: takes });
     expect(parseKanban('workflow run x')).toEqual({ ok: false, usage: takes });
     expect(parseKanban('workflow start')).toEqual({ ok: false, usage: 'Usage: `/kanban workflow start <name> key=value ...`' });
     expect(parseKanban('workflow show')).toEqual({ ok: false, usage: 'Usage: `/kanban workflow show <instance>`' });
-    expect(parseKanban('workflow instances some')).toEqual({ ok: false, usage: 'Usage: `/kanban workflow instances [all]`' });
+    expect(parseKanban('workflow instances some')).toEqual({ ok: false, usage: 'Usage: `/kanban workflow instances [all] [board:<name>]`' });
     expect(parseKanban('workflow list x')).toEqual({ ok: false, usage: 'Usage: `/kanban workflow list`' });
   });
 });

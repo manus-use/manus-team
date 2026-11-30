@@ -520,8 +520,17 @@ export class KanbanChat {
         });
       }
       case 'workflow instances': {
-        const r = service.instances(board.name, command.all);
-        return renderInstances(r.instances, { board: board.name, all: command.all, total: r.total, read: r.read, nameOf });
+        // A board named by `board:`, archived ones included, the chat's own unchanged, as task list's (workflows spec §19.5).
+        let on = board.name;
+        let named = false;
+        if (command.board !== undefined) {
+          const found = service.boardNamed(command.board);
+          if (found === undefined) return refused({ ok: false, code: 'unknown_board', message: `there is no board ${visible(command.board)}` });
+          on = found.name;
+          named = true;
+        }
+        const r = service.instances(on, command.all);
+        return renderInstances(r.instances, { board: on, all: command.all, total: r.total, read: r.read, nameOf, named });
       }
       case 'workflow show': {
         const r = service.instance(command.instanceId);
