@@ -1454,9 +1454,10 @@ one is made with them. `/kanban task show` of one says which instance and step i
 
 ### A step that decides
 
-A workflow has no conditions: every step becomes tasks at the start. One that must branch has a
-**deciding step**, whose agent reads its parents' handoffs, decides, and then makes the tasks of
-the branch it chose, with `mt kanban create`, by starting another workflow with `mt kanban
+A workflow may branch on what a step reports: a `when` makes or skips a step by a declared
+output, as [Routing on results](#routing-on-results) says. A branch that rests on judgement no
+declared output captures still goes to a **deciding step**, whose agent reads its parents'
+handoffs, decides, and then makes the tasks of the branch it chose, with `mt kanban create`, by starting another workflow with `mt kanban
 start-workflow`, or with a graph of its own, `mt kanban apply-dag`. A gate on that step, such as
 `test -s decision.md`, holds it until the decision is written down:
 

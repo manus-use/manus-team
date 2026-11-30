@@ -371,8 +371,10 @@ items joined by `, `.
 Use it as the front door for requests: one agent reads each request and routes it, starting the
 workflow that fits, or handing it to a person when none does.
 
-A workflow has no conditions, so the branch is the deciding agent's: its run starts a workflow
-with `mt kanban start-workflow`, or creates a task with `mt kanban create`. The rules it follows
+A workflow can branch on a step's declared outputs, with `when` (the guide's [Routing on
+results](kanban-guide.md#routing-on-results)), but a request's kind is a judgement no output
+captures well, so here the branch is the deciding agent's: its run starts a workflow with
+`mt kanban start-workflow`, or creates a task with `mt kanban create`. The rules it follows
 live in its role. An excerpt of `roles/triage/role.md`:
 
 <!-- example: role.md triage -->
