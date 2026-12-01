@@ -891,7 +891,8 @@ tasks and their links at once, as one instance, `w_…`, or none of them; `/kanb
 preview` shows what a start would make. A step may declare `outputs`, which its run reports, and
 the steps after it can be made or skipped by them (`when`), fanned out over a result's list
 (`for_each: { step, output }`), or handed to a handler when it blocks or gives up; section 12 of
-the guide has the file. Params, and results, never reach a gate. `mt workflow check` checks the files, and the gateway says at startup which
+the guide has the file. To branch on a fan-out's results, sum them up first in an [aggregate
+step](docs/kanban-guide.md#branching-on-a-fan-outs-results-an-aggregate-step). Params, and results, never reach a gate. `mt workflow check` checks the files, and the gateway says at startup which
 are usable, a file whose `board` is missing or archived among the unusable; a broken one does not
 stop it. At the terminal, `mt kanban workflow preview … --json` writes the DAG a start would make
 as a file, which `mt kanban workflow apply` makes, with `--dry-run` to check it first; an agent

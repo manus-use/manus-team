@@ -1338,8 +1338,8 @@ recommend one; draft, review, publish. A **workflow** is that graph written once
 the gateway's host, and started as often as needed. **Starting** it makes one **instance**,
 `w_…`: every task and every link of the graph, at once, in one go, or none of them.
 
-Six workflows ready to copy, from a weekly report to a triage step that routes requests, are in
-[examples.md](examples.md), part 1.
+Seven workflows ready to copy, from a weekly report to a triage step that routes requests and a
+dependency check that branches on its fan-out's results, are in [examples.md](examples.md), part 1.
 
 ### The file
 
@@ -1454,9 +1454,10 @@ one is made with them. `/kanban task show` of one says which instance and step i
 
 ### A step that decides
 
-A workflow has no conditions: every step becomes tasks at the start. One that must branch has a
-**deciding step**, whose agent reads its parents' handoffs, decides, and then makes the tasks of
-the branch it chose, with `mt kanban create`, by starting another workflow with `mt kanban
+A workflow may branch on what a step reports: a `when` makes or skips a step by a declared
+output, as [Routing on results](#routing-on-results) says. A branch that rests on judgement no
+declared output captures still goes to a **deciding step**, whose agent reads its parents'
+handoffs, decides, and then makes the tasks of the branch it chose, with `mt kanban create`, by starting another workflow with `mt kanban
 start-workflow`, or with a graph of its own, `mt kanban apply-dag`. A gate on that step, such as
 `test -s decision.md`, holds it until the decision is written down:
 
@@ -1619,6 +1620,57 @@ its tasks one by one is not a cancel, as each archive is decided on. A routing t
 said once in the thread and tried again by the gateway; `mt kanban workflow reconcile w_…` tries
 it now. `preview --json` refuses a file that uses these keys, and `apply` a DAG labelled with
 one: only a start keeps their checks and routes.
+
+#### Branching on a fan-out's results: an aggregate step
+
+**No condition reads a fan-out step**: each of its items has a result of its own, so "exposure
+found something" has no one value, and the check refuses a `when`, a `for_each` or a
+`{{step.output}}` that names one (spec §3, §6). **Nor does a fan-out run over another fan-out's
+items**, and items are never paired one to one across two fan-outs (spec §4.1). The way through
+both is an **aggregate step**: a plain step whose parents include the fan-out, so it waits for
+the join, and whose run turns the items' results into one, in outputs of its own. Conditions and
+fan-outs then read those:
+
+```yaml
+  exposure:
+    parents: [inventory]
+    for_each: { step: inventory, output: packages }
+    title: Check {{item}} against {{advisory}}
+    assignee: worker
+  summarise:
+    parents: [exposure]
+    title: Sum up which dependencies are exposed to {{advisory}}
+    assignee: worker
+    outputs:
+      exposed: { list: string, max: 50 }
+      any-exposed: boolean
+  patch:
+    parents: [summarise]
+    when:
+      - { step: summarise, output: any-exposed, is: true }
+    for_each: { step: summarise, output: exposed }
+    title: Patch {{item}}
+    assignee: worker
+```
+
+- **The aggregate reads its parents' handoffs.** Once every item is through, its task is made
+  linked to each item's winning task, as any child of a fan-out is, so each item's summary and
+  metadata is in its prompt as a parent's handoff. A prompt shows at most 20 parents, and cuts
+  long ones: its body should say to read every one, with `mt kanban show` for those left out, and
+  to report from them, not to do the items' work again. Its outcome says what each output means.
+- **Branching on the results** is a `when` on the aggregate's output, as `patch` above.
+- **A nested fan-out** is a second fan-out over a flat list the aggregate reports: for packages
+  that each have versions, it lists `package@version` once a pair, and the next step fans out
+  over that.
+- **Pairing**, each item's own next step, has two forms: do the whole chain for an item inside
+  its one task, or have the item's run make its follow-up with `mt kanban create`. The plan does
+  not track a follow-up made so: no step waits for it, and `/kanban workflow show` lists it apart,
+  as a related task.
+- **The cost** is one more agent run an instance, the aggregate's.
+
+Workflow 7 of [examples.md](examples.md), dependency-exposure, is a whole file built this way.
+The limits are in the workflow routing spec, §3.1 for what a condition reads and §4 for the
+fan-out and the join: [docs/specs/2026-11-26-workflow-routing-design.md](specs/2026-11-26-workflow-routing-design.md).
 
 ## 13. Recipes: graphs of tasks
 
