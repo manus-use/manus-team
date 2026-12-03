@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readAgentVersion } from '../src/cli/role.js';
 import { createCliDriver, resolveExecutable, type CliDriverConfig } from '../src/driver/cli/driver.js';
 import type { AgentRuntime, DriverEvent, PromptInput, StartResult } from '../src/driver/types.js';
@@ -20,6 +21,20 @@ import type { AgentRuntime, DriverEvent, PromptInput, StartResult } from '../src
  */
 
 const AGENT = fileURLToPath(new URL('./fakes/cli-agent.mjs', import.meta.url));
+
+/** Every process the driver spawns, as spawned, so a test can reach its stdin. */
+const spawned = vi.hoisted(() => [] as ChildProcess[]);
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>();
+  return {
+    ...real,
+    spawn: (...args: Parameters<typeof real.spawn>) => {
+      const child = real.spawn(...args);
+      spawned.push(child);
+      return child;
+    },
+  };
+});
 
 interface Started {
   runtime: AgentRuntime;
@@ -62,13 +77,15 @@ async function start(
     traceError?: CliDriverConfig['traceError'];
     stuckRetryMs?: CliDriverConfig['stuckRetryMs'];
     processStarts?: CliDriverConfig['processStarts'];
+    /** A directory holding `bytesec`, run as the command, and whatever is beside it. */
+    bin?: string;
   } = {},
 ): Promise<Started> {
   const dir = mkdtempSync(join(tmpdir(), 'mt-cli-test-'));
   const logPath = join(dir, 'invocations.log');
   const driver = createCliDriver({
-    command: process.execPath,
-    args: [AGENT],
+    command: opts.bin === undefined ? process.execPath : join(opts.bin, 'bytesec'),
+    args: opts.bin === undefined ? [AGENT] : [],
     env: {
       FAKE_CLI_MODE: mode,
       FAKE_CLI_LOG: logPath,
@@ -171,6 +188,22 @@ function heldStore(tries: number | true): string {
   const sessions = store();
   writeFileSync(join(sessions, 'ses_stuck.json'), JSON.stringify({ agent: 'bytesec-agent', prompts: ['x'], stuck: tries }));
   return sessions;
+}
+
+/**
+ * A directory with a `bytesec` that runs the fake, and beside it a
+ * `bytesec-server` whose `session trace` prints what `trace` says to.
+ */
+function bytesecBin(trace: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'mt-cli-bin-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (name: string, body: string): void => {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  };
+  write('bytesec', `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(AGENT)} "$@"`);
+  write('bytesec-server', trace);
+  return dir;
 }
 
 function alive(pid: number): boolean {
@@ -826,6 +859,19 @@ describe('CLI driver: a server that stops answering', () => {
     expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
   });
 
+  it('does not take a process that exited by itself, while the stop looked at its processes, for stopped', async () => {
+    const s = await start('heartbeat-exit', {
+      timing: { heartbeatMs: 300 },
+      processStarts: async (pids) => {
+        await new Promise((r) => setTimeout(r, 600));
+        return new Map(pids.map((p) => [p, 'then']));
+      },
+    });
+    const message = errorOf(await collect(s.runtime.prompt(said('go'))))?.message;
+    expect(message).toContain('agent process exited (code 7)');
+    expect(message).not.toContain('stopped answering');
+  });
+
   it('lets a turn that writes nothing on stdout run on while its heartbeat keeps coming', async () => {
     // Each heartbeat is split across two writes, so only a line put back together counts.
     const s = await start('heartbeat-quiet', { timing: { heartbeatMs: 300 } });
@@ -920,6 +966,48 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
     expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'failed' });
   });
 
+  it("reads only this run's records, not those a bytesec run by a tool wrote there", async () => {
+    const s = await start('timing', {
+      sessions: store(),
+      env: timing(
+        { phase: 'model.request.error', attempt: 2, fields: { error: 'ours' } },
+        { phase: 'turn.error', session_id: 'ses_a_tools_own', fields: { error: 'theirs' } },
+      ),
+    });
+    const message = errorOf(await collect(s.runtime.prompt(said('go'))))?.message;
+    expect(message).toContain(': ours (attempt 2)');
+    expect(message).not.toContain('theirs');
+  });
+
+  it('takes the session of the first run.start for its own when it knows no other', async () => {
+    const s = await start('timing', {
+      env: timing(
+        { phase: 'run.start', session_id: 'ses_first', fields: {} },
+        { phase: 'model.request.error', session_id: 'ses_first', attempt: 1, fields: { error: 'ours' } },
+        { phase: 'turn.error', session_id: 'ses_later', fields: { error: 'theirs' } },
+      ),
+    });
+    const message = errorOf(await collect(s.runtime.prompt(said('go'))))?.message;
+    expect(message).toContain(': ours (attempt 1)');
+    expect(message).not.toContain('theirs');
+  });
+
+  it("gives the model call's error, not the context canceled its own stop made bytesec log", async () => {
+    const asked: string[] = [];
+    const s = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      traceError: (id) => {
+        asked.push(id);
+        return Promise.resolve(undefined);
+      },
+      env: timing({ phase: 'model.request.error', attempt: 5, fields: { error: 'upstream timeout' } }),
+    });
+    const events = await collect(s.runtime.prompt(said('go')));
+    expect(errorOf(events)?.message).toMatch(/so the turn was stopped: upstream timeout \(attempt 5\)$/);
+    expect(asked).toEqual([]);
+  });
+
   it("asks bytesec's trace why, for a heartbeat stop the log does not explain", async () => {
     const asked: string[] = [];
     const s = await start('heartbeat-stop', {
@@ -955,6 +1043,50 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
     const crashed = await start('crash', { sessions: store(), traceError });
     await collect(crashed.runtime.prompt(said('go')));
     expect(asked).toEqual([]);
+  });
+
+  it("reads bytesec-server's trace beside the command, taking only this turn's error", async () => {
+    const trace = (messages: unknown[]): string => `cat <<'JSON'\n${JSON.stringify({ messages })}\nJSON\necho noise >&2`;
+    const now = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      bin: bytesecBin(
+        trace([
+          { role: 'user' },
+          { role: 'assistant', error: { name: 'OldError', message: 'an earlier turn' } },
+          { role: 'user' },
+          { role: 'assistant', error: { name: 'RuntimeOwnerLostError', message: 'the owner stopped' } },
+        ]),
+      ),
+    });
+    expect(errorOf(await collect(now.runtime.prompt(said('go'))))?.message).toMatch(
+      /so the turn was stopped: RuntimeOwnerLostError: the owner stopped$/,
+    );
+
+    const earlier = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      bin: bytesecBin(
+        trace([
+          { role: 'user' },
+          { role: 'assistant', error: { name: 'OldError', message: 'an earlier turn' } },
+          { info: { role: 'user' } },
+          { role: 'assistant' },
+        ]),
+      ),
+    });
+    const message = errorOf(await collect(earlier.runtime.prompt(said('go'))))?.message;
+    expect(message).not.toContain('OldError');
+    expect(message).toContain('`bytesec-server session trace ses_fake_');
+  });
+
+  it('takes a trace too long to hold for no reason', async () => {
+    const s = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      bin: bytesecBin(`head -c 17000000 /dev/zero | tr '\\0' ' '`),
+    });
+    expect(errorOf(await collect(s.runtime.prompt(said('go'))))?.message).toContain('`bytesec-server session trace ses_fake_');
   });
 
   it('names where to look when nothing says why, and survives a trace that throws', async () => {
@@ -1058,6 +1190,10 @@ describe('CLI driver: what bytesec is asked for', () => {
       const events = await collect(s.runtime.prompt(said('go')));
       expect(errorOf(events)?.message).toContain('code 3');
       expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+      // What a write to the closed pipe would raise: with no listener, it throws.
+      const stdin = spawned.at(-1)?.stdin;
+      expect(stdin).toBeDefined();
+      expect(() => stdin?.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))).not.toThrow();
     }
     await new Promise((r) => setTimeout(r, 100));
     expect(raised).toEqual([]);
@@ -1126,6 +1262,24 @@ describe('CLI driver: stopping a process', () => {
     const left = alive(pid);
     if (left) process.kill(pid, 'SIGKILL');
     expect(left).toBe(false);
+  });
+
+  it('leaves a process the agent started in the background alone on a cancel, once it has left the tree', async () => {
+    // As orphan-tool's tool, but with the server alive by its heartbeat: one it
+    // let go of, as `npm run dev &`, is not the stop's to end.
+    const s = await start('orphan-tool', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    await iterator.next();
+    await until(() => existsSync(join(s.cwd, 'tool.pid')));
+    // Past the server's exit, with surveys made while the tool was under it.
+    await new Promise((r) => setTimeout(r, 700));
+    await s.runtime.cancel();
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next());
+    const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
+    await new Promise((r) => setTimeout(r, 300));
+    const left = alive(pid);
+    if (left) process.kill(pid, 'SIGKILL');
+    expect(left).toBe(true);
   });
 
   it('kills no process noted earlier whose pid now names another', async () => {

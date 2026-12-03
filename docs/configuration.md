@@ -232,21 +232,26 @@ run's runtime limit. So the driver watches for that, and stops a turn that will 
   and ends as unknown, which a board run counts as a crash. An agent that writes no heartbeat is
   never stopped this way.
 - **The reason.** bytesec is also asked for a timing log of the turn, kept beside the session id
-  file and removed with it. A turn that fails, or ends without finishing, says the last error that
-  log records (the turn's own, else the last failed model call, with its attempt) when its
-  standard error does not say why. For a turn the heartbeat stopped with nothing in that log, the
-  driver asks `bytesec-server session trace <id>`, beside `bytesec`, for the error bytesec
-  recorded; with none, the error names that command as where to look.
+  file and removed with it. Only the turn's own session's records in it are read. The reason
+  taken from it is the turn's own error, else the last failed model call, with its attempt; after
+  a stop of the driver's, the `context canceled` that stop makes bytesec record is not taken for
+  the reason. A turn that exits without a finish line says that reason, and says what its
+  standard error says only when the log has none. A turn whose finish line says it failed says
+  what its standard error says, and the log's reason only when standard error has none. For a
+  turn the heartbeat stopped with nothing in that log, the driver asks
+  `bytesec-server session trace <id>`, beside `bytesec`, for the error bytesec recorded in that
+  turn; with none, the error names that command as where to look.
 - **The lifeline.** The agent's standard input is a pipe the gateway holds open and never writes
   to. When the gateway dies, the pipe closes and bytesec ends the turn and the tool it is running,
   rather than going on with nobody to read it.
 - **Stopping.** Stopping a turn, here and when a person cancels it or the gateway stops, asks
   first: the process gets SIGINT, bytesec's own cancel, then SIGTERM if it is still running 5
-  seconds later, then SIGKILL 15 seconds after the SIGINT. The driver keeps track of the turn's
-  processes while it runs, each by its pid and when it started, so once a turn it stopped is over,
-  every one still running is killed: a tool command the agent was running does not outlive it,
-  nor one left behind by a bytesec server that died. A turn that ends by itself leaves its
-  processes alone.
+  seconds later, then SIGKILL 15 seconds after the SIGINT. A tool command the turn was running
+  does not outlive a stop: what is under the agent's process when it is stopped is killed with it.
+  The driver also keeps track of the turn's processes while it runs, each by its pid and when it
+  started, and when bytesec's server had died, as when the heartbeat stopped the turn, everything
+  the turn had started is stopped, background processes included. A turn that ends by itself
+  leaves its processes alone.
 - **A session bytesec still counts as running.** A process stopped mid-turn can leave bytesec
   counting its session as still running a turn, and the next turn of that session then fails with
   `activity state conflict` before it starts. bytesec clears this by itself within minutes, so the

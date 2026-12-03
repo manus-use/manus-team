@@ -20,9 +20,13 @@
  *   hang        stream one delta and then never finish
  *   heartbeat-stop stream one delta, write bytesec's heartbeat line to stderr
  *               every 100 ms for 300 ms, and then go quiet without exiting, as a
- *               server that has stopped answering
+ *               server that has stopped answering; on SIGINT, log `turn.error`
+ *               `context canceled` to the timing log and exit 130, as bytesec does
+ *   heartbeat-exit start a child that lives 2 s, write a heartbeat every 100 ms
+ *               for 300 ms, then exit 7 by itself 400 ms later
  *   heartbeat-quiet write nothing to stdout for a second, but a heartbeat every
- *               100 ms, each split across two writes, then complete
+ *               100 ms, the first whole and the rest each split across two
+ *               writes, then complete
  *   ask-once    the first turn writes a heartbeat and asks for permission, as
  *               `permission`; later ones write no heartbeat and stream a delta
  *               every 100 ms for a second, then complete
@@ -97,9 +101,10 @@
  * its stdin is, `pipe`, `socket`, `char` (as /dev/null is) or `other`, as `stdin`.
  *
  * In every mode, `FAKE_CLI_TIMING` is a JSON array written to the file
- * `BYTESEC_TIMING_LOG` names, before anything else, one line each: an object as
- * a record, a number as that many KB of records of no interest, a string as
- * that line itself.
+ * `BYTESEC_TIMING_LOG` names, before the turn, one line each: an object as a
+ * record, under this run's session and the time unless it says otherwise, a
+ * number as that many KB of records of no interest, a string as that line
+ * itself.
  *
  * In the kanban modes it also writes the run's environment to `kanban-env.json`
  * beside the log, token included: a test that later reports as a run whose
@@ -191,24 +196,6 @@ if (LOG !== undefined) {
   );
 }
 
-// bytesec's timing log, as the test wrote it out.
-if (process.env['FAKE_CLI_TIMING'] !== undefined && process.env['BYTESEC_TIMING_LOG'] !== undefined) {
-  let seq = 0;
-  const out = [];
-  for (const item of JSON.parse(process.env['FAKE_CLI_TIMING'])) {
-    if (typeof item === 'string') {
-      out.push(item);
-    } else if (typeof item === 'number') {
-      const filler = JSON.stringify({ schema: 'bytesec.harness_timing.v1', seq: 0, phase: 'tool.end', fields: { pad: 'x'.repeat(200) } });
-      for (let n = 0; n < (item * 1024) / filler.length; n += 1) out.push(filler);
-    } else {
-      seq += 1;
-      out.push(JSON.stringify({ schema: 'bytesec.harness_timing.v1', seq, session_id: 'ses_timing', ...item }));
-    }
-  }
-  appendFileSync(process.env['BYTESEC_TIMING_LOG'], `${out.join('\n')}\n`);
-}
-
 let SESSION = 'ses_fake_cli';
 
 /** Refuse to continue the session, as bytesec does: before the turn, exit 1. Written synchronously, then gone. */
@@ -250,6 +237,24 @@ if (SESSIONS !== undefined) {
   } else {
     writeFileSync(file, JSON.stringify({ agent, prompts: [prompt] }));
   }
+}
+
+// bytesec's timing log, as the test wrote it out.
+if (process.env['FAKE_CLI_TIMING'] !== undefined && process.env['BYTESEC_TIMING_LOG'] !== undefined) {
+  let seq = 0;
+  const out = [];
+  for (const item of JSON.parse(process.env['FAKE_CLI_TIMING'])) {
+    if (typeof item === 'string') {
+      out.push(item);
+    } else if (typeof item === 'number') {
+      const filler = JSON.stringify({ schema: 'bytesec.harness_timing.v1', seq: 0, phase: 'tool.end', fields: { pad: 'x'.repeat(200) } });
+      for (let n = 0; n < (item * 1024) / filler.length; n += 1) out.push(filler);
+    } else {
+      seq += 1;
+      out.push(JSON.stringify({ schema: 'bytesec.harness_timing.v1', seq, session_id: SESSION, unix_ms: Date.now(), ...item }));
+    }
+  }
+  appendFileSync(process.env['BYTESEC_TIMING_LOG'], `${out.join('\n')}\n`);
 }
 
 /** `mt kanban <command>`, as an agent's shell runs it: by name, from PATH, JSON on stdin. */
@@ -384,6 +389,14 @@ switch (MODE) {
   }
 
   case 'heartbeat-stop': {
+    process.on('SIGINT', () => {
+      const log = process.env['BYTESEC_TIMING_LOG'];
+      if (log !== undefined) {
+        const record = { schema: 'bytesec.harness_timing.v1', seq: 999, phase: 'turn.error', session_id: SESSION, unix_ms: Date.now(), fields: { error: 'context canceled' } };
+        appendFileSync(log, `${JSON.stringify(record)}\n`);
+      }
+      process.exit(130);
+    });
     delta('working');
     let n = 0;
     const beat = setInterval(() => {
@@ -396,8 +409,27 @@ switch (MODE) {
     break;
   }
 
+  case 'heartbeat-exit': {
+    spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], { stdio: 'ignore' }).unref();
+    delta('working');
+    let n = 0;
+    const beat = setInterval(() => {
+      process.stderr.write(HEARTBEAT);
+      n += 1;
+      if (n === 3) {
+        clearInterval(beat);
+        setTimeout(() => process.exit(7), 400);
+      }
+    }, 100);
+    process.stderr.write(HEARTBEAT);
+    setInterval(() => {}, 1000);
+    break;
+  }
+
   case 'heartbeat-quiet': {
-    // Split inside the mark itself, so only a line put back together holds it.
+    // One whole, which arms the watch; then each split inside the mark itself,
+    // so only a line put back together holds it.
+    writeSync(2, HEARTBEAT);
     const cut = HEARTBEAT.indexOf('memory-diagnostics');
     let n = 0;
     const beat = setInterval(() => {
