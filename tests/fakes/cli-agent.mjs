@@ -21,7 +21,8 @@
  *   heartbeat-stop stream one delta, write bytesec's heartbeat line to stderr
  *               every 100 ms for 300 ms, and then go quiet without exiting, as a
  *               server that has stopped answering; on SIGINT, log `turn.error`
- *               `context canceled` to the timing log and exit 130, as bytesec does
+ *               `context canceled` and a failed model call to the timing log and
+ *               exit 130, as bytesec does
  *   heartbeat-exit start a child that lives 2 s, write a heartbeat every 100 ms
  *               for 300 ms, then exit 7 by itself 400 ms later
  *   heartbeat-quiet write nothing to stdout for a second, but a heartbeat every
@@ -41,7 +42,12 @@
  *   signals     stream one delta and never finish; append each SIGINT and
  *               SIGTERM it gets to `signals.log` beside the log, and on each do
  *               what `FAKE_CLI_ON_SIGINT` and `FAKE_CLI_ON_SIGTERM` say: `exit`
- *               at once, `linger` and exit 300 ms later, or `ignore` (the default)
+ *               at once, `linger` and exit 300 ms later, or `ignore` (the default);
+ *               with `FAKE_CLI_HEARTBEATS=<n>`, write n heartbeats 100 ms apart first
+ *   background  start a server child that stays alive, and that starts a process
+ *               which starts a tool in a process group of its own, writes its pid
+ *               to `tool.pid` beside the log and exits, so the tool has left the
+ *               tree, as `npm run dev &` does; write a heartbeat every 100 ms
  *   lifeline    ignore SIGINT and SIGTERM, stream one delta, read stdin until it
  *               ends, then append `eof` to `stdin.log` beside the log and exit 1
  *               without finishing, as bytesec's `BYTESEC_PARENT_LIFELINE=stdin` does
@@ -392,8 +398,12 @@ switch (MODE) {
     process.on('SIGINT', () => {
       const log = process.env['BYTESEC_TIMING_LOG'];
       if (log !== undefined) {
-        const record = { schema: 'bytesec.harness_timing.v1', seq: 999, phase: 'turn.error', session_id: SESSION, unix_ms: Date.now(), fields: { error: 'context canceled' } };
-        appendFileSync(log, `${JSON.stringify(record)}\n`);
+        const at = { schema: 'bytesec.harness_timing.v1', session_id: SESSION, unix_ms: Date.now() };
+        const records = [
+          { ...at, seq: 998, phase: 'model.request.error', attempt: 6, fields: { error: 'request aborted' } },
+          { ...at, seq: 999, phase: 'turn.error', fields: { error: 'context canceled' } },
+        ];
+        appendFileSync(log, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
       }
       process.exit(130);
     });
@@ -510,8 +520,37 @@ switch (MODE) {
         if (how === 'linger') setTimeout(() => process.exit(1), 300);
       });
     }
+    let beats = Number(process.env['FAKE_CLI_HEARTBEATS'] ?? '0');
+    const beat = setInterval(() => {
+      if (beats <= 0) {
+        clearInterval(beat);
+        return;
+      }
+      process.stderr.write(HEARTBEAT);
+      beats -= 1;
+    }, 100);
     delta('working');
     setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'background': {
+    const pidFile = join(dirname(LOG ?? '.'), 'tool.pid');
+    const launcher = [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+      'tool.unref();',
+      `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+    ].join('\n');
+    const server = [
+      "const { spawn } = require('node:child_process');",
+      `spawn(process.execPath, ['-e', ${JSON.stringify(launcher)}], { stdio: 'ignore' });`,
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    delta('working');
+    setInterval(() => process.stderr.write(HEARTBEAT), 100);
     break;
   }
 

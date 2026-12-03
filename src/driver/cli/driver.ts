@@ -97,6 +97,8 @@ interface Timing {
   killGraceMs: number;
   /** The least time between two looks at an attempt's processes. See SURVEY_MS. */
   surveyMs: number;
+  /** How old the last heartbeat may be at a stop before the server is taken for gone. See SERVER_GONE_MS. */
+  serverGoneMs: number;
 }
 
 /**
@@ -142,6 +144,13 @@ const KILL_GRACE_MS = 10_000;
  */
 const SURVEY_MS = HEARTBEAT_INTERVAL_S * 800;
 
+/**
+ * Two and a half heartbeats. A stop whose last heartbeat is older than this,
+ * whoever asked for it, finds the server gone or stopped, as the heartbeat stop
+ * does, and stops what it left (`#kill`).
+ */
+const SERVER_GONE_MS = HEARTBEAT_INTERVAL_S * 2500;
+
 /** The most processes an attempt keeps track of; the oldest seen goes first. */
 const SEEN_MAX = 512;
 
@@ -150,6 +159,7 @@ const TIMING: Timing = {
   interruptGraceMs: INTERRUPT_GRACE_MS,
   killGraceMs: KILL_GRACE_MS,
   surveyMs: SURVEY_MS,
+  serverGoneMs: SERVER_GONE_MS,
 };
 
 /**
@@ -174,19 +184,22 @@ const TRACE_MAX_BYTES = 16 * 1024 * 1024;
 const CANCELED = /^context cancel+ed$/i;
 
 /**
- * Every process under `pid`, its children's children included, by `pgrep -P`;
- * empty when none can be found. bytesec runs each tool command in a process
- * group of its own, so a kill of the agent's group would miss it.
+ * Every process under `pid`, its children's children included, by `pgrep -P`,
+ * and how many of them are its own children; empty when none can be found.
+ * bytesec runs each tool command in a process group of its own, so a kill of
+ * the agent's group would miss it.
  */
-async function descendants(pid: number): Promise<number[]> {
+async function descendants(pid: number): Promise<{ pids: number[]; children: number }> {
   const out: number[] = [];
+  let children = 0;
   let level = [pid];
   // One pgrep a level, however wide. Bounded: a tree deeper than this is not an agent's.
   for (let depth = 0; depth < 8 && level.length > 0; depth += 1) {
     level = await childPids(level);
+    if (depth === 0) children = level.length;
     out.push(...level);
   }
-  return out;
+  return { pids: out, children };
 }
 
 /** The pids whose parent is one of `pids`, by `pgrep -P`; empty when there are none or pgrep cannot say. */
@@ -244,10 +257,10 @@ function startTimes(pids: readonly number[]): Promise<Map<number, string> | unde
  * are taken for `session`, or, when that is not known, for the session of the
  * first `run.start` or `turn.start` record read.
  *
- * When the driver stopped the turn (`stoppedAt`), bytesec's `turn.error` says so,
- * `context canceled`, which is our stop and not the reason it was needed: a
- * `turn.error` written from then on, or reading that, is passed over, so an
- * earlier failed model call says why, or nothing does.
+ * When the driver stopped the turn (`stoppedAt`), bytesec's errors say so,
+ * `context canceled`, which is our stop and not the reason it was needed: an
+ * error written from then on, or reading that, is passed over, so an earlier
+ * failed model call says why, or nothing does.
  */
 function timingReason(path: string, session: string | undefined, stoppedAt: number | undefined): string | undefined {
   let text: string;
@@ -286,10 +299,9 @@ function timingReason(path: string, session: string | undefined, stoppedAt: numb
     const raw = (fields as Record<string, unknown>)['error'];
     if (typeof raw !== 'string' || raw.trim() === '') continue;
     const error = raw.trim();
-    if (phase === 'turn.error') {
-      if (stoppedAt !== undefined && (CANCELED.test(error) || (typeof at === 'number' && at >= stoppedAt))) continue;
-      turn = error;
-    }
+    // About our stop, either way, not about why it was needed.
+    if (stoppedAt !== undefined && (CANCELED.test(error) || (typeof at === 'number' && at >= stoppedAt))) continue;
+    if (phase === 'turn.error') turn = error;
     if (phase === 'model.request.error') {
       model = typeof attempt === 'number' ? `${error} (attempt ${String(attempt)})` : error;
     }
@@ -300,16 +312,17 @@ function timingReason(path: string, session: string | undefined, stoppedAt: numb
 /**
  * Why bytesec's own trace of a session says this turn failed, as
  * `<name>: <message>`, from `bytesec-server session trace <id>`: the binary
- * beside the agent's command, local and read only. Only the messages after the
- * last user message count, which are this turn's: an earlier turn's error is not
- * this one's reason, and a trace with no user message gives none. Undefined when there is no such binary, it fails, takes too
- * long or prints more than TRACE_MAX_BYTES, or the turn holds no error yet, as it
- * may not right after its server died.
+ * beside the agent's command, local and read only. Only this turn's messages
+ * count (`traceReason`): an earlier turn's error is not this one's reason.
+ * Undefined when there is no such binary, it fails, takes too long or prints
+ * more than TRACE_MAX_BYTES, or the turn holds no error yet, as it may not
+ * right after its server died.
  */
 function traceError(
   command: string,
   sessionId: string,
   env: Readonly<Record<string, string>>,
+  turn: TurnPrompt,
 ): Promise<string | undefined> {
   const server = join(dirname(command), 'bytesec-server');
   try {
@@ -323,20 +336,34 @@ function traceError(
       ['session', 'trace', sessionId],
       { env, timeout: TRACE_TIMEOUT_MS, maxBuffer: TRACE_MAX_BYTES },
       // Its exit is not judged, as stderr has noise and stdout is what says,
-      // except a trace too long to hold, which was cut.
+      // except a trace too long to hold, which was cut. A defence: a cut trace
+      // would not parse anyway, but a cut one that did is not to be read.
       (err, stdout) => {
         if (err !== null && (err as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
           resolve(undefined);
           return;
         }
-        resolve(traceReason(String(stdout)));
+        resolve(traceReason(String(stdout), turn));
       },
     );
   });
 }
 
-/** The last error of the turn a trace's messages end with, as `<name>: <message>`. See `traceError`. */
-function traceReason(stdout: string): string | undefined {
+/** What this attempt sent: the prompt on its command line, and the new message in it. */
+interface TurnPrompt {
+  prompt: string;
+  message: string;
+}
+
+/**
+ * The last error of this turn in a trace, as `<name>: <message>`. See
+ * `traceError`. This turn's messages are those after the last user message,
+ * and only when that message is this attempt's prompt: the whole of it, or one
+ * that ends with the new message, as a replayed turn's does. A trace whose last
+ * user message is another's, as when this turn's is not in it yet, or with
+ * none at all, gives no reason.
+ */
+function traceReason(stdout: string, turn: TurnPrompt): string | undefined {
   let messages: unknown[];
   try {
     const trace = JSON.parse(stdout) as { messages?: unknown };
@@ -355,6 +382,16 @@ function traceReason(stdout: string): string | undefined {
   const at = messages.findLastIndex(user);
   // No turn found, so no error found can be said to be this turn's.
   if (at === -1) return undefined;
+  const parts = fields(messages[at])['parts'];
+  const firstText = Array.isArray(parts)
+    ? fields(parts.find((part) => fields(part)['type'] === 'text'))['output']
+    : undefined;
+  const sent = [fields(messages[at])['input'], firstText]
+    .filter((text): text is string => typeof text === 'string')
+    .map((text) => text.trim());
+  const prompt = turn.prompt.trim();
+  const asked = turn.message.trim();
+  if (!sent.some((text) => text === prompt || (asked !== '' && text.endsWith(asked)))) return undefined;
   const from = at + 1;
   const last = messages
     .slice(from)
@@ -510,6 +547,23 @@ interface Exchange {
 /** One attempt's process: stdin a pipe nothing is written to (`#attempt`). */
 type Child = ChildProcessByStdio<Writable, Readable, Readable>;
 
+/** What an attempt's heartbeats and looks at its processes said of its server. */
+interface Health {
+  /** When the last heartbeat came, if one has. */
+  lastBeat?: number;
+  /** Whether a look found the agent with a child of its own: bytesec's server. */
+  hadServer: boolean;
+}
+
+/** A stop under way (`#kill`). */
+interface Stop {
+  /** Whether it stops every process the attempt was seen to have, not only those under it now. */
+  orphans: boolean;
+  /** Undefined, or false once the stop is no longer wanted: only a watch's stop has one. */
+  still: (() => boolean) | undefined;
+  done: Promise<void>;
+}
+
 /** Why an attempt ran nothing: the reason, and whether the session is held rather than refused. */
 interface Declined {
   reason: string;
@@ -546,6 +600,10 @@ class CliRuntime implements AgentRuntime {
   #seen = new WeakMap<Child, Map<number, string>>();
   /** When the driver first signalled each attempt's process, for one it stopped itself (`#kill`). */
   #stoppedAt = new WeakMap<Child, number>();
+  /** What says whether each attempt's server is still there, for a stop to tell (`#kill`). */
+  #health = new WeakMap<Child, Health>();
+  /** The stop under way of each attempt's process: one at a time (`#kill`). */
+  #stops = new WeakMap<Child, Stop>();
   #processStarts: (pids: readonly number[]) => Promise<Map<number, string> | undefined>;
   /** Ends the wait before a held session is tried again, when there is one (`#pause`). */
   #wake: (() => void) | undefined;
@@ -997,7 +1055,11 @@ class CliRuntime implements AgentRuntime {
             timing ??
             (session === undefined
               ? undefined
-              : await this.#traceError(session, buildEnv(process.env, { ...(this.#config.env ?? {}), ...this.#env })));
+              : await this.#traceError(
+                  session,
+                  buildEnv(process.env, { ...(this.#config.env ?? {}), ...this.#env }),
+                  { prompt: composed, message: renderInput(input) },
+                ));
           message =
             `the agent's server stopped answering (no heartbeat for ` +
             `${String(Math.round(this.#timing.heartbeatMs / 1000))} s), so the turn was stopped` +
@@ -1077,6 +1139,7 @@ class CliRuntime implements AgentRuntime {
     return {
       heartbeat: () => {
         if (ended) return;
+        this.#healthOf(child).lastBeat = Date.now();
         clearTimeout(timer);
         timer = setTimeout(() => {
           if (ended) return;
@@ -1101,18 +1164,30 @@ class CliRuntime implements AgentRuntime {
     };
   }
 
+  /** The health record of `child`, made on first use. */
+  #healthOf(child: Child): Health {
+    let health = this.#health.get(child);
+    if (health === undefined) {
+      health = { hadServer: false };
+      this.#health.set(child, health);
+    }
+    return health;
+  }
+
   /**
    * Note the processes under `child` now, with when each started, beside those
-   * noted before, and return the ones under it now. One no longer under it is
-   * kept in the note: that is the tool a dead server left to init. Never throws;
-   * a look that cannot be made notes nothing, and returns undefined.
+   * noted before, and return the ones under it now, with how many are its own
+   * children. One no longer under it is kept in the note: that is the tool a
+   * dead server left to init. Never throws; a look that cannot be made notes
+   * nothing, and returns undefined.
    */
-  async #survey(child: Child): Promise<Map<number, string> | undefined> {
+  async #survey(child: Child): Promise<{ under: Map<number, string>; children: number } | undefined> {
     const pid = child.pid;
     if (pid === undefined) return undefined;
     try {
-      const pids = await descendants(pid);
-      if (pids.length === 0) return new Map();
+      const { pids, children } = await descendants(pid);
+      if (children > 0) this.#healthOf(child).hadServer = true;
+      if (pids.length === 0) return { under: new Map(), children };
       const starts = await this.#processStarts(pids);
       if (starts === undefined) return undefined;
       let seen = this.#seen.get(child);
@@ -1129,7 +1204,7 @@ class CliRuntime implements AgentRuntime {
           if (oldest !== undefined) seen.delete(oldest);
         }
       }
-      return starts;
+      return { under: new Map(starts), children };
     } catch {
       return undefined;
     }
@@ -1166,9 +1241,9 @@ class CliRuntime implements AgentRuntime {
    * Why bytesec's trace of the session says it failed (`traceError`), or
    * undefined. Never throws, and never waits longer than TRACE_TIMEOUT_MS.
    */
-  #traceError(sessionId: string, env: Readonly<Record<string, string>>): Promise<string | undefined> {
+  #traceError(sessionId: string, env: Readonly<Record<string, string>>, turn: TurnPrompt): Promise<string | undefined> {
     try {
-      const traced = this.#config.traceError?.(sessionId) ?? traceError(this.#config.command, sessionId, env);
+      const traced = this.#config.traceError?.(sessionId) ?? traceError(this.#config.command, sessionId, env, turn);
       return within(traced, TRACE_TIMEOUT_MS);
     } catch {
       return Promise.resolve(undefined);
@@ -1271,17 +1346,23 @@ class CliRuntime implements AgentRuntime {
    * asks bytesec to end the turn the same way. When the first was sent is kept
    * (`#stoppedAt`): what bytesec logs from then on is about the stop.
    *
+   * One stop at a time for a process: a second asked for while one is under
+   * way sends nothing more and waits for the same end, though it may widen what
+   * the first stops to the orphans below.
+   *
    * Its processes are looked at once more before the first signal (`#survey`),
    * and killed at the SIGKILL and again once the agent has exited (`#sweep`), so
    * a tool command it was running does not outlive the stop: an agent killed
    * outright cannot stop it. Which processes depends on whether bytesec's server
-   * is still there to have them. With it alive, as for a cancel, only those
-   * under the agent at the stop: one the agent started in the background, and
-   * that has left its tree, is its own business. With `orphans`, the heartbeat
-   * stop, whose server is gone or silent, every process the attempt was seen to
-   * have, as the tool a dead server was running is left to init and is no
-   * longer under it. A turn that ended by itself leaves its processes alone, as
-   * does one that ends while it is being looked at (`still`).
+   * is still there to have them. With it alive, only those under the agent at
+   * the stop: one the agent started in the background, and that has left its
+   * tree, is its own business. With it gone, every process the attempt was seen
+   * to have, as the tool a dead server was running is left to init and is no
+   * longer under it. The server is taken for gone, whoever asked for the stop,
+   * on a heartbeat stop (`orphans`), on a last heartbeat older than
+   * `serverGoneMs`, or when the agent had a child before and has none now. A
+   * turn that ended by itself leaves its processes alone, as does one that ends
+   * while it is being looked at (`still`).
    *
    * Killing is the only cancel available: there is no protocol on which to ask
    * politely. Whatever the agent had already done stands, which is why a cancelled
@@ -1292,13 +1373,38 @@ class CliRuntime implements AgentRuntime {
     opts: { orphans?: boolean; still?: () => boolean } = {},
   ): Promise<void> {
     if (child === undefined) return;
-    const gone = (): boolean => child.exitCode !== null || child.signalCode !== null;
-    if (gone()) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const running = this.#stops.get(child);
+    if (running !== undefined) {
+      if (opts.orphans === true) running.orphans = true;
+      // Wanted by this caller whatever the first one's watch says now.
+      if (opts.still === undefined) running.still = undefined;
+      return running.done;
+    }
+    const stop: Stop = { orphans: opts.orphans === true, still: opts.still, done: Promise.resolve() };
+    this.#stops.set(child, stop);
+    stop.done = this.#stop(child, stop);
+    return stop.done;
+  }
 
+  /** The stop itself, once: see `#kill`. */
+  async #stop(child: Child, stop: Stop): Promise<void> {
+    const gone = (): boolean => child.exitCode !== null || child.signalCode !== null;
+    const health = this.#healthOf(child);
+    // Before the look below, which may find the server for the first time.
+    const hadServer = health.hadServer;
     const now = await this.#survey(child);
-    if (gone() || opts.still?.() === false) return;
-    const targets = opts.orphans === true ? this.#seen.get(child) : now;
-    if (!this.#stoppedAt.has(child)) this.#stoppedAt.set(child, Date.now());
+    if (gone() || stop.still?.() === false) {
+      // Not made: a later stop of a process still running is a new one.
+      this.#stops.delete(child);
+      return;
+    }
+    const silent = health.lastBeat !== undefined && Date.now() - health.lastBeat > this.#timing.serverGoneMs;
+    const serverless = hadServer && now !== undefined && now.children === 0;
+    if (silent || serverless) stop.orphans = true;
+    const targets = (): Map<number, string> | undefined => (stop.orphans ? this.#seen.get(child) : now?.under);
+
+    this.#stoppedAt.set(child, Date.now());
     child.kill('SIGINT');
     child.stdin.destroy();
     let killed: Promise<void> | undefined;
@@ -1308,7 +1414,7 @@ class CliRuntime implements AgentRuntime {
       }, this.#timing.interruptGraceMs),
       setTimeout(() => {
         if (!gone()) child.kill('SIGKILL');
-        killed = this.#sweep(targets);
+        killed = this.#sweep(targets());
       }, this.#timing.interruptGraceMs + this.#timing.killGraceMs),
     ];
     for (const timer of timers) timer.unref();
@@ -1325,7 +1431,7 @@ class CliRuntime implements AgentRuntime {
       for (const timer of timers) clearTimeout(timer);
     }
     await killed;
-    await this.#sweep(targets);
+    await this.#sweep(targets());
   }
 }
 

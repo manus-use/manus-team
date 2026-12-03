@@ -1071,7 +1071,7 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
     const now = await start('heartbeat-stop', {
       sessions: store(),
       timing: { heartbeatMs: 300 },
-      bin: bytesecBin(trace([input('one'), response(), input('two'), response(lost)])),
+      bin: bytesecBin(trace([input('one'), response(), input('go'), response(lost)])),
     });
     expect(errorOf(await collect(now.runtime.prompt(said('go'))))?.message).toMatch(
       /so the turn was stopped: RuntimeOwnerLostError: The runtime owner stopped after committing an accepted model call\.$/,
@@ -1081,11 +1081,19 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
     const earlier = await start('heartbeat-stop', {
       sessions: store(),
       timing: { heartbeatMs: 300 },
-      bin: bytesecBin(trace([input('one'), response(lost), input('two'), response()])),
+      bin: bytesecBin(trace([input('one'), response(lost), input('go'), response()])),
     });
     const message = errorOf(await collect(earlier.runtime.prompt(said('go'))))?.message;
     expect(message).not.toContain('RuntimeOwnerLostError');
     expect(message).toContain('`bytesec-server session trace ses_fake_');
+
+    // The last turn in it is not this one, not in the trace yet: nothing is this turn's.
+    const behind = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      bin: bytesecBin(trace([input('one'), response(), input('two'), response(lost)])),
+    });
+    expect(errorOf(await collect(behind.runtime.prompt(said('go'))))?.message).not.toContain('RuntimeOwnerLostError');
 
     // No turn to be found: nothing is this turn's.
     const unmarked = await start('heartbeat-stop', {
@@ -1094,15 +1102,6 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
       bin: bytesecBin(trace([response(lost)])),
     });
     expect(errorOf(await collect(unmarked.runtime.prompt(said('go'))))?.message).not.toContain('RuntimeOwnerLostError');
-  });
-
-  it('takes a trace too long to hold for no reason', async () => {
-    const s = await start('heartbeat-stop', {
-      sessions: store(),
-      timing: { heartbeatMs: 300 },
-      bin: bytesecBin(`head -c 17000000 /dev/zero | tr '\\0' ' '`),
-    });
-    expect(errorOf(await collect(s.runtime.prompt(said('go'))))?.message).toContain('`bytesec-server session trace ses_fake_');
   });
 
   it('names where to look when nothing says why, and survives a trace that throws', async () => {
@@ -1280,15 +1279,30 @@ describe('CLI driver: stopping a process', () => {
     expect(left).toBe(false);
   });
 
-  it('leaves a process the agent started in the background alone on a cancel, once it has left the tree', async () => {
-    // As orphan-tool's tool, but with the server alive by its heartbeat: one it
-    // let go of, as `npm run dev &`, is not the stop's to end.
+  it('kills the tool a dead server left to init on a cancel too', async () => {
+    // The heartbeat has not stopped the turn yet, but the server is gone.
     const s = await start('orphan-tool', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
     const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
     await iterator.next();
     await until(() => existsSync(join(s.cwd, 'tool.pid')));
-    // Past the server's exit, with surveys made while the tool was under it.
+    // Past the server's exit, with looks taken while the tool was under it.
     await new Promise((r) => setTimeout(r, 700));
+    await s.runtime.cancel();
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next());
+    const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
+    await until(() => !alive(pid), 2_000);
+    const left = alive(pid);
+    if (left) process.kill(pid, 'SIGKILL');
+    expect(left).toBe(false);
+  });
+
+  it('leaves a process the agent started in the background alone on a cancel, once it has left the tree', async () => {
+    // The server is alive and answering: one it let go of, as `npm run dev &`, is not the stop's to end.
+    const s = await start('background', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    await iterator.next();
+    await until(() => existsSync(join(s.cwd, 'tool.pid')));
+    await new Promise((r) => setTimeout(r, 500));
     await s.runtime.cancel();
     for (let next = await iterator.next(); next.done !== true; next = await iterator.next());
     const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
@@ -1296,6 +1310,22 @@ describe('CLI driver: stopping a process', () => {
     const left = alive(pid);
     if (left) process.kill(pid, 'SIGKILL');
     expect(left).toBe(true);
+  });
+
+  it('sends one SIGINT when a heartbeat stop comes while a cancel is under way', async () => {
+    const s = await start('signals', {
+      env: { FAKE_CLI_HEARTBEATS: '3', FAKE_CLI_ON_SIGTERM: 'exit' },
+      timing: { heartbeatMs: 300, interruptGraceMs: 1_500, killGraceMs: 10_000 },
+    });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    await iterator.next();
+    // After the heartbeats, before their stop would come.
+    await new Promise((r) => setTimeout(r, 350));
+    await s.runtime.cancel();
+    const rest: DriverEvent[] = [];
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) rest.push(next.value);
+    expect(rest).toEqual([{ kind: 'turn-ended', terminal: 'cancelled' }]);
+    expect(signals(s)).toBe('SIGINT\nSIGTERM\n');
   });
 
   it('kills no process noted earlier whose pid now names another', async () => {
