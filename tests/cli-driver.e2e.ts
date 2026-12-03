@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readAgentVersion } from '../src/cli/role.js';
-import { createCliDriver, resolveExecutable } from '../src/driver/cli/driver.js';
+import { createCliDriver, resolveExecutable, type CliDriverConfig } from '../src/driver/cli/driver.js';
 import type { AgentRuntime, DriverEvent, PromptInput, StartResult } from '../src/driver/types.js';
 
 /**
@@ -36,6 +36,10 @@ interface Invocation {
   prompt: string;
   apm: string | null;
   session: string | null;
+  heartbeat: string | null;
+  timing: string | null;
+  lifeline: string | null;
+  stdin: string;
 }
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -54,6 +58,10 @@ async function start(
     /** A store for the fake's sessions, shared by every start given the same one. */
     sessions?: string;
     providerSessionId?: string | undefined;
+    timing?: CliDriverConfig['timing'];
+    traceError?: CliDriverConfig['traceError'];
+    stuckRetryMs?: CliDriverConfig['stuckRetryMs'];
+    processStarts?: CliDriverConfig['processStarts'];
   } = {},
 ): Promise<Started> {
   const dir = mkdtempSync(join(tmpdir(), 'mt-cli-test-'));
@@ -67,6 +75,10 @@ async function start(
       ...(opts.sessions === undefined ? {} : { FAKE_CLI_SESSIONS: opts.sessions }),
     },
     ...(opts.maxPromptBytes === undefined ? {} : { maxPromptBytes: opts.maxPromptBytes }),
+    ...(opts.timing === undefined ? {} : { timing: opts.timing }),
+    ...(opts.traceError === undefined ? {} : { traceError: opts.traceError }),
+    ...(opts.stuckRetryMs === undefined ? {} : { stuckRetryMs: opts.stuckRetryMs }),
+    ...(opts.processStarts === undefined ? {} : { processStarts: opts.processStarts }),
   });
 
   const started = await driver.start({
@@ -143,6 +155,31 @@ function kinds(events: readonly DriverEvent[]): string[] {
 
 function said(text: string): PromptInput {
   return { text, paths: [] };
+}
+
+function errorOf(events: readonly DriverEvent[]): Extract<DriverEvent, { kind: 'error' }> | undefined {
+  return events.find((e): e is Extract<DriverEvent, { kind: 'error' }> => e.kind === 'error');
+}
+
+/** Wait until `ok`, for at most `ms`. */
+async function until(ok: () => boolean, ms = 5_000): Promise<void> {
+  for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10));
+}
+
+/** A store holding one session bytesec counts as running a turn, for `tries` more tries or for good. */
+function heldStore(tries: number | true): string {
+  const sessions = store();
+  writeFileSync(join(sessions, 'ses_stuck.json'), JSON.stringify({ agent: 'bytesec-agent', prompts: ['x'], stuck: tries }));
+  return sessions;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 describe('CLI driver: establishing a session', () => {
@@ -771,5 +808,456 @@ describe('CLI driver: stopping', () => {
     await s.runtime.close();
     expect(() => s.runtime.prompt(said('go'))).toThrow(/closed/);
     expect(s.invocations()).toEqual([]);
+  });
+});
+
+describe('CLI driver: a server that stops answering', () => {
+  it('stops a turn whose heartbeat stops, once it has had one, and says so', async () => {
+    const s = await start('heartbeat-stop', { timing: { heartbeatMs: 300 } });
+    const began = Date.now();
+    const events = await collect(s.runtime.prompt(said('go')));
+
+    expect(Date.now() - began).toBeLessThan(5_000);
+    expect(kinds(events)).toEqual(['message-chunk', 'error', 'turn-ended']);
+    const error = errorOf(events);
+    expect(error?.message).toMatch(/^the agent's server stopped answering \(no heartbeat for \d+ s\), so the turn was stopped/);
+    expect(error?.retryable).toBe(true);
+    // It had started, and we stopped it partway.
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+  });
+
+  it('lets a turn that writes nothing on stdout run on while its heartbeat keeps coming', async () => {
+    // Each heartbeat is split across two writes, so only a line put back together counts.
+    const s = await start('heartbeat-quiet', { timing: { heartbeatMs: 300 } });
+    const events = await collect(s.runtime.prompt(said('go')));
+    expect(errorOf(events)).toBeUndefined();
+    expect(texts(events)).toBe('quietly done');
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
+  });
+
+  it('never stops an agent that writes no heartbeat at all', async () => {
+    const s = await start('hang', { timing: { heartbeatMs: 100 } });
+    let ended = false;
+    const turn = collect(s.runtime.prompt(said('go'))).finally(() => {
+      ended = true;
+    });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(ended).toBe(false);
+    await s.runtime.cancel();
+    expect((await turn).at(-1)).toEqual({ kind: 'turn-ended', terminal: 'cancelled' });
+  });
+
+  it("leaves the next turn's process alone once a turn with a heartbeat has stopped for permission", async () => {
+    const s = await start('ask-once', { timing: { heartbeatMs: 300 } });
+    const first = await collect(s.runtime.prompt(said('delete things')));
+    expect(errorOf(first)?.message).toContain('permission');
+    expect(first.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+    // The second runs for a second with no heartbeat, so only a timer left from
+    // the first could stop it.
+    const events = await collect(s.runtime.prompt(said('again')));
+    expect(errorOf(events)).toBeUndefined();
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
+  });
+});
+
+describe('CLI driver: why a turn failed, from bytesec', () => {
+  const timing = (...records: unknown[]): Record<string, string> => ({ FAKE_CLI_TIMING: JSON.stringify(records) });
+
+  it("gives a model call's error, with its attempt, for a turn that ended without finishing", async () => {
+    const s = await start('timing', {
+      env: timing(
+        { phase: 'model.request.start', attempt: 3, fields: {} },
+        { phase: 'model.request.error', attempt: 3, fields: { error: '429 Too Many Requests' } },
+        { phase: 'turn.end', fields: { finish: 'error' } },
+        { phase: 'run.end', fields: {} },
+      ),
+    });
+    const events = await collect(s.runtime.prompt(said('go')));
+    expect(errorOf(events)?.message).toBe(
+      'agent process exited (code 1) without finishing the turn: 429 Too Many Requests (attempt 3)',
+    );
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+  });
+
+  it("gives the turn's own error over a model call's", async () => {
+    const s = await start('timing', {
+      env: timing(
+        { phase: 'model.request.error', attempt: 1, fields: { error: 'overloaded' } },
+        { phase: 'turn.error', fields: { error: 'context deadline exceeded' } },
+      ),
+    });
+    const message = errorOf(await collect(s.runtime.prompt(said('go'))))?.message;
+    expect(message).toContain(': context deadline exceeded');
+    expect(message).not.toContain('overloaded');
+  });
+
+  it('reads only the end of a long log, and skips lines that are not its records', async () => {
+    const s = await start('timing', {
+      env: timing(
+        { phase: 'turn.error', fields: { error: 'too early to be read' } },
+        300,
+        'not a record',
+        { phase: 'model.request.error', attempt: 2, fields: { error: 'connection reset' } },
+        '{"phase":"turn.error","fields":{"error":42}}',
+      ),
+    });
+    const message = errorOf(await collect(s.runtime.prompt(said('go'))))?.message;
+    expect(message).toContain(': connection reset (attempt 2)');
+    expect(message).not.toContain('too early');
+  });
+
+  it('keeps the stderr reason when the log has none', async () => {
+    const s = await start('timing', { env: timing({ phase: 'turn.end', fields: { finish: 'error' } }) });
+    expect(errorOf(await collect(s.runtime.prompt(said('go'))))?.message).toContain('fake agent lost its turn');
+  });
+
+  it('gives the reason for a failed turn whose stderr says nothing', async () => {
+    const s = await start('timing', {
+      env: { FAKE_CLI_FINISH: 'error', ...timing({ phase: 'turn.error', fields: { error: 'provider returned 500' } }) },
+    });
+    const events = await collect(s.runtime.prompt(said('go')));
+    expect(errorOf(events)?.message).toBe('the agent reported a failed turn: provider returned 500');
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'failed' });
+  });
+
+  it("asks bytesec's trace why, for a heartbeat stop the log does not explain", async () => {
+    const asked: string[] = [];
+    const s = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      traceError: (id) => {
+        asked.push(id);
+        return Promise.resolve('RuntimeOwnerLostError: the runtime owner stopped');
+      },
+    });
+    const events = await collect(s.runtime.prompt(said('go')));
+    const id = observed(events)?.providerSessionId;
+    expect(id).toMatch(/^ses_fake_/);
+    expect(asked).toEqual([id]);
+    expect(errorOf(events)?.message).toMatch(/so the turn was stopped: RuntimeOwnerLostError: the runtime owner stopped$/);
+  });
+
+  it('does not ask the trace when the log explains a heartbeat stop, or for a turn the heartbeat did not stop', async () => {
+    const asked: string[] = [];
+    const traceError = (id: string): Promise<string | undefined> => {
+      asked.push(id);
+      return Promise.resolve('should not be asked');
+    };
+    const stopped = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      traceError,
+      env: timing({ phase: 'model.request.error', attempt: 5, fields: { error: 'stream idle' } }),
+    });
+    const message = errorOf(await collect(stopped.runtime.prompt(said('go'))))?.message;
+    expect(message).toMatch(/so the turn was stopped: stream idle \(attempt 5\)$/);
+
+    const crashed = await start('crash', { sessions: store(), traceError });
+    await collect(crashed.runtime.prompt(said('go')));
+    expect(asked).toEqual([]);
+  });
+
+  it('names where to look when nothing says why, and survives a trace that throws', async () => {
+    const s = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      traceError: () => {
+        throw new Error('no trace here');
+      },
+    });
+    const events = await collect(s.runtime.prompt(said('go')));
+    const id = observed(events)?.providerSessionId ?? '';
+    expect(errorOf(events)?.message).toContain(`\`bytesec-server session trace ${id}\` may say why`);
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+  });
+});
+
+describe('CLI driver: what bytesec is asked for', () => {
+  it('asks for a heartbeat, a timing log in the attempt\'s own directory, and the stdin lifeline', async () => {
+    const s = await start('basic');
+    await collect(s.runtime.prompt(said('go')));
+    const [run] = s.invocations();
+    expect(run?.heartbeat).toBe('10s');
+    expect(run?.lifeline).toBe('stdin');
+    expect(run?.timing).toMatch(/mt-session-id-[^/]+\/timing\.ndjson$/);
+    // A pipe the driver holds, not /dev/null.
+    expect(['pipe', 'socket']).toContain(run?.stdin);
+    // Removed with the id file once the turn is over.
+    expect(existsSync(run?.timing ?? '')).toBe(false);
+  });
+
+  it("leaves each to the operator's or the session's value, and reads no timing log it did not place", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mt-cli-timing-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const theirs = join(dir, 'theirs.ndjson');
+    const log = join(dir, 'invocations.log');
+    const driver = createCliDriver({
+      command: process.execPath,
+      args: [AGENT],
+      env: { FAKE_CLI_MODE: 'timing', FAKE_CLI_LOG: log, BYTESEC_DEBUG_MEMORY_LOG_INTERVAL: '2s' },
+    });
+    const { runtime } = await driver.start({
+      cwd: dir,
+      env: {
+        BYTESEC_TIMING_LOG: theirs,
+        BYTESEC_PARENT_LIFELINE: 'none',
+        FAKE_CLI_TIMING: JSON.stringify([{ phase: 'turn.error', fields: { error: 'from their log' } }]),
+      },
+    });
+    cleanups.push(() => runtime.close());
+    const events = await collect(runtime.prompt(said('go')));
+    const run = JSON.parse(readFileSync(log, 'utf8').trim()) as Invocation;
+    expect(run.heartbeat).toBe('2s');
+    expect(run.timing).toBe(theirs);
+    expect(run.lifeline).toBe('none');
+    expect(readFileSync(theirs, 'utf8')).toContain('from their log');
+    // Theirs, and kept: the reason is the stderr one.
+    expect(errorOf(events)?.message).toContain('fake agent lost its turn');
+  });
+
+  it("closes the agent's stdin when its turn is stopped, which ends a turn held open by it", async () => {
+    // Ignores SIGINT and SIGTERM: only the end of stdin ends it inside the grace.
+    const s = await start('lifeline', { timing: { interruptGraceMs: 20_000, killGraceMs: 20_000 } });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toMatchObject({ kind: 'message-chunk' });
+    // Held open while the turn runs.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(existsSync(join(s.cwd, 'stdin.log'))).toBe(false);
+
+    const began = Date.now();
+    await s.runtime.cancel();
+    const rest: DriverEvent[] = [];
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) rest.push(next.value);
+    expect(Date.now() - began).toBeLessThan(5_000);
+    expect(rest).toEqual([{ kind: 'turn-ended', terminal: 'cancelled' }]);
+    expect(readFileSync(join(s.cwd, 'stdin.log'), 'utf8')).toBe('eof\n');
+  });
+
+  it('closes it when the runtime is closed', async () => {
+    const s = await start('lifeline', { timing: { interruptGraceMs: 20_000, killGraceMs: 20_000 } });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    await iterator.next();
+    await s.runtime.close();
+    const rest: DriverEvent[] = [];
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) rest.push(next.value);
+    expect(rest).toEqual([{ kind: 'turn-ended', terminal: 'cancelled', detail: 'runtime closed' }]);
+    expect(readFileSync(join(s.cwd, 'stdin.log'), 'utf8')).toBe('eof\n');
+  });
+
+  it('raises nothing when an agent exits before its stdin is used', async () => {
+    const raised: unknown[] = [];
+    const record = (err: unknown): void => {
+      raised.push(err);
+    };
+    process.on('uncaughtException', record);
+    cleanups.push(() => {
+      process.off('uncaughtException', record);
+    });
+    const s = await start('gone');
+    for (let i = 0; i < 5; i += 1) {
+      const events = await collect(s.runtime.prompt(said('go')));
+      expect(errorOf(events)?.message).toContain('code 3');
+      expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(raised).toEqual([]);
+  });
+});
+
+describe('CLI driver: stopping a process', () => {
+  const signals = (s: Started): string => {
+    try {
+      return readFileSync(join(s.cwd, 'signals.log'), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+
+  async function cancelled(s: Started): Promise<number> {
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toMatchObject({ kind: 'message-chunk' });
+    const began = Date.now();
+    await s.runtime.cancel();
+    const rest: DriverEvent[] = [];
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) rest.push(next.value);
+    expect(rest).toEqual([{ kind: 'turn-ended', terminal: 'cancelled' }]);
+    return Date.now() - began;
+  }
+
+  it('asks with SIGINT first, and sends nothing more to an agent that ends on it', async () => {
+    const s = await start('signals', {
+      env: { FAKE_CLI_ON_SIGINT: 'linger' },
+      timing: { interruptGraceMs: 1_000, killGraceMs: 10_000 },
+    });
+    await cancelled(s);
+    expect(signals(s)).toBe('SIGINT\n');
+  });
+
+  it('sends SIGTERM to an agent that ignores SIGINT, and no SIGKILL to one that ends on it', async () => {
+    const s = await start('signals', {
+      env: { FAKE_CLI_ON_SIGTERM: 'exit' },
+      timing: { interruptGraceMs: 200, killGraceMs: 20_000 },
+    });
+    expect(await cancelled(s)).toBeLessThan(5_000);
+    expect(signals(s)).toBe('SIGINT\nSIGTERM\n');
+  });
+
+  it('kills the tool an agent was running when the agent has to be killed outright', async () => {
+    const s = await start('stubborn', { timing: { interruptGraceMs: 100, killGraceMs: 200 } });
+    await cancelled(s);
+
+    // In a process group of its own, as bytesec runs a tool: the agent's SIGKILL
+    // alone would leave it running, adopted by init.
+    const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
+    await until(() => !alive(pid), 2_000);
+    const left = alive(pid);
+    // Not left behind by a failing test either.
+    if (left) process.kill(pid, 'SIGKILL');
+    expect(left).toBe(false);
+  });
+
+  it('kills the tool a dead server left to init, once its heartbeat has stopped', async () => {
+    const s = await start('orphan-tool', { timing: { heartbeatMs: 300, surveyMs: 50 } });
+    const events = await collect(s.runtime.prompt(said('go')));
+    expect(errorOf(events)?.message).toContain("the agent's server stopped answering");
+
+    const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
+    await until(() => !alive(pid), 2_000);
+    const left = alive(pid);
+    if (left) process.kill(pid, 'SIGKILL');
+    expect(left).toBe(false);
+  });
+
+  it('kills no process noted earlier whose pid now names another', async () => {
+    // Every look says each process started at another time, as a reused pid would.
+    let looks = 0;
+    const s = await start('stubborn', {
+      timing: { interruptGraceMs: 100, killGraceMs: 200 },
+      processStarts: (pids) => {
+        looks += 1;
+        return Promise.resolve(new Map(pids.map((p) => [p, `start ${String(looks)}`])));
+      },
+    });
+    await cancelled(s);
+    const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
+    await new Promise((r) => setTimeout(r, 300));
+    const left = alive(pid);
+    if (left) process.kill(pid, 'SIGKILL');
+    expect(looks).toBeGreaterThan(1);
+    expect(left).toBe(true);
+  });
+});
+
+describe('CLI driver: a session bytesec still counts as running', () => {
+  it('continues the session once the hold has cleared, after a wait, with only the new message', async () => {
+    const s = await start('basic', {
+      sessions: heldStore(1),
+      providerSessionId: 'ses_stuck',
+      replay: [said('asked before')],
+      stuckRetryMs: [300, 20, 20],
+    });
+    const began = Date.now();
+    const events = await collect(s.runtime.prompt(said('asking now')));
+    expect(Date.now() - began).toBeGreaterThanOrEqual(300);
+
+    expect(errorOf(events)).toBeUndefined();
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
+    const runs = s.invocations();
+    expect(runs.map((r) => r.session)).toEqual(['ses_stuck', 'ses_stuck']);
+    expect(runs[1]?.prompt).toBe('asking now');
+    expect(observed(events)).toEqual({ kind: 'session-observed', providerSessionId: 'ses_stuck', mode: 'resumed' });
+  });
+
+  it('runs the turn in a new session with the transcript when the session is still held after every retry', async () => {
+    const s = await start('basic', {
+      sessions: heldStore(true),
+      providerSessionId: 'ses_stuck',
+      replay: [said('asked before')],
+      env: { FAKE_CLI_REFUSAL: 'noisy' },
+      stuckRetryMs: [20, 20, 20],
+    });
+    const events = await collect(s.runtime.prompt(said('asking now')));
+
+    // A typed line nobody shows came first each time; nothing was shown, so nothing ran.
+    expect(errorOf(events)).toBeUndefined();
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
+    const runs = s.invocations();
+    expect(runs.map((r) => r.session)).toEqual(['ses_stuck', 'ses_stuck', 'ses_stuck', 'ses_stuck', null]);
+    expect(runs[4]?.prompt).toContain('> asked before');
+    const seen = observed(events);
+    expect(seen?.mode).toBe('replayed');
+    expect(seen?.providerSessionId).not.toBe('ses_stuck');
+    expect(seen?.detail).toBe(
+      'provider session ses_stuck is held by a turn the agent still counts as running (activity state conflict), ' +
+        'still after 3 more tries, so the conversation was replayed',
+    );
+
+    // The new session is the one continued from now on.
+    await collect(s.runtime.prompt(said('and now')));
+    expect(s.invocations()[5]?.session).toBe(seen?.providerSessionId);
+  });
+
+  it("does not run a held session's turn again once it has shown anything", async () => {
+    const s = await start('basic', {
+      sessions: heldStore(true),
+      providerSessionId: 'ses_stuck',
+      env: { FAKE_CLI_REFUSAL: 'spoken' },
+      stuckRetryMs: [20],
+    });
+    const events = await collect(s.runtime.prompt(said('asking now')));
+    expect(s.invocations()).toHaveLength(1);
+    expect(errorOf(events)?.message).toContain('activity state conflict');
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+  });
+
+  it('takes a session for held only when the conflict is the last line', async () => {
+    const s = await start('basic', {
+      sessions: heldStore(true),
+      providerSessionId: 'ses_stuck',
+      env: { FAKE_CLI_REFUSAL: 'trailing' },
+      stuckRetryMs: [20],
+    });
+    await collect(s.runtime.prompt(said('asking now')));
+    expect(s.invocations()).toHaveLength(1);
+  });
+
+  it("does not run a held session's turn again once it is cancelled", async () => {
+    const s = await start('basic', {
+      sessions: heldStore(true),
+      providerSessionId: 'ses_stuck',
+      env: { FAKE_CLI_REFUSAL: 'slow' },
+      stuckRetryMs: [20],
+    });
+    const turn = collect(s.runtime.prompt(said('hello')));
+    // As for a refused session: the fake ignores the stop and still exits 1 with
+    // the conflict, so only the cancel says not to run the turn again.
+    await until(() => s.invocations().length > 0);
+    await s.runtime.cancel();
+    expect(await turn).toEqual([{ kind: 'turn-ended', terminal: 'cancelled' }]);
+    expect(s.invocations()).toHaveLength(1);
+  });
+
+  it('ends the wait at once on a cancel, starting nothing more', async () => {
+    const s = await start('basic', { sessions: heldStore(true), providerSessionId: 'ses_stuck', stuckRetryMs: [20_000] });
+    const turn = collect(s.runtime.prompt(said('hello')));
+    await until(() => s.invocations().length > 0);
+    // Past the refusal, into the wait.
+    await new Promise((r) => setTimeout(r, 300));
+    const began = Date.now();
+    await s.runtime.cancel();
+    expect(await turn).toEqual([{ kind: 'turn-ended', terminal: 'cancelled' }]);
+    expect(Date.now() - began).toBeLessThan(2_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(s.invocations()).toHaveLength(1);
+  });
+
+  it('ends the wait at once on a close', async () => {
+    const s = await start('basic', { sessions: heldStore(true), providerSessionId: 'ses_stuck', stuckRetryMs: [20_000] });
+    const turn = collect(s.runtime.prompt(said('hello')));
+    await until(() => s.invocations().length > 0);
+    await new Promise((r) => setTimeout(r, 300));
+    await s.runtime.close();
+    expect(await turn).toEqual([{ kind: 'turn-ended', terminal: 'cancelled', detail: 'runtime closed' }]);
+    expect(s.invocations()).toHaveLength(1);
   });
 });
