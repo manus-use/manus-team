@@ -1046,38 +1046,54 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
   });
 
   it("reads bytesec-server's trace beside the command, taking only this turn's error", async () => {
-    const trace = (messages: unknown[]): string => `cat <<'JSON'\n${JSON.stringify({ messages })}\nJSON\necho noise >&2`;
+    // The shape bytesec-server 0.7.4 prints: a turn starts with a `User Input`
+    // span, and its messages carry no role.
+    const trace = (messages: unknown[]): string =>
+      `cat <<'JSON'\n${JSON.stringify({ id: 'trace_ses_x', name: 'Session Trace - x', input: 'go', metadata: {}, messages })}\nJSON\necho noise >&2`;
+    const input = (prompt: string): unknown => ({
+      id: `msg_in_${prompt}`,
+      type: 'SPAN',
+      name: 'User Input',
+      input: prompt,
+      metadata: { v2: { projectionVersion: 1, turnId: `v2t_${prompt}` } },
+      parts: [{ type: 'text', output: prompt }],
+    });
+    const response = (error?: { name: string; message: string }): unknown => ({
+      id: 'msg_out',
+      type: 'GENERATION',
+      name: 'AI Response',
+      ...(error === undefined ? {} : { error }),
+      tokenUsage: {},
+      metadata: { model: {} },
+    });
+    const lost = { name: 'RuntimeOwnerLostError', message: 'The runtime owner stopped after committing an accepted model call.' };
+
     const now = await start('heartbeat-stop', {
       sessions: store(),
       timing: { heartbeatMs: 300 },
-      bin: bytesecBin(
-        trace([
-          { role: 'user' },
-          { role: 'assistant', error: { name: 'OldError', message: 'an earlier turn' } },
-          { role: 'user' },
-          { role: 'assistant', error: { name: 'RuntimeOwnerLostError', message: 'the owner stopped' } },
-        ]),
-      ),
+      bin: bytesecBin(trace([input('one'), response(), input('two'), response(lost)])),
     });
     expect(errorOf(await collect(now.runtime.prompt(said('go'))))?.message).toMatch(
-      /so the turn was stopped: RuntimeOwnerLostError: the owner stopped$/,
+      /so the turn was stopped: RuntimeOwnerLostError: The runtime owner stopped after committing an accepted model call\.$/,
     );
 
+    // Two turns, the error in the first: not this one's.
     const earlier = await start('heartbeat-stop', {
       sessions: store(),
       timing: { heartbeatMs: 300 },
-      bin: bytesecBin(
-        trace([
-          { role: 'user' },
-          { role: 'assistant', error: { name: 'OldError', message: 'an earlier turn' } },
-          { info: { role: 'user' } },
-          { role: 'assistant' },
-        ]),
-      ),
+      bin: bytesecBin(trace([input('one'), response(lost), input('two'), response()])),
     });
     const message = errorOf(await collect(earlier.runtime.prompt(said('go'))))?.message;
-    expect(message).not.toContain('OldError');
+    expect(message).not.toContain('RuntimeOwnerLostError');
     expect(message).toContain('`bytesec-server session trace ses_fake_');
+
+    // No turn to be found: nothing is this turn's.
+    const unmarked = await start('heartbeat-stop', {
+      sessions: store(),
+      timing: { heartbeatMs: 300 },
+      bin: bytesecBin(trace([response(lost)])),
+    });
+    expect(errorOf(await collect(unmarked.runtime.prompt(said('go'))))?.message).not.toContain('RuntimeOwnerLostError');
   });
 
   it('takes a trace too long to hold for no reason', async () => {

@@ -254,9 +254,9 @@ run's runtime limit. So the driver watches for that, and stops a turn that will 
   leaves its processes alone.
 - **A session bytesec still counts as running.** A process stopped mid-turn can leave bytesec
   counting its session as still running a turn, and the next turn of that session then fails with
-  `activity state conflict` before it starts. bytesec clears this by itself within minutes, so the
-  driver tries the same session again after 30 seconds, 60 and 120. If it is still held after
-  that, the turn runs again in a new bytesec session, with the conversation sent as text, and
+  `activity state conflict` before it starts. bytesec clears this by itself within minutes (seen
+  about 6 minutes after a kill), so the driver tries the same session again after 1 minute, 2
+  more and 3 more, about 6 minutes in all. If it is still held after that, the turn runs again in a new bytesec session, with the conversation sent as text, and
   later turns continue the new one: the earlier turns' tool state is lost, what was said is not.
   A cancel during a wait ends the turn at once.
 

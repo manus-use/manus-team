@@ -154,11 +154,12 @@ const TIMING: Timing = {
 
 /**
  * The waits before a held session (RESUME_STUCK) is tried again, one try after
- * each. bytesec clears the hold by itself, once it has marked the lost turn as
- * lost: seen about six minutes after a kill. Past the last, the turn runs in a
- * new session with the transcript, as for a refused one.
+ * each, six minutes in all. bytesec clears the hold by itself, once it has
+ * marked the lost turn as lost: seen about six minutes after a kill, so the
+ * last try comes about then. Past it, the turn runs in a new session with the
+ * transcript, as for a refused one.
  */
-const STUCK_RETRY_MS: readonly number[] = [30_000, 60_000, 120_000];
+const STUCK_RETRY_MS: readonly number[] = [60_000, 120_000, 180_000];
 
 /** How much of the end of bytesec's timing log is read for a reason. It grows to MBs on a long turn. */
 const TIMING_TAIL_BYTES = 256 * 1024;
@@ -301,7 +302,7 @@ function timingReason(path: string, session: string | undefined, stoppedAt: numb
  * `<name>: <message>`, from `bytesec-server session trace <id>`: the binary
  * beside the agent's command, local and read only. Only the messages after the
  * last user message count, which are this turn's: an earlier turn's error is not
- * this one's reason. Undefined when there is no such binary, it fails, takes too
+ * this one's reason, and a trace with no user message gives none. Undefined when there is no such binary, it fails, takes too
  * long or prints more than TRACE_MAX_BYTES, or the turn holds no error yet, as it
  * may not right after its server died.
  */
@@ -345,8 +346,16 @@ function traceReason(stdout: string): string | undefined {
   }
   const fields = (m: unknown): Record<string, unknown> =>
     typeof m === 'object' && m !== null ? (m as Record<string, unknown>) : {};
-  const role = (m: unknown): unknown => fields(m)['role'] ?? fields(fields(m)['info'])['role'];
-  const from = messages.findLastIndex((m) => role(m) === 'user') + 1;
+  // bytesec 0.7.4 marks a turn's start as a `SPAN` named `User Input`, with no
+  // role; a role is taken too, for a trace that has one.
+  const user = (m: unknown): boolean =>
+    (fields(m)['type'] === 'SPAN' && fields(m)['name'] === 'User Input') ||
+    fields(m)['role'] === 'user' ||
+    fields(fields(m)['info'])['role'] === 'user';
+  const at = messages.findLastIndex(user);
+  // No turn found, so no error found can be said to be this turn's.
+  if (at === -1) return undefined;
+  const from = at + 1;
   const last = messages
     .slice(from)
     .map((m) => fields(m)['error'])
