@@ -251,12 +251,14 @@ run's runtime limit. So the driver watches for that, and stops a turn that will 
   first: the process gets SIGINT, bytesec's own cancel, then SIGTERM if it is still running 5
   seconds later, then SIGKILL 15 seconds after the SIGINT. A tool command the turn was running
   does not outlive a stop: what is under the agent's process when it is stopped is killed with it.
-  A process the agent started in the background that is no longer under it is left alone while
-  bytesec's server is alive. When the server had died, that is, with no heartbeat for a while or
-  the server gone, whoever stopped the turn, the processes the driver had seen the turn start are
-  stopped too; never after the turn's finish line, when the server ends first by design. It
-  records them at each heartbeat, so one started and left behind within a few seconds may be
-  missed. A turn that ends by itself leaves its processes alone.
+  When the agent ends on the SIGINT or the SIGTERM by itself, those processes get up to 5 more
+  seconds to end too, as bytesec's server may still be closing the turn, and only one still
+  running then is killed. A process the agent started in the background that is no longer under it
+  is left alone while bytesec's server is alive. When the server had died, that is, with no
+  heartbeat for a while or the server gone, whoever stopped the turn, the processes the driver had
+  seen the turn start are stopped too; never after the turn's finish line, when the server ends
+  first by design. It records them at each heartbeat, so one started and left behind within a few
+  seconds may be missed. A turn that ends by itself leaves its processes alone.
 - **A session bytesec still counts as running.** A process stopped mid-turn can leave bytesec
   counting its session as still running a turn, and the next turn of that session then fails with
   `activity state conflict` before it starts. bytesec clears this by itself within minutes (seen

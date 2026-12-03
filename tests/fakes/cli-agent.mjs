@@ -38,7 +38,13 @@
  *               group of its own, writes its pid to `tool.pid` beside the log,
  *               and exits 500 ms later, leaving the tool to init, as a bytesec
  *               server that dies does; write a heartbeat every 100 ms until
- *               300 ms after that, then go quiet without exiting
+ *               300 ms after that, then go quiet without exiting; with
+ *               `FAKE_CLI_REPLY_ON_SIGINT=1`, answer SIGINT with a `cancelled`
+ *               finish line and exit
+ *   lingering-server start a server child that writes its pid to `server.pid`
+ *               beside the log and, once this process has gone, exits 1 s later,
+ *               appending `exited` to `server.log`, or with
+ *               `FAKE_CLI_SERVER_STAYS=1` never does; stream one delta
  *   signals     stream one delta and never finish; append each SIGINT and
  *               SIGTERM it gets to `signals.log` beside the log, and on each do
  *               what `FAKE_CLI_ON_SIGINT` and `FAKE_CLI_ON_SIGTERM` say: `exit`
@@ -49,7 +55,7 @@
  *               starts a tool in a process group of its own, writes its pid to
  *               `tool.pid` and exits 300 ms later, so the tool has been seen under
  *               it and then left the tree, as `npm run dev &` does; write a
- *               heartbeat every 100 ms
+ *               heartbeat every 100 ms, for `FAKE_CLI_HEARTBEAT_MS` ms if set
  *   finish-gap  as orphan-tool, but finish the turn once the server has exited,
  *               and then stay alive, as bytesec's wrapper does for a moment at the
  *               end of a turn
@@ -503,12 +509,41 @@ switch (MODE) {
       'setTimeout(() => process.exit(0), 500);',
     ].join('\n');
     spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    if (process.env['FAKE_CLI_REPLY_ON_SIGINT'] === '1') {
+      process.on('SIGINT', () => {
+        summary('cancelled', '');
+        process.exitCode = 0;
+        setTimeout(() => process.exit(0), 20);
+      });
+    }
     delta('working');
     const quiet = Date.now() + 800;
     const beat = setInterval(() => {
       process.stderr.write(HEARTBEAT);
       if (Date.now() > quiet) clearInterval(beat);
     }, 100);
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'lingering-server': {
+    const beside = (name) => join(dirname(LOG ?? '.'), name);
+    const server = [
+      "const { appendFileSync, writeFileSync } = require('node:fs');",
+      `writeFileSync(${JSON.stringify(beside('server.pid'))}, String(process.pid));`,
+      `const stays = ${JSON.stringify(process.env['FAKE_CLI_SERVER_STAYS'] === '1')};`,
+      'const parent = process.ppid;',
+      'const watch = setInterval(() => {',
+      '  if (stays || process.ppid === parent) return;',
+      '  clearInterval(watch);',
+      '  setTimeout(() => {',
+      `    appendFileSync(${JSON.stringify(beside('server.log'))}, 'exited\\n');`,
+      '    process.exit(0);',
+      '  }, 1000);',
+      '}, 50);',
+    ].join('\n');
+    spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    delta('working');
     setInterval(() => {}, 1000);
     break;
   }
@@ -579,7 +614,11 @@ switch (MODE) {
     ].join('\n');
     spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
     delta('working');
-    setInterval(() => process.stderr.write(HEARTBEAT), 100);
+    const beat = setInterval(() => process.stderr.write(HEARTBEAT), 100);
+    if (process.env['FAKE_CLI_HEARTBEAT_MS'] !== undefined) {
+      setTimeout(() => clearInterval(beat), Number(process.env['FAKE_CLI_HEARTBEAT_MS']));
+    }
+    setInterval(() => {}, 1000);
     break;
   }
 

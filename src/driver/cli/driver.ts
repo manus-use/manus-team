@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { Readable, Writable } from 'node:stream';
 import type {
   AgentRuntime,
@@ -104,6 +105,8 @@ interface Timing {
   surveyMs: number;
   /** How old the last heartbeat may be at a stop before the server is taken for gone. See SERVER_GONE_MS. */
   serverGoneMs: number;
+  /** After an agent ends on a stop's signal, for what it had to end by itself. See LEFT_GRACE_MS. */
+  leftGraceMs: number;
 }
 
 /**
@@ -156,6 +159,17 @@ const SURVEY_MS = HEARTBEAT_INTERVAL_S * 800;
  */
 const SERVER_GONE_MS = HEARTBEAT_INTERVAL_S * 2500;
 
+/**
+ * How long, after an agent has ended on SIGINT or SIGTERM by itself, the
+ * processes a stop would kill are given to end by themselves first: bytesec's
+ * server may still be closing the turn in its store, which a SIGKILL would cut
+ * short. At the SIGKILL there is no such wait.
+ */
+const LEFT_GRACE_MS = 5_000;
+
+/** How often, in that wait, whether they have ended is checked. */
+const LEFT_POLL_MS = 100;
+
 /** The most processes an attempt keeps track of; the oldest seen goes first. */
 const SEEN_MAX = 512;
 
@@ -165,6 +179,7 @@ const TIMING: Timing = {
   killGraceMs: KILL_GRACE_MS,
   surveyMs: SURVEY_MS,
   serverGoneMs: SERVER_GONE_MS,
+  leftGraceMs: LEFT_GRACE_MS,
 };
 
 /**
@@ -309,6 +324,8 @@ function timingReason(path: string, session: string | undefined, stoppedAt: numb
   let turn: string | undefined;
   let model: string | undefined;
   for (const record of records) {
+    // `run_id` is an alias: bytesec's records carry `"run_id":"ses_..."`, the
+    // session's id, as its `model.request.error` ones were seen to.
     if (typeof ours === 'string' && record['session_id'] !== ours && record['run_id'] !== ours) continue;
     const { phase, fields, attempt, unix_ms: at } = record;
     if (typeof fields !== 'object' || fields === null) continue;
@@ -547,7 +564,11 @@ type Child = ChildProcessByStdio<Writable, Readable, Readable>;
 
 /** What an attempt's heartbeats and looks at its processes said of its server. */
 interface Health {
-  /** When the last heartbeat came, if one has. */
+  /**
+   * When the last heartbeat came, if one has, by the monotonic clock: the wall
+   * clock jumps when a machine wakes from sleep, which is no silence of the
+   * server's.
+   */
   lastBeat?: number;
   /** Whether a look found the agent with a child of its own: bytesec's server. */
   hadServer: boolean;
@@ -751,7 +772,7 @@ class CliRuntime implements AgentRuntime {
     // new message, as if the hold had never been. A cancel or a close ends the
     // wait at once, and the turn with it.
     const wait = declined.stuck ? this.#stuckRetryMs[retries] : undefined;
-    if (wait !== undefined && resume !== undefined) await this.#pause(wait);
+    if (wait !== undefined) await this.#pause(wait);
 
     // A defence before the fallback, and the way out of the wait above: nothing
     // runs after a stop.
@@ -763,7 +784,7 @@ class CliRuntime implements AgentRuntime {
       yield { kind: 'turn-ended', terminal: 'cancelled' };
       return;
     }
-    if (wait !== undefined && resume !== undefined) {
+    if (wait !== undefined) {
       yield* this.#runTurn(input, composed, resume, refused, retries + 1);
       return;
     }
@@ -961,6 +982,11 @@ class CliRuntime implements AgentRuntime {
             return undefined;
           }
           if ('finish' in parsed) {
+            // Not one written after a stop of ours began: that is the agent's
+            // reply to the stop, which the stop's own account outranks, and the
+            // end of a turn it says came is no server's ordinary exit. Measured
+            // on 0.7.4, SIGINT ends a run with no finish line at all.
+            if (this.#stoppedAt.has(child)) continue;
             // Keep the last. One invocation is one prompt and therefore one turn,
             // but a stream that somehow reports two should be judged on the later.
             summary = parsed;
@@ -1144,7 +1170,7 @@ class CliRuntime implements AgentRuntime {
     return {
       heartbeat: () => {
         if (ended) return;
-        this.#healthOf(child).lastBeat = Date.now();
+        this.#healthOf(child).lastBeat = performance.now();
         clearTimeout(timer);
         timer = setTimeout(() => {
           if (ended) return;
@@ -1358,7 +1384,9 @@ class CliRuntime implements AgentRuntime {
    * the first stops to the orphans below.
    *
    * Its processes are looked at once more before the first signal (`#survey`),
-   * and killed at the SIGKILL and again once the agent has exited (`#sweep`), so
+   * and killed at the SIGKILL and again once the agent has exited (`#sweep`),
+   * after up to `leftGraceMs` for them to end by themselves when the agent ended
+   * on our signal rather than being killed (`#outlived`), so
    * a tool command it was running does not outlive the stop: an agent killed
    * outright cannot stop it. Which processes depends on whether bytesec's server
    * is still there to have them. With it alive, only those under the agent at
@@ -1411,7 +1439,7 @@ class CliRuntime implements AgentRuntime {
     const now = await this.#survey(child);
     // Not made: a later stop of a process still running is a new one.
     if (gone() || stop.still?.() === false) return;
-    const silent = health.lastBeat !== undefined && Date.now() - health.lastBeat > this.#timing.serverGoneMs;
+    const silent = health.lastBeat !== undefined && performance.now() - health.lastBeat > this.#timing.serverGoneMs;
     const serverless = hadServer && now !== undefined && now.children === 0;
     if (silent || serverless) stop.orphans = true;
     const targets = (): Map<number, string> | undefined =>
@@ -1443,8 +1471,30 @@ class CliRuntime implements AgentRuntime {
     } finally {
       for (const timer of timers) clearTimeout(timer);
     }
+    // Ended on our SIGINT or SIGTERM, not killed: what it had gets a moment to end too.
+    if (killed === undefined) await this.#outlived(targets());
     await killed;
     await this.#sweep(targets());
+  }
+
+  /** Resolve once every process in `targets` has ended, or after `leftGraceMs`. */
+  async #outlived(targets: Map<number, string> | undefined): Promise<void> {
+    if (targets === undefined || targets.size === 0) return;
+    const living = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        // Not ours to signal is still there.
+        return (err as { code?: unknown }).code === 'EPERM';
+      }
+    };
+    const until = performance.now() + this.#timing.leftGraceMs;
+    while (performance.now() < until && [...targets.keys()].some(living)) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, LEFT_POLL_MS).unref();
+      });
+    }
   }
 }
 

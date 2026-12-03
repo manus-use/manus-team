@@ -1284,7 +1284,7 @@ describe('CLI driver: stopping a process', () => {
   });
 
   it('kills the tool a dead server left to init, once its heartbeat has stopped', async () => {
-    const s = await start('orphan-tool', { timing: { heartbeatMs: 300, surveyMs: 50 } });
+    const s = await start('orphan-tool', { timing: { heartbeatMs: 300, surveyMs: 50, leftGraceMs: 200 } });
     const events = await collect(s.runtime.prompt(said('go')));
     expect(errorOf(events)?.message).toContain("the agent's server stopped answering");
 
@@ -1297,7 +1297,7 @@ describe('CLI driver: stopping a process', () => {
 
   it('kills the tool a dead server left to init on a cancel too', async () => {
     // The heartbeat has not stopped the turn yet, but the server is gone.
-    const s = await start('orphan-tool', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
+    const s = await start('orphan-tool', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200, leftGraceMs: 200 } });
     const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
     await iterator.next();
     await until(() => existsSync(join(s.cwd, 'tool.pid')));
@@ -1314,7 +1314,7 @@ describe('CLI driver: stopping a process', () => {
 
   it('leaves a process the agent started in the background alone on a cancel, once it has left the tree', async () => {
     // The server is alive and answering: one it let go of, as `npm run dev &`, is not the stop's to end.
-    const s = await start('background', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
+    const s = await start('background', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200, leftGraceMs: 200 } });
     cleanups.push(() => {
       reap(s.cwd, 'server.pid');
     });
@@ -1336,7 +1336,7 @@ describe('CLI driver: stopping a process', () => {
     // The server is alive; only the listing at the stop fails, which must not read as no children.
     let failing = false;
     const s = await start('background', {
-      timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 },
+      timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200, leftGraceMs: 200 },
       childPids: (pids) => Promise.resolve(failing ? undefined : pgrep(pids)),
     });
     cleanups.push(() => {
@@ -1364,6 +1364,69 @@ describe('CLI driver: stopping a process', () => {
     expect((await turn).at(-1)).toEqual({ kind: 'turn-ended', terminal: 'cancelled', detail: 'runtime closed' });
     await new Promise((r) => setTimeout(r, 300));
     expect(reap(s.cwd, 'tool.pid')).toBe(true);
+  });
+
+  it("does not let the agent's reply to a heartbeat stop narrow it or say how it ended", async () => {
+    // Answers SIGINT with a `cancelled` finish line, after its server has gone.
+    const s = await start('orphan-tool', {
+      env: { FAKE_CLI_REPLY_ON_SIGINT: '1' },
+      timing: { heartbeatMs: 300, surveyMs: 50, leftGraceMs: 200 },
+    });
+    const events = await collect(s.runtime.prompt(said('go')));
+    expect(errorOf(events)?.message).toContain("the agent's server stopped answering");
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'ambiguous' });
+    const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
+    await until(() => !alive(pid), 2_000);
+    expect(reap(s.cwd, 'tool.pid')).toBe(false);
+  });
+
+  it('measures the heartbeat by a clock that does not jump when the machine wakes', async () => {
+    // The server is alive; the wall clock leaps an hour, as after sleep, and the
+    // cancel comes before the next heartbeat.
+    const s = await start('background', { env: { FAKE_CLI_HEARTBEAT_MS: '800' }, timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200, leftGraceMs: 200 } });
+    cleanups.push(() => {
+      reap(s.cwd, 'server.pid');
+    });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    await iterator.next();
+    await until(() => existsSync(join(s.cwd, 'tool.pid')));
+    await new Promise((r) => setTimeout(r, 1_000));
+    const real = Date.now.bind(Date);
+    const leap = vi.spyOn(Date, 'now').mockImplementation(() => real() + 3_600_000);
+    try {
+      await s.runtime.cancel();
+      for (let next = await iterator.next(); next.done !== true; next = await iterator.next());
+    } finally {
+      leap.mockRestore();
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    expect(reap(s.cwd, 'tool.pid')).toBe(true);
+  });
+
+  it('lets a server that ends by itself after the agent end, rather than killing it', async () => {
+    const s = await start('lingering-server', { timing: { interruptGraceMs: 5_000, killGraceMs: 10_000, leftGraceMs: 3_000 } });
+    cleanups.push(() => {
+      reap(s.cwd, 'server.pid');
+    });
+    await cancelled(s);
+    // It ended a second after the agent, by itself, inside the wait.
+    expect(readFileSync(join(s.cwd, 'server.log'), 'utf8')).toBe('exited\n');
+  });
+
+  it('kills a server still running once the wait after the agent ended is over', async () => {
+    const s = await start('lingering-server', {
+      env: { FAKE_CLI_SERVER_STAYS: '1' },
+      timing: { interruptGraceMs: 5_000, killGraceMs: 10_000, leftGraceMs: 1_000 },
+    });
+    cleanups.push(() => {
+      reap(s.cwd, 'server.pid');
+    });
+    const took = await cancelled(s);
+    // The wait was had: not killed at once.
+    expect(took).toBeGreaterThanOrEqual(900);
+    const pid = Number(readFileSync(join(s.cwd, 'server.pid'), 'utf8'));
+    await until(() => !alive(pid), 2_000);
+    expect(alive(pid)).toBe(false);
   });
 
   it('sends one SIGINT when a heartbeat stop comes while a cancel is under way', async () => {
