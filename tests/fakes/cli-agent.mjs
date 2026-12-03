@@ -44,10 +44,15 @@
  *               what `FAKE_CLI_ON_SIGINT` and `FAKE_CLI_ON_SIGTERM` say: `exit`
  *               at once, `linger` and exit 300 ms later, or `ignore` (the default);
  *               with `FAKE_CLI_HEARTBEATS=<n>`, write n heartbeats 100 ms apart first
- *   background  start a server child that stays alive, and that starts a process
- *               which starts a tool in a process group of its own, writes its pid
- *               to `tool.pid` beside the log and exits, so the tool has left the
- *               tree, as `npm run dev &` does; write a heartbeat every 100 ms
+ *   background  start a server child that stays alive, writing its pid to
+ *               `server.pid` beside the log, and that starts a process which
+ *               starts a tool in a process group of its own, writes its pid to
+ *               `tool.pid` and exits 300 ms later, so the tool has been seen under
+ *               it and then left the tree, as `npm run dev &` does; write a
+ *               heartbeat every 100 ms
+ *   finish-gap  as orphan-tool, but finish the turn once the server has exited,
+ *               and then stay alive, as bytesec's wrapper does for a moment at the
+ *               end of a turn
  *   lifeline    ignore SIGINT and SIGTERM, stream one delta, read stdin until it
  *               ends, then append `eof` to `stdin.log` beside the log and exit 1
  *               without finishing, as bytesec's `BYTESEC_PARENT_LIFELINE=stdin` does
@@ -508,6 +513,27 @@ switch (MODE) {
     break;
   }
 
+  case 'finish-gap': {
+    const pidFile = join(dirname(LOG ?? '.'), 'tool.pid');
+    const server = [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+      'tool.unref();',
+      `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+      'setTimeout(() => process.exit(0), 500);',
+    ].join('\n');
+    const child = spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    delta('working');
+    const beat = setInterval(() => process.stderr.write(HEARTBEAT), 100);
+    child.on('exit', () => {
+      clearInterval(beat);
+      summary('completed', 'done');
+    });
+    setInterval(() => {}, 1000);
+    break;
+  }
+
   case 'signals': {
     const beside = join(dirname(LOG ?? '.'), 'signals.log');
     for (const [signal, how] of [
@@ -542,9 +568,12 @@ switch (MODE) {
       "const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
       'tool.unref();',
       `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+      'setTimeout(() => process.exit(0), 300);',
     ].join('\n');
     const server = [
       "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      `writeFileSync(${JSON.stringify(join(dirname(LOG ?? '.'), 'server.pid'))}, String(process.pid));`,
       `spawn(process.execPath, ['-e', ${JSON.stringify(launcher)}], { stdio: 'ignore' });`,
       'setInterval(() => {}, 1000);',
     ].join('\n');

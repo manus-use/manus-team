@@ -85,6 +85,11 @@ export interface CliDriverConfig {
    * told. See `startTimes`.
    */
   processStarts?: (pids: readonly number[]) => Promise<Map<number, string> | undefined>;
+  /**
+   * Test seam: the pids whose parent is one of `pids`, or undefined when that
+   * cannot be told. See `childPids`.
+   */
+  childPids?: (pids: readonly number[]) => Promise<number[] | undefined>;
 }
 
 /** How long the driver waits on an agent before it stops it, or signals it again (`#watch`, `#kill`). */
@@ -185,29 +190,40 @@ const CANCELED = /^context cancel+ed$/i;
 
 /**
  * Every process under `pid`, its children's children included, by `pgrep -P`,
- * and how many of them are its own children; empty when none can be found.
+ * and how many of them are its own children; empty when there are none, and
+ * undefined when a level cannot be listed: a tree half seen is unknown, and a
+ * stop must not take it for a server gone.
  * bytesec runs each tool command in a process group of its own, so a kill of
  * the agent's group would miss it.
  */
-async function descendants(pid: number): Promise<{ pids: number[]; children: number }> {
+async function descendants(
+  pid: number,
+  list: (pids: readonly number[]) => Promise<number[] | undefined> = childPids,
+): Promise<{ pids: number[]; children: number } | undefined> {
   const out: number[] = [];
   let children = 0;
-  let level = [pid];
+  let level: number[] = [pid];
   // One pgrep a level, however wide. Bounded: a tree deeper than this is not an agent's.
   for (let depth = 0; depth < 8 && level.length > 0; depth += 1) {
-    level = await childPids(level);
+    const next = await list(level);
+    if (next === undefined) return undefined;
+    level = next;
     if (depth === 0) children = level.length;
     out.push(...level);
   }
   return { pids: out, children };
 }
 
-/** The pids whose parent is one of `pids`, by `pgrep -P`; empty when there are none or pgrep cannot say. */
-function childPids(pids: readonly number[]): Promise<number[]> {
+/**
+ * The pids whose parent is one of `pids`, by `pgrep -P`: empty on its exit 1,
+ * which is none, and undefined on any other failure (a timeout, a fork that
+ * failed, a bad argument), which is unknown.
+ */
+function childPids(pids: readonly number[]): Promise<number[] | undefined> {
   return new Promise((resolve) => {
     execFile('pgrep', ['-P', pids.join(',')], { timeout: 2_000 }, (err, stdout) => {
       if (err !== null) {
-        resolve([]);
+        resolve(typeof err.code === 'number' && err.code === 1 ? [] : undefined);
         return;
       }
       resolve(
@@ -312,7 +328,7 @@ function timingReason(path: string, session: string | undefined, stoppedAt: numb
 /**
  * Why bytesec's own trace of a session says this turn failed, as
  * `<name>: <message>`, from `bytesec-server session trace <id>`: the binary
- * beside the agent's command, local and read only. Only this turn's messages
+ * beside the agent's command, local and read only. Only this attempt's messages
  * count (`traceReason`): an earlier turn's error is not this one's reason.
  * Undefined when there is no such binary, it fails, takes too long or prints
  * more than TRACE_MAX_BYTES, or the turn holds no error yet, as it may not
@@ -322,7 +338,7 @@ function traceError(
   command: string,
   sessionId: string,
   env: Readonly<Record<string, string>>,
-  turn: TurnPrompt,
+  since: number,
 ): Promise<string | undefined> {
   const server = join(dirname(command), 'bytesec-server');
   try {
@@ -343,27 +359,24 @@ function traceError(
           resolve(undefined);
           return;
         }
-        resolve(traceReason(String(stdout), turn));
+        resolve(traceReason(String(stdout), since));
       },
     );
   });
 }
 
-/** What this attempt sent: the prompt on its command line, and the new message in it. */
-interface TurnPrompt {
-  prompt: string;
-  message: string;
-}
+/** How far bytesec-server's clock may be behind ours, for `traceReason`. */
+const TRACE_SKEW_MS = 2_000;
 
 /**
- * The last error of this turn in a trace, as `<name>: <message>`. See
- * `traceError`. This turn's messages are those after the last user message,
- * and only when that message is this attempt's prompt: the whole of it, or one
- * that ends with the new message, as a replayed turn's does. A trace whose last
- * user message is another's, as when this turn's is not in it yet, or with
- * none at all, gives no reason.
+ * The last error of this attempt in a trace, as `<name>: <message>`. See
+ * `traceError`. This attempt's messages are told by time, not by what was
+ * asked, which a person may send twice: those whose `startTime`, else
+ * `endTime`, else `time`, is no earlier than `since`, the attempt's spawn,
+ * less TRACE_SKEW_MS. A trace with none, as when this turn is not in it yet,
+ * gives no reason, and so does a message with no time it can read.
  */
-function traceReason(stdout: string, turn: TurnPrompt): string | undefined {
+function traceReason(stdout: string, since: number): string | undefined {
   let messages: unknown[];
   try {
     const trace = JSON.parse(stdout) as { messages?: unknown };
@@ -373,28 +386,13 @@ function traceReason(stdout: string, turn: TurnPrompt): string | undefined {
   }
   const fields = (m: unknown): Record<string, unknown> =>
     typeof m === 'object' && m !== null ? (m as Record<string, unknown>) : {};
-  // bytesec 0.7.4 marks a turn's start as a `SPAN` named `User Input`, with no
-  // role; a role is taken too, for a trace that has one.
-  const user = (m: unknown): boolean =>
-    (fields(m)['type'] === 'SPAN' && fields(m)['name'] === 'User Input') ||
-    fields(m)['role'] === 'user' ||
-    fields(fields(m)['info'])['role'] === 'user';
-  const at = messages.findLastIndex(user);
-  // No turn found, so no error found can be said to be this turn's.
-  if (at === -1) return undefined;
-  const parts = fields(messages[at])['parts'];
-  const firstText = Array.isArray(parts)
-    ? fields(parts.find((part) => fields(part)['type'] === 'text'))['output']
-    : undefined;
-  const sent = [fields(messages[at])['input'], firstText]
-    .filter((text): text is string => typeof text === 'string')
-    .map((text) => text.trim());
-  const prompt = turn.prompt.trim();
-  const asked = turn.message.trim();
-  if (!sent.some((text) => text === prompt || (asked !== '' && text.endsWith(asked)))) return undefined;
-  const from = at + 1;
+  const timeOf = (m: unknown): number => {
+    const { startTime, endTime, time } = fields(m);
+    const stamp = [startTime, endTime, time].find((t) => typeof t === 'string' && t !== '');
+    return typeof stamp === 'string' ? Date.parse(stamp) : Number.NaN;
+  };
   const last = messages
-    .slice(from)
+    .filter((m) => timeOf(m) >= since - TRACE_SKEW_MS)
     .map((m) => fields(m)['error'])
     .findLast((e) => typeof e === 'object' && e !== null);
   if (last === undefined) return undefined;
@@ -553,6 +551,8 @@ interface Health {
   lastBeat?: number;
   /** Whether a look found the agent with a child of its own: bytesec's server. */
   hadServer: boolean;
+  /** Whether the finish line has come: the server's exit after it is the turn's end. */
+  finished?: boolean;
 }
 
 /** A stop under way (`#kill`). */
@@ -605,6 +605,7 @@ class CliRuntime implements AgentRuntime {
   /** The stop under way of each attempt's process: one at a time (`#kill`). */
   #stops = new WeakMap<Child, Stop>();
   #processStarts: (pids: readonly number[]) => Promise<Map<number, string> | undefined>;
+  #childPids: (pids: readonly number[]) => Promise<number[] | undefined>;
   /** Ends the wait before a held session is tried again, when there is one (`#pause`). */
   #wake: (() => void) | undefined;
   #cancelled = false;
@@ -621,6 +622,7 @@ class CliRuntime implements AgentRuntime {
     this.#timing = { ...TIMING, ...config.timing };
     this.#stuckRetryMs = config.stuckRetryMs ?? STUCK_RETRY_MS;
     this.#processStarts = config.processStarts ?? startTimes;
+    this.#childPids = config.childPids ?? childPids;
     this.#nonce = randomUUID().slice(0, 8);
     // The id the session observed before, or was seeded with (spec §2.4 item 5).
     // Empty until the first turn reports one otherwise: the agent mints it.
@@ -851,6 +853,8 @@ class CliRuntime implements AgentRuntime {
     // A log the operator moved elsewhere is theirs: it may hold other runs' records.
     const ownTimingLog = env['BYTESEC_TIMING_LOG'] === timingLog;
 
+    // When this attempt began, to tell its messages in bytesec's trace from earlier ones.
+    const began = Date.now();
     const child = spawn(this.#config.command, args, {
       cwd: this.#cwd,
       env,
@@ -960,6 +964,7 @@ class CliRuntime implements AgentRuntime {
             // Keep the last. One invocation is one prompt and therefore one turn,
             // but a stream that somehow reports two should be judged on the later.
             summary = parsed;
+            this.#healthOf(child).finished = true;
             // The turn is over by its own account; a server quiet after it is not lost.
             watch.end();
             continue;
@@ -1058,7 +1063,7 @@ class CliRuntime implements AgentRuntime {
               : await this.#traceError(
                   session,
                   buildEnv(process.env, { ...(this.#config.env ?? {}), ...this.#env }),
-                  { prompt: composed, message: renderInput(input) },
+                  began,
                 ));
           message =
             `the agent's server stopped answering (no heartbeat for ` +
@@ -1185,7 +1190,9 @@ class CliRuntime implements AgentRuntime {
     const pid = child.pid;
     if (pid === undefined) return undefined;
     try {
-      const { pids, children } = await descendants(pid);
+      const tree = await descendants(pid, this.#childPids);
+      if (tree === undefined) return undefined;
+      const { pids, children } = tree;
       if (children > 0) this.#healthOf(child).hadServer = true;
       if (pids.length === 0) return { under: new Map(), children };
       const starts = await this.#processStarts(pids);
@@ -1241,9 +1248,9 @@ class CliRuntime implements AgentRuntime {
    * Why bytesec's trace of the session says it failed (`traceError`), or
    * undefined. Never throws, and never waits longer than TRACE_TIMEOUT_MS.
    */
-  #traceError(sessionId: string, env: Readonly<Record<string, string>>, turn: TurnPrompt): Promise<string | undefined> {
+  #traceError(sessionId: string, env: Readonly<Record<string, string>>, since: number): Promise<string | undefined> {
     try {
-      const traced = this.#config.traceError?.(sessionId) ?? traceError(this.#config.command, sessionId, env, turn);
+      const traced = this.#config.traceError?.(sessionId) ?? traceError(this.#config.command, sessionId, env, since);
       return within(traced, TRACE_TIMEOUT_MS);
     } catch {
       return Promise.resolve(undefined);
@@ -1360,9 +1367,12 @@ class CliRuntime implements AgentRuntime {
    * to have, as the tool a dead server was running is left to init and is no
    * longer under it. The server is taken for gone, whoever asked for the stop,
    * on a heartbeat stop (`orphans`), on a last heartbeat older than
-   * `serverGoneMs`, or when the agent had a child before and has none now. A
-   * turn that ended by itself leaves its processes alone, as does one that ends
-   * while it is being looked at (`still`).
+   * `serverGoneMs`, or when the agent had a child before and has none now, the
+   * last only from a look that could be made. Never once the finish line has
+   * come: at the end of a turn the server exits before the agent does, and a
+   * stop in that gap is not of a server that died. A turn that ended by itself
+   * leaves its processes alone, as does one that ends while it is being looked
+   * at (`still`).
    *
    * Killing is the only cancel available: there is no protocol on which to ask
    * politely. Whatever the agent had already done stands, which is why a cancelled
@@ -1373,7 +1383,7 @@ class CliRuntime implements AgentRuntime {
     opts: { orphans?: boolean; still?: () => boolean } = {},
   ): Promise<void> {
     if (child === undefined) return;
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    // Before the exit check: a stop still sweeping after the exit is waited for.
     const running = this.#stops.get(child);
     if (running !== undefined) {
       if (opts.orphans === true) running.orphans = true;
@@ -1381,9 +1391,14 @@ class CliRuntime implements AgentRuntime {
       if (opts.still === undefined) running.still = undefined;
       return running.done;
     }
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const stop: Stop = { orphans: opts.orphans === true, still: opts.still, done: Promise.resolve() };
     this.#stops.set(child, stop);
-    stop.done = this.#stop(child, stop);
+    // Forgotten once over, however it ended: a wait ended by an `error` with no
+    // exit leaves a process a later stop must be free to signal.
+    stop.done = this.#stop(child, stop).finally(() => {
+      if (this.#stops.get(child) === stop) this.#stops.delete(child);
+    });
     return stop.done;
   }
 
@@ -1394,15 +1409,13 @@ class CliRuntime implements AgentRuntime {
     // Before the look below, which may find the server for the first time.
     const hadServer = health.hadServer;
     const now = await this.#survey(child);
-    if (gone() || stop.still?.() === false) {
-      // Not made: a later stop of a process still running is a new one.
-      this.#stops.delete(child);
-      return;
-    }
+    // Not made: a later stop of a process still running is a new one.
+    if (gone() || stop.still?.() === false) return;
     const silent = health.lastBeat !== undefined && Date.now() - health.lastBeat > this.#timing.serverGoneMs;
     const serverless = hadServer && now !== undefined && now.children === 0;
     if (silent || serverless) stop.orphans = true;
-    const targets = (): Map<number, string> | undefined => (stop.orphans ? this.#seen.get(child) : now?.under);
+    const targets = (): Map<number, string> | undefined =>
+      stop.orphans && !health.finished ? this.#seen.get(child) : now?.under;
 
     this.#stoppedAt.set(child, Date.now());
     child.kill('SIGINT');

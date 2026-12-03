@@ -241,8 +241,9 @@ run's runtime limit. So the driver watches for that, and stops a turn that will 
   has none. A turn whose finish line says it failed says what its standard error says, and the
   log's reason only when standard error has none. For a turn the heartbeat stopped with nothing in
   that log, the driver asks `bytesec-server session trace <id>`, beside `bytesec`, for the error
-  bytesec recorded in that turn, taken only when the trace's last user message is this turn's
-  prompt; with none, the error names that command as where to look.
+  bytesec recorded since the turn's process started, by the times in the trace (an error from an
+  earlier turn is not taken, even for the same words sent again); with none, the error names that
+  command as where to look.
 - **The lifeline.** The agent's standard input is a pipe the gateway holds open and never writes
   to. When the gateway dies, the pipe closes and bytesec ends the turn and the tool it is running,
   rather than going on with nobody to read it.
@@ -253,8 +254,9 @@ run's runtime limit. So the driver watches for that, and stops a turn that will 
   A process the agent started in the background that is no longer under it is left alone while
   bytesec's server is alive. When the server had died, that is, with no heartbeat for a while or
   the server gone, whoever stopped the turn, the processes the driver had seen the turn start are
-  stopped too. It records them at each heartbeat, so one started and left behind within a few
-  seconds may be missed. A turn that ends by itself leaves its processes alone.
+  stopped too; never after the turn's finish line, when the server ends first by design. It
+  records them at each heartbeat, so one started and left behind within a few seconds may be
+  missed. A turn that ends by itself leaves its processes alone.
 - **A session bytesec still counts as running.** A process stopped mid-turn can leave bytesec
   counting its session as still running a turn, and the next turn of that session then fails with
   `activity state conflict` before it starts. bytesec clears this by itself within minutes (seen

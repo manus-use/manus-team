@@ -1,4 +1,4 @@
-import type { ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -77,6 +77,7 @@ async function start(
     traceError?: CliDriverConfig['traceError'];
     stuckRetryMs?: CliDriverConfig['stuckRetryMs'];
     processStarts?: CliDriverConfig['processStarts'];
+    childPids?: CliDriverConfig['childPids'];
     /** A directory holding `bytesec`, run as the command, and whatever is beside it. */
     bin?: string;
   } = {},
@@ -96,6 +97,7 @@ async function start(
     ...(opts.traceError === undefined ? {} : { traceError: opts.traceError }),
     ...(opts.stuckRetryMs === undefined ? {} : { stuckRetryMs: opts.stuckRetryMs }),
     ...(opts.processStarts === undefined ? {} : { processStarts: opts.processStarts }),
+    ...(opts.childPids === undefined ? {} : { childPids: opts.childPids }),
   });
 
   const started = await driver.start({
@@ -204,6 +206,31 @@ function bytesecBin(trace: string): string {
   write('bytesec', `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(AGENT)} "$@"`);
   write('bytesec-server', trace);
   return dir;
+}
+
+/** `pgrep -P`, as the driver lists children: empty for none, undefined when it cannot say. */
+function pgrep(pids: readonly number[]): number[] | undefined {
+  try {
+    return execFileSync('pgrep', ['-P', pids.join(',')], { encoding: 'utf8' })
+      .split('\n')
+      .map((line) => Number(line.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+  } catch (err) {
+    return (err as { status?: number }).status === 1 ? [] : undefined;
+  }
+}
+
+/** SIGKILL the pid in a file beside a test's log, if there is one, and say whether it was alive. */
+function reap(dir: string, name: string): boolean {
+  let pid: number;
+  try {
+    pid = Number(readFileSync(join(dir, name), 'utf8'));
+  } catch {
+    return false;
+  }
+  const was = alive(pid);
+  if (was) process.kill(pid, 'SIGKILL');
+  return was;
 }
 
 function alive(pid: number): boolean {
@@ -1045,63 +1072,52 @@ describe('CLI driver: why a turn failed, from bytesec', () => {
     expect(asked).toEqual([]);
   });
 
-  it("reads bytesec-server's trace beside the command, taking only this turn's error", async () => {
+  it("reads bytesec-server's trace beside the command, taking only the errors since the attempt began", async () => {
     // The shape bytesec-server 0.7.4 prints: a turn starts with a `User Input`
-    // span, and its messages carry no role.
+    // span, and its messages carry no role, but a time.
     const trace = (messages: unknown[]): string =>
       `cat <<'JSON'\n${JSON.stringify({ id: 'trace_ses_x', name: 'Session Trace - x', input: 'go', metadata: {}, messages })}\nJSON\necho noise >&2`;
-    const input = (prompt: string): unknown => ({
+    const before = new Date(Date.now() - 60_000).toISOString();
+    // Later than the attempt's start, whenever it starts in this test.
+    const after = new Date(Date.now() + 60_000).toISOString();
+    const input = (prompt: string, at: string): unknown => ({
       id: `msg_in_${prompt}`,
       type: 'SPAN',
       name: 'User Input',
       input: prompt,
       metadata: { v2: { projectionVersion: 1, turnId: `v2t_${prompt}` } },
+      startTime: at,
+      endTime: at,
       parts: [{ type: 'text', output: prompt }],
     });
-    const response = (error?: { name: string; message: string }): unknown => ({
+    const response = (at: string, error?: { name: string; message: string }): unknown => ({
       id: 'msg_out',
       type: 'GENERATION',
       name: 'AI Response',
+      startTime: at,
       ...(error === undefined ? {} : { error }),
       tokenUsage: {},
       metadata: { model: {} },
     });
     const lost = { name: 'RuntimeOwnerLostError', message: 'The runtime owner stopped after committing an accepted model call.' };
+    const old = { name: 'OldError', message: 'an earlier turn' };
+    const reason = async (messages: unknown[]): Promise<string | undefined> => {
+      const s = await start('heartbeat-stop', { sessions: store(), timing: { heartbeatMs: 300 }, bin: bytesecBin(trace(messages)) });
+      return errorOf(await collect(s.runtime.prompt(said('go'))))?.message;
+    };
 
-    const now = await start('heartbeat-stop', {
-      sessions: store(),
-      timing: { heartbeatMs: 300 },
-      bin: bytesecBin(trace([input('one'), response(), input('go'), response(lost)])),
-    });
-    expect(errorOf(await collect(now.runtime.prompt(said('go'))))?.message).toMatch(
+    // An error since the attempt began is its own.
+    expect(await reason([input('go', before), response(before, old), input('go', after), response(after, lost)])).toMatch(
       /so the turn was stopped: RuntimeOwnerLostError: The runtime owner stopped after committing an accepted model call\.$/,
     );
 
-    // Two turns, the error in the first: not this one's.
-    const earlier = await start('heartbeat-stop', {
-      sessions: store(),
-      timing: { heartbeatMs: 300 },
-      bin: bytesecBin(trace([input('one'), response(lost), input('go'), response()])),
-    });
-    const message = errorOf(await collect(earlier.runtime.prompt(said('go'))))?.message;
-    expect(message).not.toContain('RuntimeOwnerLostError');
-    expect(message).toContain('`bytesec-server session trace ses_fake_');
+    // The same words sent again, but this turn not in the trace yet: the error is an earlier turn's.
+    const resent = await reason([input('go', before), response(before, lost)]);
+    expect(resent).not.toContain('RuntimeOwnerLostError');
+    expect(resent).toContain('`bytesec-server session trace ses_fake_');
 
-    // The last turn in it is not this one, not in the trace yet: nothing is this turn's.
-    const behind = await start('heartbeat-stop', {
-      sessions: store(),
-      timing: { heartbeatMs: 300 },
-      bin: bytesecBin(trace([input('one'), response(), input('two'), response(lost)])),
-    });
-    expect(errorOf(await collect(behind.runtime.prompt(said('go'))))?.message).not.toContain('RuntimeOwnerLostError');
-
-    // No turn to be found: nothing is this turn's.
-    const unmarked = await start('heartbeat-stop', {
-      sessions: store(),
-      timing: { heartbeatMs: 300 },
-      bin: bytesecBin(trace([response(lost)])),
-    });
-    expect(errorOf(await collect(unmarked.runtime.prompt(said('go'))))?.message).not.toContain('RuntimeOwnerLostError');
+    // Messages with no time are no evidence either way.
+    expect(await reason([{ type: 'GENERATION', name: 'AI Response', error: lost }])).not.toContain('RuntimeOwnerLostError');
   });
 
   it('names where to look when nothing says why, and survives a trace that throws', async () => {
@@ -1299,10 +1315,14 @@ describe('CLI driver: stopping a process', () => {
   it('leaves a process the agent started in the background alone on a cancel, once it has left the tree', async () => {
     // The server is alive and answering: one it let go of, as `npm run dev &`, is not the stop's to end.
     const s = await start('background', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
+    cleanups.push(() => {
+      reap(s.cwd, 'server.pid');
+    });
     const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
     await iterator.next();
     await until(() => existsSync(join(s.cwd, 'tool.pid')));
-    await new Promise((r) => setTimeout(r, 500));
+    // Seen under the launcher, which then exits, leaving it to init.
+    await new Promise((r) => setTimeout(r, 600));
     await s.runtime.cancel();
     for (let next = await iterator.next(); next.done !== true; next = await iterator.next());
     const pid = Number(readFileSync(join(s.cwd, 'tool.pid'), 'utf8'));
@@ -1310,6 +1330,40 @@ describe('CLI driver: stopping a process', () => {
     const left = alive(pid);
     if (left) process.kill(pid, 'SIGKILL');
     expect(left).toBe(true);
+  });
+
+  it('takes a stop whose look at the processes fails for unknown, not for a server gone', async () => {
+    // The server is alive; only the listing at the stop fails, which must not read as no children.
+    let failing = false;
+    const s = await start('background', {
+      timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 },
+      childPids: (pids) => Promise.resolve(failing ? undefined : pgrep(pids)),
+    });
+    cleanups.push(() => {
+      reap(s.cwd, 'server.pid');
+    });
+    const iterator = s.runtime.prompt(said('go'))[Symbol.asyncIterator]();
+    await iterator.next();
+    await until(() => existsSync(join(s.cwd, 'tool.pid')));
+    await new Promise((r) => setTimeout(r, 600));
+    failing = true;
+    await s.runtime.cancel();
+    for (let next = await iterator.next(); next.done !== true; next = await iterator.next());
+    await new Promise((r) => setTimeout(r, 300));
+    expect(reap(s.cwd, 'tool.pid')).toBe(true);
+  });
+
+  it('does not take the end of a finished turn for a server that died', async () => {
+    // At a turn's end the server exits before the agent; a close in that gap is not a dead server's.
+    const s = await start('finish-gap', { timing: { heartbeatMs: 10_000, surveyMs: 50, interruptGraceMs: 100, killGraceMs: 200 } });
+    const turn = collect(s.runtime.prompt(said('go')));
+    await until(() => existsSync(join(s.cwd, 'tool.pid')));
+    // Past the server's exit and the finish line after it.
+    await new Promise((r) => setTimeout(r, 900));
+    await s.runtime.close();
+    expect((await turn).at(-1)).toEqual({ kind: 'turn-ended', terminal: 'cancelled', detail: 'runtime closed' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(reap(s.cwd, 'tool.pid')).toBe(true);
   });
 
   it('sends one SIGINT when a heartbeat stop comes while a cancel is under way', async () => {
