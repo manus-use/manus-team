@@ -18,6 +18,54 @@
  *   error       write a reason to stderr, finish with `error`, exit 1
  *   crash       write to stderr and exit without finishing
  *   hang        stream one delta and then never finish
+ *   heartbeat-stop stream one delta, write bytesec's heartbeat line to stderr
+ *               every 100 ms for 300 ms, and then go quiet without exiting, as a
+ *               server that has stopped answering; on SIGINT, log `turn.error`
+ *               `context canceled` and a failed model call to the timing log and
+ *               exit 130, as bytesec does
+ *   heartbeat-exit start a child that lives 2 s, write a heartbeat every 100 ms
+ *               for 300 ms, then exit 7 by itself 400 ms later
+ *   heartbeat-quiet write nothing to stdout for a second, but a heartbeat every
+ *               100 ms, the first whole and the rest each split across two
+ *               writes, then complete
+ *   ask-once    the first turn writes a heartbeat and asks for permission, as
+ *               `permission`; later ones write no heartbeat and stream a delta
+ *               every 100 ms for a second, then complete
+ *   stubborn    ignore SIGINT and SIGTERM, start a tool's process in a process
+ *               group of its own, as bytesec does, write its pid to `tool.pid`
+ *               beside the log, stream one delta, and never finish
+ *   orphan-tool start a server child that starts a tool's process in a process
+ *               group of its own, writes its pid to `tool.pid` beside the log,
+ *               and exits 500 ms later, leaving the tool to init, as a bytesec
+ *               server that dies does; write a heartbeat every 100 ms until
+ *               300 ms after that, then go quiet without exiting; with
+ *               `FAKE_CLI_REPLY_ON_SIGINT=1`, answer SIGINT with a `cancelled`
+ *               finish line and exit
+ *   lingering-server start a server child that writes its pid to `server.pid`
+ *               beside the log and, once this process has gone, exits 1 s later,
+ *               appending `exited` to `server.log`, or with
+ *               `FAKE_CLI_SERVER_STAYS=1` never does; stream one delta
+ *   signals     stream one delta and never finish; append each SIGINT and
+ *               SIGTERM it gets to `signals.log` beside the log, and on each do
+ *               what `FAKE_CLI_ON_SIGINT` and `FAKE_CLI_ON_SIGTERM` say: `exit`
+ *               at once, `linger` and exit 300 ms later, or `ignore` (the default);
+ *               with `FAKE_CLI_HEARTBEATS=<n>`, write n heartbeats 100 ms apart first
+ *   background  start a server child that stays alive, writing its pid to
+ *               `server.pid` beside the log, and that starts a process which
+ *               starts a tool in a process group of its own, writes its pid to
+ *               `tool.pid` and exits 300 ms later, so the tool has been seen under
+ *               it and then left the tree, as `npm run dev &` does; write a
+ *               heartbeat every 100 ms, for `FAKE_CLI_HEARTBEAT_MS` ms if set
+ *   finish-gap  as orphan-tool, but finish the turn once the server has exited,
+ *               and then stay alive, as bytesec's wrapper does for a moment at the
+ *               end of a turn
+ *   lifeline    ignore SIGINT and SIGTERM, stream one delta, read stdin until it
+ *               ends, then append `eof` to `stdin.log` beside the log and exit 1
+ *               without finishing, as bytesec's `BYTESEC_PARENT_LIFELINE=stdin` does
+ *   gone        exit 3 at once, having written nothing
+ *   timing      exit 1 without finishing, a line on stderr; with
+ *               `FAKE_CLI_FINISH=error`, finish with `error` and write nothing to
+ *               stderr instead
  *   unstreamed  stream nothing, put the whole answer in the summary
  *   weird       finish with a value nobody has a projection for
  *   kanban      run `mt kanban show`, then report `mt kanban complete`, as a board
@@ -64,7 +112,16 @@
  * environment variable a native package is named by, `BYTESEC_LOCAL_APM_PATH`,
  * as `apm` (null when unset), a board run's id, `MT_KANBAN_RUN`, as `run`, and
  * the session marker every agent session is given, `MT_AGENT_SESSION`, as
- * `marker`.
+ * `marker`, and the three bytesec is given by the driver itself,
+ * `BYTESEC_DEBUG_MEMORY_LOG_INTERVAL`, `BYTESEC_TIMING_LOG` and
+ * `BYTESEC_PARENT_LIFELINE`, as `heartbeat`, `timing` and `lifeline`, with what
+ * its stdin is, `pipe`, `socket`, `char` (as /dev/null is) or `other`, as `stdin`.
+ *
+ * In every mode, `FAKE_CLI_TIMING` is a JSON array written to the file
+ * `BYTESEC_TIMING_LOG` names, before the turn, one line each: an object as a
+ * record, under this run's session and the time unless it says otherwise, a
+ * number as that many KB of records of no interest, a string as that line
+ * itself.
  *
  * In the kanban modes it also writes the run's environment to `kanban-env.json`
  * beside the log, token included: a test that later reports as a run whose
@@ -82,15 +139,20 @@
  *     store does not hold exits 1 with nothing on stdout and
  *     `turn 1: persistence: session not found` on stderr, and one made as
  *     another agent exits 1 with `turn 1: unknown agent: <its agent>`;
+ *   - a stored session with `stuck: true` is one bytesec still counts as
+ *     running a turn: continuing it exits 1 with nothing on stdout and the
+ *     `activity state conflict` error on stderr; `stuck: <n>` does that for the
+ *     next n tries only, as a hold bytesec then clears by itself;
  *   - `FAKE_CLI_RESUME=ignore` makes a new session even when `--session` names
  *     one, as 0.7.2 did, so the id written is not the one asked for;
  *     `FAKE_CLI_RESUME=echo` does too, but writes the id asked for to the file,
  *     so only the `session_id` on its events says which session it ran in;
  *   - `FAKE_CLI_REFUSAL` changes how a refusal looks: `noisy` prints a typed
- *     event nobody has a projection for before it, `trailing` writes another
- *     stderr line after it, and `slow` ignores SIGTERM and waits 1 s first --
- *     inside the driver's 2 s grace before SIGKILL -- so a test can stop it and
- *     still see it exit 1 with the refusal, as a stop that loses the race would;
+ *     event nobody has a projection for before it, `spoken` a text delta,
+ *     `trailing` writes another stderr line after it, and `slow` ignores SIGINT
+ *     and SIGTERM and waits 1 s first -- inside the driver's grace before it
+ *     signals again -- so a test can stop it and still see it exit 1 with the
+ *     refusal, as a stop that loses the race would;
  *   - `FAKE_CLI_FIRST_ID` is the `session_id` of its first typed event, in place
  *     of the session's own, so a test can lead with one no driver could resume.
  *
@@ -99,9 +161,9 @@
  * The log line carries `--session`'s value as `session` (null when absent).
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, fstatSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const MODE = process.env['FAKE_CLI_MODE'] ?? 'basic';
@@ -123,13 +185,32 @@ const asked = flag('--session');
 
 // Before the invocation is logged, so a stop the moment a test sees the
 // invocation is already ignored, and the refusal still comes, exit 1 and all.
-if (process.env['FAKE_CLI_REFUSAL'] === 'slow') process.on('SIGTERM', () => {});
+if (process.env['FAKE_CLI_REFUSAL'] === 'slow') {
+  process.on('SIGINT', () => {});
+  process.on('SIGTERM', () => {});
+}
+
+/** What fd 0 is: a pipe the driver holds, or /dev/null. */
+function stdinKind() {
+  try {
+    const st = fstatSync(0);
+    return st.isFIFO() ? 'pipe' : st.isSocket() ? 'socket' : st.isCharacterDevice() ? 'char' : 'other';
+  } catch {
+    return 'other';
+  }
+}
 
 if (LOG !== undefined) {
   const apm = process.env['BYTESEC_LOCAL_APM_PATH'] ?? null;
   const run = process.env['MT_KANBAN_RUN'] ?? null;
   const marker = process.env['MT_AGENT_SESSION'] ?? null;
-  appendFileSync(LOG, `${JSON.stringify({ argv, prompt, apm, run, session: asked ?? null, marker })}\n`);
+  const heartbeat = process.env['BYTESEC_DEBUG_MEMORY_LOG_INTERVAL'] ?? null;
+  const timing = process.env['BYTESEC_TIMING_LOG'] ?? null;
+  const lifeline = process.env['BYTESEC_PARENT_LIFELINE'] ?? null;
+  appendFileSync(
+    LOG,
+    `${JSON.stringify({ argv, prompt, apm, run, session: asked ?? null, marker, heartbeat, timing, lifeline, stdin: stdinKind() })}\n`,
+  );
 }
 
 let SESSION = 'ses_fake_cli';
@@ -138,11 +219,12 @@ let SESSION = 'ses_fake_cli';
 function refuse(line) {
   const how = process.env['FAKE_CLI_REFUSAL'];
   if (how === 'slow') {
-    // SIGTERM is ignored (see the top), so the refusal still arrives after a stop,
-    // well inside the driver's 2 s grace before SIGKILL.
+    // SIGINT and SIGTERM are ignored (see the top), so the refusal still arrives
+    // after a stop, well inside the driver's grace before it signals again.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
   }
   if (how === 'noisy') writeSync(1, `${JSON.stringify({ type: 'sentiment_delta', session_id: asked, mood: 'wary' })}\n`);
+  if (how === 'spoken') writeSync(1, `${JSON.stringify({ type: 'text_delta', session_id: asked, part_id: 'prt_text', text: 'starting' })}\n`);
   writeSync(2, `${line}\n`);
   if (how === 'trailing') writeSync(2, 'session store closed\n');
   process.exit(1);
@@ -161,10 +243,35 @@ if (SESSIONS !== undefined) {
     if (!existsSync(file)) refuse('turn 1: persistence: session not found');
     const stored = JSON.parse(readFileSync(file, 'utf8'));
     if (stored.agent !== agent) refuse(`turn 1: unknown agent: ${stored.agent}`);
+    if (stored.stuck === true || (typeof stored.stuck === 'number' && stored.stuck > 0)) {
+      if (typeof stored.stuck === 'number') writeFileSync(file, JSON.stringify({ ...stored, stuck: stored.stuck - 1 }));
+      refuse(
+        'turn 1: sqlite: admit accepted model turn: persistence: activity state conflict: constraint failed: ' +
+          'UNIQUE constraint failed: work_activities.executing_agent_session_id (2067)',
+      );
+    }
     writeFileSync(file, JSON.stringify({ agent, prompts: [...stored.prompts, prompt] }));
   } else {
     writeFileSync(file, JSON.stringify({ agent, prompts: [prompt] }));
   }
+}
+
+// bytesec's timing log, as the test wrote it out.
+if (process.env['FAKE_CLI_TIMING'] !== undefined && process.env['BYTESEC_TIMING_LOG'] !== undefined) {
+  let seq = 0;
+  const out = [];
+  for (const item of JSON.parse(process.env['FAKE_CLI_TIMING'])) {
+    if (typeof item === 'string') {
+      out.push(item);
+    } else if (typeof item === 'number') {
+      const filler = JSON.stringify({ schema: 'bytesec.harness_timing.v1', seq: 0, phase: 'tool.end', fields: { pad: 'x'.repeat(200) } });
+      for (let n = 0; n < (item * 1024) / filler.length; n += 1) out.push(filler);
+    } else {
+      seq += 1;
+      out.push(JSON.stringify({ schema: 'bytesec.harness_timing.v1', seq, session_id: SESSION, unix_ms: Date.now(), ...item }));
+    }
+  }
+  appendFileSync(process.env['BYTESEC_TIMING_LOG'], `${out.join('\n')}\n`);
 }
 
 /** `mt kanban <command>`, as an agent's shell runs it: by name, from PATH, JSON on stdin. */
@@ -207,6 +314,15 @@ function event(type, extra = {}) {
   firstId = undefined;
   emit({ type, session_id, message_id: 'msg_1', agent_path: '/root', ...extra });
 }
+
+/** bytesec-server's heartbeat line, as `BYTESEC_DEBUG_MEMORY_LOG_INTERVAL` makes it write one. */
+const HEARTBEAT = `${JSON.stringify({
+  level: 'info',
+  component: 'bytesec-server-memory-diagnostics',
+  runtimePromptLocks: 1,
+  time: '2026-12-03T10:00:00Z',
+  message: 'bytesec-server memory diagnostics',
+})}\n`;
 
 function delta(text) {
   event('text_delta', { part_id: 'prt_text', text });
@@ -286,6 +402,254 @@ switch (MODE) {
   case 'hang': {
     delta('working');
     setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'heartbeat-stop': {
+    process.on('SIGINT', () => {
+      const log = process.env['BYTESEC_TIMING_LOG'];
+      if (log !== undefined) {
+        const at = { schema: 'bytesec.harness_timing.v1', session_id: SESSION, unix_ms: Date.now() };
+        const records = [
+          { ...at, seq: 998, phase: 'model.request.error', attempt: 6, fields: { error: 'request aborted' } },
+          { ...at, seq: 999, phase: 'turn.error', fields: { error: 'context canceled' } },
+        ];
+        appendFileSync(log, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
+      }
+      process.exit(130);
+    });
+    delta('working');
+    let n = 0;
+    const beat = setInterval(() => {
+      process.stderr.write(HEARTBEAT);
+      n += 1;
+      if (n === 3) clearInterval(beat);
+    }, 100);
+    process.stderr.write(HEARTBEAT);
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'heartbeat-exit': {
+    spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], { stdio: 'ignore' }).unref();
+    delta('working');
+    let n = 0;
+    const beat = setInterval(() => {
+      process.stderr.write(HEARTBEAT);
+      n += 1;
+      if (n === 3) {
+        clearInterval(beat);
+        setTimeout(() => process.exit(7), 400);
+      }
+    }, 100);
+    process.stderr.write(HEARTBEAT);
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'heartbeat-quiet': {
+    // One whole, which arms the watch; then each split inside the mark itself,
+    // so only a line put back together holds it.
+    writeSync(2, HEARTBEAT);
+    const cut = HEARTBEAT.indexOf('memory-diagnostics');
+    let n = 0;
+    const beat = setInterval(() => {
+      writeSync(2, HEARTBEAT.slice(0, cut));
+      setTimeout(() => writeSync(2, HEARTBEAT.slice(cut)), 30);
+      n += 1;
+      if (n === 10) {
+        clearInterval(beat);
+        setTimeout(() => summary('completed', 'quietly done'), 50);
+      }
+    }, 100);
+    break;
+  }
+
+  case 'ask-once': {
+    const mark = join(dirname(LOG ?? '.'), 'asked');
+    if (!existsSync(mark)) {
+      writeFileSync(mark, '');
+      process.stderr.write(HEARTBEAT);
+      delta('about to do something');
+      // After the heartbeat has been read, so the watch is armed when it asks.
+      setTimeout(() => event('permission_request', { tool: 'Bash', action: 'rm -rf /tmp/scratch' }), 100);
+      setInterval(() => {}, 1000);
+      break;
+    }
+    let n = 0;
+    const tick = setInterval(() => {
+      delta('.');
+      n += 1;
+      if (n === 10) {
+        clearInterval(tick);
+        summary('completed', '..........');
+      }
+    }, 100);
+    break;
+  }
+
+  case 'stubborn': {
+    process.on('SIGINT', () => {});
+    process.on('SIGTERM', () => {});
+    const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+    writeFileSync(join(dirname(LOG ?? '.'), 'tool.pid'), String(tool.pid));
+    delta('working');
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'orphan-tool': {
+    const pidFile = join(dirname(LOG ?? '.'), 'tool.pid');
+    const server = [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+      'tool.unref();',
+      `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+      'setTimeout(() => process.exit(0), 500);',
+    ].join('\n');
+    spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    if (process.env['FAKE_CLI_REPLY_ON_SIGINT'] === '1') {
+      process.on('SIGINT', () => {
+        summary('cancelled', '');
+        process.exitCode = 0;
+        setTimeout(() => process.exit(0), 20);
+      });
+    }
+    delta('working');
+    const quiet = Date.now() + 800;
+    const beat = setInterval(() => {
+      process.stderr.write(HEARTBEAT);
+      if (Date.now() > quiet) clearInterval(beat);
+    }, 100);
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'lingering-server': {
+    const beside = (name) => join(dirname(LOG ?? '.'), name);
+    const server = [
+      "const { appendFileSync, writeFileSync } = require('node:fs');",
+      `writeFileSync(${JSON.stringify(beside('server.pid'))}, String(process.pid));`,
+      `const stays = ${JSON.stringify(process.env['FAKE_CLI_SERVER_STAYS'] === '1')};`,
+      'const parent = process.ppid;',
+      'const watch = setInterval(() => {',
+      '  if (stays || process.ppid === parent) return;',
+      '  clearInterval(watch);',
+      '  setTimeout(() => {',
+      `    appendFileSync(${JSON.stringify(beside('server.log'))}, 'exited\\n');`,
+      '    process.exit(0);',
+      '  }, 1000);',
+      '}, 50);',
+    ].join('\n');
+    spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    delta('working');
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'finish-gap': {
+    const pidFile = join(dirname(LOG ?? '.'), 'tool.pid');
+    const server = [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+      'tool.unref();',
+      `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+      'setTimeout(() => process.exit(0), 500);',
+    ].join('\n');
+    const child = spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    delta('working');
+    const beat = setInterval(() => process.stderr.write(HEARTBEAT), 100);
+    child.on('exit', () => {
+      clearInterval(beat);
+      summary('completed', 'done');
+    });
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'signals': {
+    const beside = join(dirname(LOG ?? '.'), 'signals.log');
+    for (const [signal, how] of [
+      ['SIGINT', process.env['FAKE_CLI_ON_SIGINT']],
+      ['SIGTERM', process.env['FAKE_CLI_ON_SIGTERM']],
+    ]) {
+      process.on(signal, () => {
+        appendFileSync(beside, `${signal}\n`);
+        if (how === 'exit') process.exit(1);
+        if (how === 'linger') setTimeout(() => process.exit(1), 300);
+      });
+    }
+    let beats = Number(process.env['FAKE_CLI_HEARTBEATS'] ?? '0');
+    const beat = setInterval(() => {
+      if (beats <= 0) {
+        clearInterval(beat);
+        return;
+      }
+      process.stderr.write(HEARTBEAT);
+      beats -= 1;
+    }, 100);
+    delta('working');
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'background': {
+    const pidFile = join(dirname(LOG ?? '.'), 'tool.pid');
+    const launcher = [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      "const tool = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+      'tool.unref();',
+      `writeFileSync(${JSON.stringify(pidFile)}, String(tool.pid));`,
+      'setTimeout(() => process.exit(0), 300);',
+    ].join('\n');
+    const server = [
+      "const { spawn } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      `writeFileSync(${JSON.stringify(join(dirname(LOG ?? '.'), 'server.pid'))}, String(process.pid));`,
+      `spawn(process.execPath, ['-e', ${JSON.stringify(launcher)}], { stdio: 'ignore' });`,
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
+    spawn(process.execPath, ['-e', server], { stdio: 'ignore' });
+    delta('working');
+    const beat = setInterval(() => process.stderr.write(HEARTBEAT), 100);
+    if (process.env['FAKE_CLI_HEARTBEAT_MS'] !== undefined) {
+      setTimeout(() => clearInterval(beat), Number(process.env['FAKE_CLI_HEARTBEAT_MS']));
+    }
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'lifeline': {
+    process.on('SIGINT', () => {});
+    process.on('SIGTERM', () => {});
+    delta('working');
+    process.stdin.resume();
+    process.stdin.on('end', () => {
+      appendFileSync(join(dirname(LOG ?? '.'), 'stdin.log'), 'eof\n');
+      process.stderr.write('turn 1: context canceled\n');
+      process.exit(1);
+    });
+    setInterval(() => {}, 1000);
+    break;
+  }
+
+  case 'gone': {
+    process.exit(3);
+    break;
+  }
+
+  case 'timing': {
+    if (process.env['FAKE_CLI_FINISH'] === 'error') {
+      summary('error', '');
+      process.exitCode = 1;
+    } else {
+      delta('starting');
+      process.stderr.write('fake agent lost its turn\n');
+      process.exit(1);
+    }
     break;
   }
 

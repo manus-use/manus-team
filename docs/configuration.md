@@ -220,6 +220,59 @@ bytesec 0.7.4 or later. Below that, resume is unmeasured and `mt role check` war
 agent refuses the id, the turn sends the conversation again as text, which costs input tokens
 and loses the tool state behind it.
 
+#### When a turn will not end
+
+A `structured-cli` turn ends when the agent's process exits. A process can stay alive with its
+work stopped, and the turn would then hold its session, and a board run its slot, until the
+run's runtime limit. So the driver watches for that, and stops a turn that will not end.
+
+- **The heartbeat.** The driver asks bytesec's server for a heartbeat, a line on its standard
+  error every 10 seconds for the whole turn, model calls and quiet tools included. Once the first
+  has come, 60 seconds without one means the server has stopped answering: the turn is stopped
+  and ends as unknown, which a board run counts as a crash. An agent that writes no heartbeat is
+  never stopped this way.
+- **The reason.** bytesec is also asked for a timing log of the turn, kept beside the session id
+  file and removed with it. The records read are those of the turn's session; when that is not
+  known yet, those of the session of the first `run.start` or `turn.start` record; with neither,
+  all of them. The reason taken from them is the turn's own error, else the last failed model
+  call, with its attempt; after a stop of the driver's, what bytesec records from then on, and any
+  `context canceled`, is about that stop and is not taken for the reason. A turn that exits
+  without a finish line says that reason, and says what its standard error says only when the log
+  has none. A turn whose finish line says it failed says what its standard error says, and the
+  log's reason only when standard error has none. For a turn the heartbeat stopped with nothing in
+  that log, the driver asks `bytesec-server session trace <id>`, beside `bytesec`, for the error
+  bytesec recorded since the turn's process started, by the times in the trace (an error from an
+  earlier turn is not taken, even for the same words sent again); with none, the error names that
+  command as where to look.
+- **The lifeline.** The agent's standard input is a pipe the gateway holds open and never writes
+  to. When the gateway dies, the pipe closes and bytesec ends the turn and the tool it is running,
+  rather than going on with nobody to read it.
+- **Stopping.** Stopping a turn, here and when a person cancels it or the gateway stops, asks
+  first: the process gets SIGINT, bytesec's own cancel, then SIGTERM if it is still running 5
+  seconds later, then SIGKILL 15 seconds after the SIGINT. A tool command the turn was running
+  does not outlive a stop: what is under the agent's process when it is stopped is killed with it.
+  When the agent ends on the SIGINT or the SIGTERM by itself, those processes get up to 5 more
+  seconds to end too, as bytesec's server may still be closing the turn, and only one still
+  running then is killed. A process the agent started in the background that is no longer under it
+  is left alone while bytesec's server is alive. When the server had died, that is, with no
+  heartbeat for a while or the server gone, whoever stopped the turn, the processes the driver had
+  seen the turn start are stopped too; never after the turn's finish line, when the server ends
+  first by design. It records them at each heartbeat, so one started and left behind within a few
+  seconds may be missed. A turn that ends by itself leaves its processes alone.
+- **A session bytesec still counts as running.** A process stopped mid-turn can leave bytesec
+  counting its session as still running a turn, and the next turn of that session then fails with
+  `activity state conflict` before it starts. bytesec clears this by itself within minutes (seen
+  about 6 minutes after a kill), so the driver tries the same session again after 1 minute, 2 more
+  and 3 more, about 6 minutes in all. If it is still held after that, the turn runs again in a new
+  bytesec session, with the conversation sent as text, and later turns continue the new one: the
+  earlier turns' tool state is lost, what was said is not. A cancel during a wait ends the turn at
+  once.
+
+None of these has a setting. The driver asks for them with three variables in the agent's
+environment, `BYTESEC_DEBUG_MEMORY_LOG_INTERVAL`, `BYTESEC_TIMING_LOG` and
+`BYTESEC_PARENT_LIFELINE`; one you give the agent yourself (below) wins over the driver's, and a
+timing log you moved elsewhere is not read.
+
 **`command` and `args`.** `command` is the binary alone, on `PATH` or absolute. `args` is a list,
 or one string split on whitespace with quotes honoured. Neither goes through a shell: the agent
 is spawned with no shell, so `$HOME` and `$(…)` pass through literally. A command with a space
