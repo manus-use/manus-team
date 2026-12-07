@@ -62,8 +62,8 @@ describe('Dispatcher: native rendering', () => {
     const [run] = runsOf(h.t.db, task.taskId);
     expect(getTask(h.t.db, task.taskId)?.phase).toBe('done');
     const start = h.driver('implementer').starts[0];
-    expect(start?.args).toEqual(['--agent', 'implementer']);
     const dir = start?.env?.['BYTESEC_LOCAL_APM_PATH'] ?? '';
+    expect(start?.args).toEqual(['--local-apm-path', dir, '--agent', 'implementer']);
     expect(dir).toMatch(new RegExp(`^${root}/implementer/[0-9a-f]{64}$`));
     expect(start?.env?.['MT_KANBAN_RUN']).toBe(run?.runId);
     expect(readFileSync(join(dir, 'agents', 'implementer.md'), 'utf8')).toMatch(/---\nYou change code in this repository\.\n$/);

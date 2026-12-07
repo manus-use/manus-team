@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -146,7 +147,7 @@ describe('renderNative', () => {
     const out = renderNative(root, r, bytesecRenderer, md(r));
     expect(out.dir).toMatch(new RegExp(`^${root}/implementer/[0-9a-f]{64}$`));
     expect(out.hash).toBe(out.dir.slice(-64));
-    expect(out.args).toEqual(['--agent', 'implementer']);
+    expect(out.args).toEqual(['--local-apm-path', out.dir, '--agent', 'implementer']);
     expect(out.env).toEqual({ BYTESEC_LOCAL_APM_PATH: out.dir });
     expect(tree(out.dir)).toEqual([
       'agents/',
@@ -245,6 +246,44 @@ describe('renderNative', () => {
     writeFileSync(r.roleMdPath ?? '', 'edited after the claim\n');
     const out = renderNative(root, r, bytesecRenderer, Buffer.from('as claimed\n'));
     expect(readFileSync(join(out.dir, 'agents', 'implementer.md'), 'utf8')).toMatch(/---\nas claimed\n$/);
+  });
+
+  it('leaves bytecode caches out, so a skill script that ran does not make its role a second package', () => {
+    const r = roleOnDisk();
+    const first = renderNative(root, r, bytesecRenderer, md(r));
+    // What running a skill's Python leaves beside it, and what Finder does.
+    const skillDir = r.skills[0]?.dir ?? '';
+    mkdirSync(join(skillDir, 'scripts', '__pycache__'), { recursive: true });
+    writeFileSync(join(skillDir, 'scripts', 'check.py'), 'print(1)\n');
+    writeFileSync(join(skillDir, 'scripts', '__pycache__', 'helper.cpython-312.pyc'), 'bytecode');
+    writeFileSync(join(skillDir, 'scripts', 'old.pyc'), 'bytecode');
+    writeFileSync(join(skillDir, '.DS_Store'), 'finder');
+    const withScript = renderNative(root, r, bytesecRenderer, md(r));
+    expect(tree(withScript.dir)).toContain('skills/testing/scripts/check.py');
+    expect(tree(withScript.dir).some((p) => /pycache|\.pyc$|DS_Store/.test(p))).toBe(false);
+
+    // Only the cache changes: the same package, not a second one.
+    writeFileSync(join(skillDir, 'scripts', '__pycache__', 'helper.cpython-312.pyc'), 'bytecode, recompiled');
+    writeFileSync(join(skillDir, '.DS_Store'), 'finder, again');
+    expect(renderNative(root, r, bytesecRenderer, md(r)).dir).toBe(withScript.dir);
+    expect(withScript.dir).not.toBe(first.dir);
+  });
+
+  it('removes a bytecode cache a script wrote into the package, and does not copy the package afresh for it', () => {
+    const r = roleOnDisk();
+    const out = renderNative(root, r, bytesecRenderer, md(r));
+    const cache = join(out.dir, 'skills', 'testing', '__pycache__');
+    mkdirSync(cache);
+    writeFileSync(join(cache, 'helper.cpython-312.pyc'), 'bytecode');
+    writeFileSync(join(out.dir, '.DS_Store'), 'finder');
+    const marker = join(out.dir, 'skills', 'testing', 'SKILL.md');
+    const before = statSync(marker).ino;
+    expect(renderNative(root, r, bytesecRenderer, md(r)).dir).toBe(out.dir);
+    // Used as it is, not staged again and swapped in: its own files are the same files.
+    expect(statSync(marker).ino).toBe(before);
+    // The caches are gone: Python writes them again from the source.
+    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(join(out.dir, '.DS_Store'))).toBe(false);
   });
 
   it('copies only regular files: no symlink, and no .env', () => {

@@ -42,9 +42,9 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  * package used: the same hash is the same content.
  *
  * **Only regular files.** A skill's symlinks, FIFOs and sockets are not copied,
- * as `mt role create` copies none; nor is any `.env`, file or directory. Each
- * file is opened without following a link and checked on its descriptor, so
- * the file read is the one checked. A skill directory, or a SKILL.md, that is
+ * as `mt role create` copies none; nor is any `.env`, file or directory, nor a
+ * bytecode cache (`cached`). Each file is opened without following a link and
+ * checked on its descriptor, so the file read is the one checked. A skill directory, or a SKILL.md, that is
  * not a real one fails the render: it may have been replaced since startup.
  * This holds for the skills a role imports by name as for its own: both are in
  * `role.skills`.
@@ -65,6 +65,19 @@ export const MAX_PACKAGE_BYTES = 16 * 1024 * 1024;
 export const MAX_PACKAGE_FILES = 2000;
 
 const STAGING = '.stage-';
+
+/**
+ * What a tool writes beside a skill's own files, and is never part of it:
+ * Python's bytecode cache, and Finder's folder file. Neither copied nor
+ * hashed, so a skill script that runs does not make its role a new package;
+ * and removed when a package is checked, so one written into a package by a
+ * script run from it neither makes each render copy it afresh nor stays. A second
+ * package of one role is a second bytesec agent of that name, which a run
+ * could be given in place of its own.
+ */
+function cached(name: string, isDirectory: boolean): boolean {
+  return isDirectory ? name === '__pycache__' : name.endsWith('.pyc') || name === '.DS_Store';
+}
 const READ_CHUNK = 1024 * 1024;
 
 export type Native = { ok: true; renderer: Renderer } | { ok: false; reason: string };
@@ -181,6 +194,13 @@ function holds(dir: string, files: readonly PackageFile[]): boolean {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       const path = join(at, entry.name);
+      if (cached(entry.name, entry.isDirectory())) {
+        // Removed rather than passed over: a cache is not part of the package,
+        // and one left in place could be a forged one Python would import in
+        // place of its source. Python writes it again from the source.
+        rmSync(path, { recursive: true, force: true });
+        continue;
+      }
       if (entry.isDirectory()) {
         if (!dirs.delete(rel) || !realDir(path) || !walk(path, rel)) return false;
         continue;
@@ -240,6 +260,7 @@ export function sweepRole(root: string, roleName: string, keep: ReadonlySet<stri
     if (!keep.has(path)) rmSync(path, { recursive: true, force: true });
   }
 }
+
 
 /**
  * At boot: remove the packages of roles no longer configured, and any staging
@@ -312,7 +333,7 @@ function readSkill(skill: Role['skills'][number], budget: Budget): SkillFiles {
   const files: PackageFile[] = [];
   const walk = (dir: string, prefix: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name === '.env') continue;
+      if (entry.name === '.env' || cached(entry.name, entry.isDirectory())) continue;
       const path = join(dir, entry.name);
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
