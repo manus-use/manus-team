@@ -788,6 +788,14 @@ with one small model and trivial prompts, in a scratch directory:
   `BYTESEC_LOCAL_APM_PATH`, plan R) resumes with the same two and keeps its system prompt; resumed
   without them it exits 1 with `turn 1: unknown agent: <name>`, and a default-agent session resumed
   with `--agent` exits 1 with `turn 1: unknown agent: bytesec-agent`. Both print nothing on stdout.
+- **The agent is taken from its own package.** `bytesec run` links the package in
+  `BYTESEC_LOCAL_APM_PATH` into `~/.agents/packages/<hash>` and looks `--agent <name>` up among
+  every package linked there, so a role with two rendered packages at once (an old one kept for a
+  run still open) exits 1 with `agent "<name>" matched multiple installed packages`. The gateway
+  also passes bytesec's hidden `--local-apm-path <package>`, which takes the agent from that package
+  first, measured on 0.7.4 with two packages of one agent name. Bytecode caches (`__pycache__`,
+  `*.pyc`) and `.DS_Store` are not part of a package, so a skill script that ran does not make a
+  second one; and a sweep removes the links in `~/.agents/packages` to packages it removed.
 - **The workspace is not part of a session's identity.** The store is the user's, not the
   project's: a session resumed with another `--dir` continued the conversation and ran its tools in
   the new directory. The driver keeps passing a session its own workspace, so this only says that

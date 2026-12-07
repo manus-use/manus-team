@@ -23,6 +23,16 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  *   out of its reach, so a role brings a user skill in by naming it in
  *   `agent.skills`, and it is copied into the package. `BYTESEC_NO_GLOBAL_APM`
  *   is not set: it changes what bytesec loads, not what the agent may use.
+ * - The agent is found by `--local-apm-path <package dir>` (bytesec's hidden
+ *   option, alias `--agent-pkg-dir`), not by the variable alone. Measured on
+ *   0.7.4: `run` links the package the variable names into
+ *   `~/.agents/packages/<directory name>`, then looks the agent up there,
+ *   among every package ever linked. A role rendered twice, its old package
+ *   kept for a run still open, is two packages with one agent name, and the
+ *   run exits 1: `agent "<role>" matched multiple installed packages`. With
+ *   the option, bytesec takes the agent from that package first, whatever else
+ *   is installed. `--no-global-apm` is not passed: it would also hide the
+ *   user's installed components, and the option alone settles which agent.
  * - `steps: <n>` in the agent file's front matter is the most agent steps one
  *   prompt may take: with `steps: 3`, a run stopped after 3 tool calls with
  *   `"finish": "error"` and "prompt runtime exceeded max steps 3". Without it,
@@ -39,6 +49,8 @@ const RESERVED = ['bytesec-agent'];
 /** The variable naming the package, and the older name bytesec also reads. */
 const APM_PATH = 'BYTESEC_LOCAL_APM_PATH';
 const APM_PATH_OLD = 'OPENCODE_LOCAL_APM_PATH';
+/** bytesec's option naming the package to take the agent from, and its alias. */
+const PACKAGE_FLAGS = ['--local-apm-path', '--agent-pkg-dir'];
 
 function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -64,6 +76,11 @@ export const bytesecRenderer: Renderer = {
     if (RESERVED.includes(role.name)) return `bytesec keeps the agent name ${role.name} for its own agent`;
     if (role.agent.args.some((a) => a === '--agent' || a.startsWith('--agent='))) {
       return 'its agent.args already choose a bytesec agent with --agent';
+    }
+    for (const flag of PACKAGE_FLAGS) {
+      if (role.agent.args.some((a) => a === flag || a.startsWith(`${flag}=`))) {
+        return `its agent.args already choose a bytesec package with ${flag}`;
+      }
     }
     for (const key of [APM_PATH, APM_PATH_OLD]) {
       if (role.agent.env[key] !== undefined || role.agent.passEnv.includes(key)) {
@@ -108,6 +125,8 @@ export const bytesecRenderer: Renderer = {
   },
 
   launch(role: Role, dir: string): Launch {
-    return { args: ['--agent', role.name], env: { [APM_PATH]: dir } };
+    // The variable as well: it is what links the package for bytesec to load,
+    // and the option sets it too, so the two always agree.
+    return { args: ['--local-apm-path', dir, '--agent', role.name], env: { [APM_PATH]: dir } };
   },
 };

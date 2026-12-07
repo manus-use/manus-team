@@ -57,6 +57,12 @@ describe('bytesecRenderer: which roles', () => {
       'its agent.args already choose a bytesec agent with --agent',
     );
     expect(bytesecRenderer.refuses(role('implementer', {}, { args: ['run', '--agent=other'] }))).toMatch(/--agent/);
+    expect(bytesecRenderer.refuses(role('implementer', {}, { args: ['run', '--local-apm-path', '/p'] }))).toBe(
+      'its agent.args already choose a bytesec package with --local-apm-path',
+    );
+    expect(bytesecRenderer.refuses(role('implementer', {}, { args: ['run', '--agent-pkg-dir=/p'] }))).toBe(
+      'its agent.args already choose a bytesec package with --agent-pkg-dir',
+    );
     expect(bytesecRenderer.refuses(role('implementer', {}, { env: { BYTESEC_LOCAL_APM_PATH: '/p' } }))).toBe(
       'its environment already sets BYTESEC_LOCAL_APM_PATH',
     );
@@ -130,7 +136,8 @@ describe('bytesecRenderer: the package', () => {
 
   it('launches the package by its directory and the role as the agent', () => {
     expect(bytesecRenderer.launch(role('implementer'), '/home/rendered/implementer/abc')).toEqual({
-      args: ['--agent', 'implementer'],
+      // The package by its option, so another package with the same agent name cannot be taken instead.
+      args: ['--local-apm-path', '/home/rendered/implementer/abc', '--agent', 'implementer'],
       env: { BYTESEC_LOCAL_APM_PATH: '/home/rendered/implementer/abc' },
     });
   });

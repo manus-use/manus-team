@@ -146,7 +146,7 @@ describe('renderNative', () => {
     const out = renderNative(root, r, bytesecRenderer, md(r));
     expect(out.dir).toMatch(new RegExp(`^${root}/implementer/[0-9a-f]{64}$`));
     expect(out.hash).toBe(out.dir.slice(-64));
-    expect(out.args).toEqual(['--agent', 'implementer']);
+    expect(out.args).toEqual(['--local-apm-path', out.dir, '--agent', 'implementer']);
     expect(out.env).toEqual({ BYTESEC_LOCAL_APM_PATH: out.dir });
     expect(tree(out.dir)).toEqual([
       'agents/',
@@ -245,6 +245,39 @@ describe('renderNative', () => {
     writeFileSync(r.roleMdPath ?? '', 'edited after the claim\n');
     const out = renderNative(root, r, bytesecRenderer, Buffer.from('as claimed\n'));
     expect(readFileSync(join(out.dir, 'agents', 'implementer.md'), 'utf8')).toMatch(/---\nas claimed\n$/);
+  });
+
+  it('leaves bytecode caches out, so a skill script that ran does not make its role a second package', () => {
+    const r = roleOnDisk();
+    const first = renderNative(root, r, bytesecRenderer, md(r));
+    // What running a skill's Python leaves beside it, and what Finder does.
+    const skillDir = r.skills[0]?.dir ?? '';
+    mkdirSync(join(skillDir, 'scripts', '__pycache__'), { recursive: true });
+    writeFileSync(join(skillDir, 'scripts', 'check.py'), 'print(1)\n');
+    writeFileSync(join(skillDir, 'scripts', '__pycache__', 'helper.cpython-312.pyc'), 'bytecode');
+    writeFileSync(join(skillDir, 'scripts', 'old.pyc'), 'bytecode');
+    writeFileSync(join(skillDir, '.DS_Store'), 'finder');
+    const withScript = renderNative(root, r, bytesecRenderer, md(r));
+    expect(tree(withScript.dir)).toContain('skills/testing/scripts/check.py');
+    expect(tree(withScript.dir).some((p) => /pycache|\.pyc$|DS_Store/.test(p))).toBe(false);
+
+    // Only the cache changes: the same package, not a second one.
+    writeFileSync(join(skillDir, 'scripts', '__pycache__', 'helper.cpython-312.pyc'), 'bytecode, recompiled');
+    writeFileSync(join(skillDir, '.DS_Store'), 'finder, again');
+    expect(renderNative(root, r, bytesecRenderer, md(r)).dir).toBe(withScript.dir);
+    expect(withScript.dir).not.toBe(first.dir);
+  });
+
+  it('passes over a bytecode cache a script wrote into the package, and does not copy the package afresh for it', () => {
+    const r = roleOnDisk();
+    const out = renderNative(root, r, bytesecRenderer, md(r));
+    const cache = join(out.dir, 'skills', 'testing', '__pycache__');
+    mkdirSync(cache);
+    writeFileSync(join(cache, 'helper.cpython-312.pyc'), 'bytecode');
+    writeFileSync(join(out.dir, '.DS_Store'), 'finder');
+    expect(renderNative(root, r, bytesecRenderer, md(r)).dir).toBe(out.dir);
+    // Still there: the package was used as it is, not staged again and swapped in.
+    expect(readFileSync(join(cache, 'helper.cpython-312.pyc'), 'utf8')).toBe('bytecode');
   });
 
   it('copies only regular files: no symlink, and no .env', () => {
@@ -404,6 +437,28 @@ describe('renderNative', () => {
 });
 
 describe('sweeping old packages', () => {
+  it("removes bytesec's links to packages it removed, and leaves every other link and entry alone", () => {
+    const links = join(base, 'agents-packages');
+    mkdirSync(links, { recursive: true });
+    const r = roleOnDisk();
+    const old = renderNative(root, r, bytesecRenderer, md(r));
+    writeFileSync(join(r.dir ?? '', 'role.md'), 'You change code here, now.\n');
+    const now = renderNative(root, r, bytesecRenderer, md(r));
+    // As `bytesec run` leaves them: one link per package it was given, by its directory's name.
+    symlinkSync(old.dir, join(links, old.hash));
+    symlinkSync(now.dir, join(links, now.hash));
+    symlinkSync(join(base, 'gone-elsewhere'), join(links, 'someone-elses'));
+    mkdirSync(join(links, 'installed-package'));
+
+    sweepRole(root, 'implementer', new Set([now.dir]), links);
+    // The old package and its link are gone; the rest is as it was.
+    expect(readdirSync(links).sort()).toEqual([now.hash, 'installed-package', 'someone-elses'].sort());
+
+    // At boot too, for a role no longer configured.
+    sweepRoles(root, new Set(), links);
+    expect(readdirSync(links).sort()).toEqual(['installed-package', 'someone-elses']);
+  });
+
   it("removes a role's packages but those kept, and any staging left behind", () => {
     const r = roleOnDisk();
     const old = renderNative(root, r, bytesecRenderer, Buffer.from('old\n'));
