@@ -63,6 +63,10 @@ describe('bytesecRenderer: which roles', () => {
     expect(bytesecRenderer.refuses(role('implementer', {}, { args: ['run', '--agent-pkg-dir=/p'] }))).toBe(
       'its agent.args already choose a bytesec package with --agent-pkg-dir',
     );
+    // Its parser takes the camelCase form too.
+    expect(bytesecRenderer.refuses(role('implementer', {}, { args: ['run', '--localApmPath', '/p'] }))).toBe(
+      'its agent.args already choose a bytesec package with --localApmPath',
+    );
     expect(bytesecRenderer.refuses(role('implementer', {}, { env: { BYTESEC_LOCAL_APM_PATH: '/p' } }))).toBe(
       'its environment already sets BYTESEC_LOCAL_APM_PATH',
     );

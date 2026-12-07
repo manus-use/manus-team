@@ -795,7 +795,7 @@ with one small model and trivial prompts, in a scratch directory:
   also passes bytesec's hidden `--local-apm-path <package>`, which takes the agent from that package
   first, measured on 0.7.4 with two packages of one agent name. Bytecode caches (`__pycache__`,
   `*.pyc`) and `.DS_Store` are not part of a package, so a skill script that ran does not make a
-  second one; and a sweep removes the links in `~/.agents/packages` to packages it removed.
+  second one. bytesec itself removes dangling links in `~/.agents/packages` at the start of a run.
 - **The workspace is not part of a session's identity.** The store is the user's, not the
   project's: a session resumed with another `--dir` continued the conversation and ran its tools in
   the new directory. The driver keeps passing a session its own workspace, so this only says that

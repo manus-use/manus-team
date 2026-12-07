@@ -49,8 +49,8 @@ const RESERVED = ['bytesec-agent'];
 /** The variable naming the package, and the older name bytesec also reads. */
 const APM_PATH = 'BYTESEC_LOCAL_APM_PATH';
 const APM_PATH_OLD = 'OPENCODE_LOCAL_APM_PATH';
-/** bytesec's option naming the package to take the agent from, and its alias. */
-const PACKAGE_FLAGS = ['--local-apm-path', '--agent-pkg-dir'];
+/** bytesec's option naming the package to take the agent from, its alias, and their camelCase forms, which its parser also takes. */
+const PACKAGE_FLAGS = ['--local-apm-path', '--agent-pkg-dir', '--localApmPath', '--agentPkgDir'];
 
 function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();

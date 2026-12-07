@@ -10,15 +10,11 @@ import {
   openSync,
   readSync,
   readdirSync,
-  readlinkSync,
-  realpathSync,
   renameSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { NAME_PATTERN } from '../names.js';
 import type { Role } from '../roles.js';
 import { bytesecRenderer } from './bytesec.js';
@@ -74,8 +70,8 @@ const STAGING = '.stage-';
  * What a tool writes beside a skill's own files, and is never part of it:
  * Python's bytecode cache, and Finder's folder file. Neither copied nor
  * hashed, so a skill script that runs does not make its role a new package;
- * and passed over when a package is checked, so one written into a package
- * by a script run from it does not make each render copy it afresh. A second
+ * and removed when a package is checked, so one written into a package by a
+ * script run from it neither makes each render copy it afresh nor stays. A second
  * package of one role is a second bytesec agent of that name, which a run
  * could be given in place of its own.
  */
@@ -198,7 +194,13 @@ function holds(dir: string, files: readonly PackageFile[]): boolean {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       const path = join(at, entry.name);
-      if (cached(entry.name, entry.isDirectory())) continue;
+      if (cached(entry.name, entry.isDirectory())) {
+        // Removed rather than passed over: a cache is not part of the package,
+        // and one left in place could be a forged one Python would import in
+        // place of its source. Python writes it again from the source.
+        rmSync(path, { recursive: true, force: true });
+        continue;
+      }
       if (entry.isDirectory()) {
         if (!dirs.delete(rel) || !realDir(path) || !walk(path, rel)) return false;
         continue;
@@ -250,63 +252,22 @@ export class PackagesInUse {
  * and those of runs still open -- and any staging left by a process that died
  * mid-write. A role's newest package therefore stays until its next render.
  */
-export function sweepRole(
-  root: string,
-  roleName: string,
-  keep: ReadonlySet<string>,
-  links: string = BYTESEC_PACKAGES,
-): void {
+export function sweepRole(root: string, roleName: string, keep: ReadonlySet<string>): void {
   if (!NAME_PATTERN.test(roleName) || !realDir(root)) return;
   const roleDir = join(root, roleName);
   for (const entry of entries(roleDir)) {
     const path = join(roleDir, entry);
     if (!keep.has(path)) rmSync(path, { recursive: true, force: true });
   }
-  sweepLinks(root, links);
 }
 
-/**
- * Where bytesec links each package a run names (`bytesec run` does it for the
- * package in `BYTESEC_LOCAL_APM_PATH`), by the package directory's name: a
- * rendered package's hash.
- */
-const BYTESEC_PACKAGES = join(homedir(), '.agents', 'packages');
-
-/**
- * Remove the links bytesec made to packages this gateway has since removed:
- * links in `links` that point into `root` at something no longer there. A
- * link anywhere else, or to a package still there, or anything that is not a
- * link, is left alone: the directory is bytesec's and the user's. Best effort:
- * a link that cannot be read or removed stays.
- */
-export function sweepLinks(root: string, links: string = BYTESEC_PACKAGES): void {
-  const roots = [resolve(root)];
-  try {
-    roots.push(realpathSync(root));
-  } catch {
-    // No render root, so no package of ours to have a link to.
-    return;
-  }
-  for (const entry of entries(links)) {
-    const path = join(links, entry);
-    try {
-      if (!lstatSync(path).isSymbolicLink()) continue;
-      const target = resolve(links, readlinkSync(path));
-      if (!roots.some((r) => target.startsWith(`${r}${sep}`))) continue;
-      if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) continue;
-      unlinkSync(path);
-    } catch {
-      // Raced, or not ours to remove after all: left as it is.
-    }
-  }
-}
 
 /**
  * At boot: remove the packages of roles no longer configured, and any staging
  * a process left behind. Nothing is open at boot, so nothing else is in use;
  * each role's other old packages go at its next render.
  */
-export function sweepRoles(root: string, roles: ReadonlySet<string>, links: string = BYTESEC_PACKAGES): void {
+export function sweepRoles(root: string, roles: ReadonlySet<string>): void {
   if (!realDir(root)) return;
   for (const entry of entries(root)) {
     const path = join(root, entry);
@@ -318,7 +279,6 @@ export function sweepRoles(root: string, roles: ReadonlySet<string>, links: stri
       if (inner.startsWith(STAGING)) rmSync(join(path, inner), { recursive: true, force: true });
     }
   }
-  sweepLinks(root, links);
 }
 
 /** Whether `dir` is a directory itself, not a symlink to one. */
