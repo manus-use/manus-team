@@ -70,10 +70,15 @@ describe('recordTodos', () => {
     expect(Array.from(todos[3]?.content ?? '')).toHaveLength(200);
   });
 
-  it('trims after the cut, so an item cut at a space does not end in one', () => {
+  it('trims before the cut and after it: leading spaces take none of the 200, and a cut at a space leaves none', () => {
     const run = started();
-    service.recordTodos(run.runId, [{ content: `  ${'a'.repeat(199)}  ${'b'.repeat(10)}`, status: 'pending' }]);
-    expect(getRun(t.db, run.runId)?.todos?.[0]?.content).toBe('a'.repeat(199));
+    service.recordTodos(run.runId, [
+      { content: `  ${'a'.repeat(199)}  ${'b'.repeat(10)}`, status: 'pending' },
+      { content: `   ${'c'.repeat(205)}`, status: 'pending' },
+    ]);
+    const todos = getRun(t.db, run.runId)?.todos;
+    expect(todos?.[0]?.content).toBe('a'.repeat(199));
+    expect(todos?.[1]?.content).toBe('c'.repeat(200));
   });
 
   it('clears the list with an empty one on an open run', () => {

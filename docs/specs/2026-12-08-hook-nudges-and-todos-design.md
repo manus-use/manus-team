@@ -141,8 +141,8 @@ the board.
 `KanbanService.recordTodos(runId, todos)`, which for each item computes
 `withholdSecretPrefix(redactKnownSecrets(stripControl(content)))`, the order tool titles use
 (`src/kanban/chat-render.ts`), collapses each run of whitespace (newlines included) to one space,
-then cuts it to 200 code points and trims its ends (after the cut, so an item never ends in a
-space), and stores the list as the run's latest (3.5). A status other than
+trims it, then cuts it to 200 code points and trims its end again (so leading spaces take none of
+the 200, and an item cut at a space never ends in one), and stores the list as the run's latest (3.5). A status other than
 `pending`, `in_progress`, `completed` or `cancelled` is stored as `pending`. It writes no
 `kanban_events` row, like the card cursors.
 
