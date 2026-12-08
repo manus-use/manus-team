@@ -153,6 +153,7 @@ describe('renderNative', () => {
       'agents/',
       'agents/implementer.md',
       'apm.json',
+      'hooks.json',
       'skills/',
       'skills/testing/',
       'skills/testing/SKILL.md',

@@ -37,6 +37,56 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  *   prompt may take: with `steps: 3`, a run stopped after 3 tool calls with
  *   `"finish": "error"` and "prompt runtime exceeded max steps 3". Without it,
  *   bytesec's default of 50 applies. A role's `agent.maxSteps` is written there.
+ *
+ * Its hooks, measured with real `bytesec run` turns from 2026-12-03 to
+ * 2026-12-08 (hook nudges spec §2):
+ * - A package may hold `hooks.json` at its root, beside `apm.json`:
+ *   `{"hooks": [{"event": "<event>", "matcher": "<regex>", "command": "<shell
+ *   command>", "timeout": <ms>}]}`. Each entry needs `event` and `command`;
+ *   `matcher` defaults to `.*`, and is matched against the tool's name for
+ *   `PreToolUse` and the agent's name for `Stop`. A file of another shape is
+ *   skipped with a warning on stderr. Seen firing: `UserPromptSubmit`,
+ *   `PreToolUse`, `PostToolUse`, `Stop`.
+ * - Only the hooks of the package the run's agent comes from run: with two
+ *   packages linked in `~/.agents/packages`, each with its own `Stop` and
+ *   `UserPromptSubmit` hooks, a run given one of them with `--local-apm-path`
+ *   ran that package's hooks once each and the other's not at all; a run of
+ *   bytesec's built-in agent, as a user's own sessions are, ran none.
+ * - A hook command gets one JSON request on stdin, and runs in the run's
+ *   environment: a variable set for the run reached it. It may print one JSON
+ *   result on stdout. One that exits non-zero, crashes or prints nothing fails
+ *   open: bytesec carries on as if it allowed.
+ * - `Stop`'s request has exactly `event`, `session_id`, `cwd`, `message` (the
+ *   final text), `stop_attempt`, `agent_name` and `agent_stats` (active
+ *   subagents and background tasks; no step count). The result `{"continue":
+ *   false, "inject_message": "<text>"}` gives the text to the model, and the
+ *   same turn goes on, ending with one finish line. Three blocks in a row end
+ *   the turn with `finish: "error"` and "stop hook blocked completion 3
+ *   consecutive times" on stderr; a tool call between blocks resets
+ *   `stop_attempt` to 1. `Stop` also fires for subagents, with their
+ *   `agent_name`. It does not fire for a turn that ends at the step limit.
+ * - A turn's continuation after an `inject_message` shares the turn's steps:
+ *   with `steps: 3`, a turn that had used one tool call and was asked by the
+ *   hook for two more ended `finish: "error"`, "exceeded max steps 3". A new
+ *   turn starts a fresh budget.
+ * - `PreToolUse` for `TodoWrite` carries `tool_name: "TodoWrite"` and
+ *   `tool_input.todos`, a list of `{content, status, priority, id}`; statuses
+ *   seen: `pending`, `in_progress`, `completed`. It runs before the tool, and
+ *   printing nothing lets the tool run.
+ * - The run's stream never carries the list: `tool_running` for `TodoWrite`
+ *   has no input, and `tool_completed` says only "TODO list updated with N
+ *   items". The list is in the final summary's `tool_calls`, too late for a
+ *   live card.
+ * - The run's `mt` shim (`$MT_HOME/bin/mt`, running `dist/mt.js` with the
+ *   gateway's node) starts in about 0.1 s.
+ *
+ * So every package has `hooks.json` with two hooks (hook nudges spec §3.1):
+ * `Stop`, for the role's own agent only, runs `mt kanban hook stop`, which asks
+ * the dispatcher whether to remind the agent before its turn ends; and
+ * `PreToolUse` for `TodoWrite` runs `mt kanban hook todo`, which hands the list
+ * to the run's progress card. A board run's PATH finds the gateway's `mt`
+ * first. A cron fire runs the same package, and there the relay finds no
+ * board run and does nothing.
  */
 
 const COMMAND = 'bytesec';
@@ -51,6 +101,9 @@ const APM_PATH = 'BYTESEC_LOCAL_APM_PATH';
 const APM_PATH_OLD = 'OPENCODE_LOCAL_APM_PATH';
 /** bytesec's option naming the package to take the agent from, its alias, and their camelCase forms, which its parser also takes. */
 const PACKAGE_FLAGS = ['--local-apm-path', '--agent-pkg-dir', '--localApmPath', '--agentPkgDir'];
+/** What each rendered hook runs, and the time bytesec gives it, in ms: the relay waits less (hook nudges spec §3.1, §3.2). */
+const STOP_HOOK = { command: 'mt kanban hook stop', timeout: 10_000 };
+const TODO_HOOK = { command: 'mt kanban hook todo', timeout: 5_000 };
 
 function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -113,8 +166,16 @@ export const bytesecRenderer: Renderer = {
       '---',
       '',
     ];
+    // The role's name is a bytesec agent name already, lower case letters, digits and `-`: the regex needs no escaping.
+    const hooks = {
+      hooks: [
+        { event: 'Stop', matcher: `^${role.name}$`, ...STOP_HOOK },
+        { event: 'PreToolUse', matcher: '^TodoWrite$', ...TODO_HOOK },
+      ],
+    };
     const files: PackageFile[] = [
       { path: 'apm.json', bytes: Buffer.from(`${JSON.stringify(apm, null, 2)}\n`) },
+      { path: 'hooks.json', bytes: Buffer.from(`${JSON.stringify(hooks, null, 2)}\n`) },
       // role.md as the claim read it, byte for byte: the run records its hash.
       { path: `agents/${role.name}.md`, bytes: Buffer.concat([Buffer.from(matter.join('\n')), roleMd ?? Buffer.alloc(0)]) },
     ];
