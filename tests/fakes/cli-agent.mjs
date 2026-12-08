@@ -456,6 +456,8 @@ function endTurn(message, goOn, content) {
     if (inject === undefined) return summary('completed', content);
     if (stopAttempt >= 3) {
       process.stderr.write(`headless run terminated in error state: stop hook blocked completion 3 consecutive times: ${inject}\n`);
+      // As bytesec 0.7.4 does: the turn ends in error, and the process exits 1.
+      process.exitCode = 1;
       return summary('error', text);
     }
     stopAttempt += 1;

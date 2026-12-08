@@ -51,7 +51,6 @@ const BLOCK = { event: 'Stop', command: `cat >/dev/null; echo '{"continue": fals
 describe("the fake CLI agent's hooked mode", () => {
   it('counts the blocks in a row, back to 1 after a tool call, and ends the turn in error at the third', () => {
     const r = agent([BLOCK]);
-    expect(r.status).toBe(0);
     // Blocked at 1, it reports, a tool call; then it stops with nothing to do, blocked at 1, 2 and 3.
     expect(r.stops).toEqual([
       { attempt: 1, inject: 'Keep going.' },
@@ -62,11 +61,13 @@ describe("the fake CLI agent's hooked mode", () => {
     expect(r.stderr).toContain('headless run terminated in error state: stop hook blocked completion 3 consecutive times: Keep going.\n');
     const last = JSON.parse(r.stdout.trim().split('\n').at(-1) ?? '{}') as { finish?: string };
     expect(last.finish).toBe('error');
+    expect(r.status).toBe(1);
   });
 
   it('skips an entry whose matcher is not a valid regex, with a warning, and runs the rest', () => {
     const r = agent([{ event: 'Stop', matcher: '(', command: 'echo never' }, { ...BLOCK, matcher: '.*' }]);
-    expect(r.status).toBe(0);
+    // Not a crash: the run goes on with the other hook, which blocks until the turn ends in error, exit 1.
+    expect(r.status).toBe(1);
     expect(r.stderr).toContain('warning: skipping a Stop hook: its matcher "(" is not a valid regex\n');
     expect(r.stops[0]).toEqual({ attempt: 1, inject: 'Keep going.' });
   });
