@@ -45,7 +45,7 @@ The drawing takes a small graph, built by one of two adapters (3.2):
 The diagram is made of columns, each two characters wide: a glyph, then a space (or `─` on a fork
 or join line, 2.3). Column `c` starts at character `2c`.
 
-**A step's line**: for each column from 0 to the highest column in use, its glyph and a space
+**A step's line**: for each column from 0 to the highest open column, its glyph and a space
 (`●` at the step's own column, `│` at another open column, a space at a free column), then, in
 `show`, the step's state mark and a space (2.4), then the step's name, then its marks:
 
@@ -63,7 +63,9 @@ parents is where their lanes meet (2.3).
 - `show`, routed to: `↪ <name> ◀ from <step it was last routed from>`;
 - `show`, never routed to: `· <name> ◀ <steps that route to it>`.
 
-The list of steps is cut with `…` to fit the width; the list below the diagram names them all.
+A handler's name is cut like a step's name (2.5), and the step after `from` with `…`. The list of
+steps is cut at a name boundary, as `a, b, …`, or `…` alone if no name fits; the list below the
+diagram names them all.
 
 ### 2.3 Layout
 
@@ -81,8 +83,12 @@ waiting for one node.
    takes the leftmost free column, or a new one at the right end. Draw the node's line.
 3. **Fork.** Each child of the node, in drawing order, is given a column: the first child the
    node's own column, each further child the leftmost free column to the right of the node's
-   column, else a new one at the right end. If more than one child is given a new column, draw the
-   node's fork line. A node with no children frees its column.
+   column, else a new one at the right end. If the node has more than one child, draw its fork
+   line, after the columns are given. A node with no children frees its column after its line.
+
+**When each line is measured.** A join line is drawn before its columns are freed; a step's line
+after its join and before its fork; a fork line after its columns are given. "The highest open
+column" is read at that moment.
 
 A child given columns by several parents is waited for by all of them, and they meet only on that
 child's join line. Columns never shift: a freed column is drawn as a space, and a later node or
@@ -96,15 +102,24 @@ for each column `c` up to the highest open column, its glyph is
 - `├` at `t`; `╯` at `r`;
 - between `t` and `r`: `┴` if `c` is in `W`, `┼` if `c` is open and not in `W`, `─` if free;
 
-and the character after each glyph is `─` from `t` up to `r`, else a space.
+and the character after each glyph is `─` from `t` up to, not including, `r`, else a space.
 
-**A fork line**, for a node at column `p` giving new columns `N`, with `r` the rightmost of them:
-the same, with `├` at `p`, `┬` at a column of `N` left of `r`, `╮` at `r`, `┼` at an open column
-crossed, and `─` at a free column crossed.
+**A fork line**, for a node at column `p` whose further children were given the columns `N` (a
+free column taken again, or a new one), with `r` the rightmost of `N`: as a join line with `p` in
+place of `t`: `├` at `p`, `┬` at a column of `N` left of `r`, `╮` at `r`, `┼` at an open column
+crossed, `─` at a free column crossed; the character after each glyph is `─` from `p` up to, not
+including, `r`, else a space.
+
+`┼` is a lane passing across a fork or join line, not meeting it.
+
+Trailing spaces are trimmed from every line.
 
 A node that both joins and forks takes three lines: its join line, its own line, its fork line.
 
-The glyphs are `●`, `│`, `├`, `─`, `╮`, `╯`, `┬`, `┴` and `┼`.
+The glyphs are `●`, `│`, `├`, `─`, `╮`, `╯`, `┬`, `┴` and `┼`, kept in one table in `flow.ts`.
+They are one column wide in a Western monospace font; in some Chinese fonts they are drawn two
+cells wide. If the real check on a Chinese-set phone (section 6) shows the lines out of line, the
+table switches to ASCII (`*`, `|`, `/`, `\`, `-`, `+`), one cell everywhere, with the same rules.
 
 ### 2.4 States in `show`
 
@@ -113,8 +128,8 @@ state marks are not all one column wide (`⏳` and `⛔` are wide in most fonts)
 right of a wide mark would no longer line up.
 
 A routed instance's step lines (`stepLines`, `src/kanban/routing.ts`) give each step its mark:
-`✓` done or stood in for, `▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A step
-with no line yet is drawn with `·`.
+`✓` done or stood in for, `▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. (Every
+step that is not a handler has a line; `·` is for a handler never routed to, 2.2.)
 
 A plain instance's steps take their mark from their tasks' board statuses: a task `done` is `✓`;
 `running`, `review` or `reviewing` is `▶`; `blocked` is `⛔`; `todo` or `ready` is `⏳`; `archived`
@@ -125,11 +140,12 @@ else `✓` if all are done or archived, else `▶` if any is running or in revie
 
 - **Width**: at most 40 columns a line, counted as code points, the state mark counting 2, so it
   fits a phone. The name is cut with `…` to fit; marks are never cut.
-- **Columns**: at most 6 in use at once (the highest open column, plus 1).
+- **Columns**: at most 6 open at once (the highest open column, plus 1).
 - **Length**: at most 60 lines, counting fork, join and handler lines, not the code fence or the
   blank line around it.
-- A graph past any limit, or one whose name would have fewer than 10 characters, is not drawn. In
-  its place, one line: `(too large to draw; the steps are listed below)`.
+- A graph past any limit, or with a line that leaves fewer than 10 characters of room for its
+  name after its columns, state mark and marks, is not drawn. In its place, one line:
+  `(too large to draw; the steps are listed below)`, in chat a plain line, not in a code block.
 - A grouped plain DAG that is not a DAG once grouped (3.2) is drawn per task instead; if that is
   past a limit, the fallback line.
 - An empty graph draws nothing and adds no line.
@@ -144,7 +160,9 @@ A pure module, no I/O:
   `'too-large'` (2.5), or `[]` for an empty graph;
 - the types `FlowGraph`, `FlowNode` and `FlowHandler`, and the constants `FLOW_WIDTH` (40),
   `FLOW_COLUMNS` (6) and `FLOW_LINES` (60);
-- the adapters (3.2).
+- the adapters (3.2), and `flowFor(plan: Plan | null, tasks, lines?, statuses?)`, which picks
+  `planGraph` for a plan and `dagGraph` otherwise, so the four callers (3.3) make the choice in one
+  place.
 
 ### 3.2 The adapters
 
@@ -171,20 +189,22 @@ JSON of `show --json` is unchanged: it picks its fields one by one.
 - **`mt kanban workflow show`** (`instanceText`): the same, drawn from the instance's stored plan
   and step lines, or its stored DAG and members' statuses (`InstanceView.instance.plan`,
   `.instance.dag.tasks`, members' `ref` and `status`). Its view type is widened to carry them.
+  Each of the four callers calls `flowFor`.
 - **Chat**, `/kanban workflow preview` (`renderPreview`) and `/kanban workflow show`
   (`renderInstance`, `src/kanban/chat-render.ts`): the diagram in a fenced code block at the top,
   then today's lines. `renderPreview`'s DAG task type gains `step` and `item`; `renderInstance`'s
   view gains the plan or DAG and the widened step lines (`items`, `done`, `from`).
 - **The reply's size.** The code block is part of the reply's head: `renderPreview`'s `fitted` and
-  `renderInstance`'s own loop keep the head whole and cut the step list. If the head with the
-  diagram is already `WORKFLOW_REPLY_MAX` long or more, the diagram is replaced by the fallback line,
-  so a reply never ends inside an open code block.
+  `renderInstance`'s own loop keep the head whole and cut the step list. If the reply with no list
+  lines kept (with its head, its "more" line and its tail) is already `WORKFLOW_REPLY_MAX` long or
+  more, the diagram is replaced by the fallback line, so a reply never ends inside an open code
+  block.
 - **`--json`, `--dag` and `--plan`**: unchanged.
 
 ## 4. Safety
 
-- Diagram lines are masked (`stripControl`, `redactKnownSecrets`), as all reply text is, but never
-  markdown-escaped: a code block takes no escapes, and a backslash would show. Plan step names are
+- Diagram lines are masked with `stripControl` and `redactKnownSecrets` directly, never through
+  `label` or `forDisplay`, which escape markdown: a code block takes no escapes, and a backslash would show. Plan step names are
   `NAME_PATTERN` names; a plain DAG's refs and steps are `REF` names (letters of either case,
   digits, `.`, `_`, `:` and `-`). Neither can hold a backtick, `<` or `>`, so nothing in a diagram
   can close the code block or mark it up.
@@ -199,7 +219,8 @@ has them).
 
 ## 6. Testing
 
-- `flowLines`, by exact text: a chain; a fork; a join; a diamond; a long edge passing a step; two
+- `flowLines`, by exact text (the pictures in the appendix): a chain; a fork; a lopsided join (one
+  parent's lane runs several lines longer than the other's); a diamond; a long edge passing a step; two
   roots joining; a three-way fork and a three-way join; a column freed while one to its right stays
   open (no shift); a fork crossing an open column (`┼`); a join over a free column; a node that
   joins and forks; a cut name; each fallback (columns, width, length, a name under 10 characters);
@@ -218,5 +239,98 @@ has them).
 ## 7. Docs
 
 `docs/kanban-guide.md`, the workflows section: an example diagram; the marks (`?`, `×≤N`, `×N`,
-`D/T`, `↪`, `·`, and the state marks); that a list-param fan-out is one node with `×N`; the
-fallback line; and that the list below the diagram has the words.
+`D/T`, `↪`, `·`, and the state marks); that `┼` is a lane passing, not meeting; that a list-param
+fan-out is one node with `×N`; the fallback line; and that the list below the diagram has the
+words.
+
+## Appendix: pictures the rules give
+
+Worked by the rules of 2.3 (trailing spaces trimmed); the tests check these exactly.
+
+Fork, A to B and C, B a leaf:
+```
+● A
+├─╮
+● │ B
+  ● C
+```
+
+Two roots joining, A and B to C:
+```
+● A
+│ ● B
+├─╯
+● C
+```
+
+Diamond, A to B and C, both to D:
+```
+● A
+├─╮
+● │ B
+│ ● C
+├─╯
+● D
+```
+
+Long edge, A to B to C and A to C:
+```
+● A
+├─╮
+● │ B
+├─╯
+● C
+```
+
+Three-way fork and join, A to B, C and D, all three to E:
+```
+● A
+├─┬─╮
+● │ │ B
+│ ● │ C
+│ │ ● D
+├─┴─╯
+● E
+```
+
+A column freed while one to its right stays open, A to B and C, B a leaf, C to D:
+```
+● A
+├─╮
+● │ B
+  ● C
+  ● D
+```
+
+A fork crossing an open column, A to B and C, B to D and E, in the order A, B, C, D, E:
+```
+● A
+├─╮
+● │ B
+├─┼─╮
+│ ● │ C
+●   │ D
+    ● E
+```
+
+A join over a free column, A to B, C and D, C a leaf, B and D to E:
+```
+● A
+├─┬─╮
+● │ │ B
+│ ● │ C
+│   ● D
+├───╯
+● E
+```
+
+A node that joins and forks, A and B to C, C to D and E:
+```
+● A
+│ ● B
+├─╯
+● C
+├─╮
+● │ D
+  ● E
+```
