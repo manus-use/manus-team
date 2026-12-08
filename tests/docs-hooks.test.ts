@@ -24,6 +24,10 @@ describe('the docs of same-turn nudges and checklists', () => {
     const text = section('docs/kanban-guide.md', '### When a run stops without reporting');
     expect(section('docs/kanban-guide.md', '## 1. One task for a role')).toContain(text);
     expect(text).toContain('before its turn ends');
+    // Which roles are rendered, as the configuration guide's Roles says.
+    expect(text).toContain('a role with a `role.md`\nor skills, whose command is `bytesec`, and not opted out with `agent.native: false`');
+    expect(text).toContain('[Roles](configuration.md#roles)');
+    expect(read('docs/configuration.md')).toContain('\n### Roles\n');
     expect(text).toContain('`kanban.nudge_limit`');
     expect(text).toContain('protocol violation');
     expect(text.includes('\u2014')).toBe(false);
