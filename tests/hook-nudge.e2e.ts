@@ -65,68 +65,76 @@ function lines<T>(path: string): T[] {
 /** `hooksUnreachable`: the agent's hooks are given a socket nobody listens on, in the test's own directory, in place of the run's. */
 async function build(opts: { hooksUnreachable?: boolean } = {}): Promise<Stack> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mt-hook-e2e-')));
-  const home = join(dir, 'home');
-  const workspace = join(dir, 'repo');
-  const roleDir = join(dir, 'roles', 'implementer');
-  mkdirSync(home);
-  mkdirSync(workspace);
-  mkdirSync(roleDir, { recursive: true });
-  writeFileSync(join(roleDir, 'role.md'), 'You change code in this repository.\n');
-  const log = join(dir, 'invocations.log');
-  const t = testDb();
-  // A bytesec role with a role.md: rendered as its own package, hooks and all.
-  const roles = new Map([['implementer', role('implementer', { dir: roleDir, roleMdPath: join(roleDir, 'role.md') })]]);
-  const service = new KanbanService({ db: t.db, roles, workspaces: new Set(['default']) });
-  const drivers = new Map<string, Driver>([
-    [
-      'implementer',
-      createCliDriver({
-        command: process.execPath,
-        args: [AGENT],
-        env: { FAKE_CLI_MODE: 'hooked', FAKE_CLI_LOG: log, ...(opts.hooksUnreachable === true ? { FAKE_CLI_HOOK_SOCKET: join(dir, 'nowhere.sock') } : {}) },
-      }),
-    ],
-  ]);
-  let dispatcher: Dispatcher | undefined;
-  const registry = new SessionRegistry({
-    db: t.db,
-    drivers,
-    channels: new Map<string, Channel>([['kanban', new KanbanSink()]]),
-    envFor: (sessionId) => dispatcher?.envFor(sessionId),
-    argsFor: (sessionId) => dispatcher?.argsFor(sessionId),
-    pinned: (sessionId) => dispatcher?.pinned(sessionId) ?? false,
-    workspaces: new NamedWorkspaces(new Map([['default', workspace]])),
-    appId: 'cli_app',
-    maxLive: 4,
-  });
-  const socket = workerSocketPath(home);
-  const notes: string[] = [];
-  dispatcher = new Dispatcher({
-    db: t.db,
-    service,
-    sessions: registry,
-    roles,
-    appId: 'cli_app',
-    settings: { maxRunning: 2, defaultMaxRuntimeS: 600, strandedAfterS: 1800, sweepIntervalS: 60, nudgeLimit: 2 },
-    note: (line) => notes.push(line),
-    renderRoot: join(home, 'rendered'),
-    worker: { socket, mtDir: writeMtShim(home), path: process.env['PATH'] },
-  });
-  const d = dispatcher;
-  const api = new WorkerApi({ db: t.db, service, changed: () => d.pass(), stopHook: (r, a) => d.hookStop(r, a) });
-  const server = await listenWorker(socket, (request, signal) => api.handle(request, { signal }));
-  stack = {
-    t,
-    service,
-    dispatcher,
-    server,
-    registry,
-    dir,
-    notes,
-    invocations: () => lines(log),
-    stops: () => lines(join(dir, 'stops.log')),
-  };
-  return stack;
+  // Nothing left behind when setting up throws: the directory removed, the database closed.
+  let t: TestDb | undefined;
+  try {
+    const home = join(dir, 'home');
+    const workspace = join(dir, 'repo');
+    const roleDir = join(dir, 'roles', 'implementer');
+    mkdirSync(home);
+    mkdirSync(workspace);
+    mkdirSync(roleDir, { recursive: true });
+    writeFileSync(join(roleDir, 'role.md'), 'You change code in this repository.\n');
+    const log = join(dir, 'invocations.log');
+    t = testDb();
+    // A bytesec role with a role.md: rendered as its own package, hooks and all.
+    const roles = new Map([['implementer', role('implementer', { dir: roleDir, roleMdPath: join(roleDir, 'role.md') })]]);
+    const service = new KanbanService({ db: t.db, roles, workspaces: new Set(['default']) });
+    const drivers = new Map<string, Driver>([
+      [
+        'implementer',
+        createCliDriver({
+          command: process.execPath,
+          args: [AGENT],
+          env: { FAKE_CLI_MODE: 'hooked', FAKE_CLI_LOG: log, ...(opts.hooksUnreachable === true ? { FAKE_CLI_HOOK_SOCKET: join(dir, 'nowhere.sock') } : {}) },
+        }),
+      ],
+    ]);
+    let dispatcher: Dispatcher | undefined;
+    const registry = new SessionRegistry({
+      db: t.db,
+      drivers,
+      channels: new Map<string, Channel>([['kanban', new KanbanSink()]]),
+      envFor: (sessionId) => dispatcher?.envFor(sessionId),
+      argsFor: (sessionId) => dispatcher?.argsFor(sessionId),
+      pinned: (sessionId) => dispatcher?.pinned(sessionId) ?? false,
+      workspaces: new NamedWorkspaces(new Map([['default', workspace]])),
+      appId: 'cli_app',
+      maxLive: 4,
+    });
+    const socket = workerSocketPath(home);
+    const notes: string[] = [];
+    dispatcher = new Dispatcher({
+      db: t.db,
+      service,
+      sessions: registry,
+      roles,
+      appId: 'cli_app',
+      settings: { maxRunning: 2, defaultMaxRuntimeS: 600, strandedAfterS: 1800, sweepIntervalS: 60, nudgeLimit: 2 },
+      note: (line) => notes.push(line),
+      renderRoot: join(home, 'rendered'),
+      worker: { socket, mtDir: writeMtShim(home), path: process.env['PATH'] },
+    });
+    const d = dispatcher;
+    const api = new WorkerApi({ db: t.db, service, changed: () => d.pass(), stopHook: (r, a) => d.hookStop(r, a) });
+    const server = await listenWorker(socket, (request, signal) => api.handle(request, { signal }));
+    stack = {
+      t,
+      service,
+      dispatcher,
+      server,
+      registry,
+      dir,
+      notes,
+      invocations: () => lines(log),
+      stops: () => lines(join(dir, 'stops.log')),
+    };
+    return stack;
+  } catch (err) {
+    t?.close();
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 function create(s: Stack): string {
