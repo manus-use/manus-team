@@ -96,9 +96,12 @@
  *   hooked      a board run on a package with hooks, run as described below: it
  *               writes its todo list twice through TodoWrite, then says it will
  *               report and stops without reporting, asking its Stop hook with
- *               `stop_attempt` 1; given a message, it reports with
- *               `mt kanban complete` in the same turn and stops again, the
- *               attempt 1 again after that tool call. A turn whose prompt is a
+ *               `stop_attempt` 1; given any `inject_message`, whatever its text,
+ *               it goes on: the first time it reports with `mt kanban complete`
+ *               in the same turn and stops again, the attempt 1 again after that
+ *               tool call, and after that it stops again with no tool call, the
+ *               attempt counting up, so a third block in a row ends the turn in
+ *               error, as bytesec ends it. A turn whose prompt is a
  *               nudge reports at once. Each stop, its attempt and the message its
  *               hook gave or null, is appended to `stops.log` beside the log. With
  *               `FAKE_CLI_HOLD=1` it waits for a file `release-1` beside the log
@@ -144,8 +147,11 @@
  * the tool's name, or for `Stop` the agent's, has its `command` run by the
  * shell, in the run's environment, with one JSON request on stdin, for at most
  * its `timeout` ms; its stdout is one JSON result, and a hook that exits
- * non-zero, times out or prints nothing allows. `FAKE_CLI_HOOK_SOCKET` gives
- * the hooks, and only them, that `MT_KANBAN_SOCKET`.
+ * non-zero, times out or prints nothing allows. An entry whose `matcher` is not
+ * a valid regex is skipped with a warning on stderr. `Stop`'s `stop_attempt`
+ * counts the blocks in a row, 1, 2, 3, back to 1 after a tool call, and a third
+ * block in a row ends the turn with `finish: "error"` and bytesec's stderr line.
+ * `FAKE_CLI_HOOK_SOCKET` gives the hooks, and only them, that `MT_KANBAN_SOCKET`.
  *
  * With `FAKE_CLI_SESSIONS` set to a directory, it keeps sessions there as
  * bytesec 0.7.4 keeps them in its local store, as the native-resume spike measured:
@@ -294,8 +300,12 @@ if (process.env['FAKE_CLI_TIMING'] !== undefined && process.env['BYTESEC_TIMING_
   appendFileSync(process.env['BYTESEC_TIMING_LOG'], `${out.join('\n')}\n`);
 }
 
-/** `mt kanban <command>`, as an agent's shell runs it: by name, from PATH, JSON on stdin. */
+/** bytesec's `stop_attempt` for the next stop: the blocks in a row so far, plus one; a tool call sets it back to 1. */
+let stopAttempt = 1;
+
+/** `mt kanban <command>`, as an agent's shell runs it: by name, from PATH, JSON on stdin. A tool call. */
 function mt(command, input) {
+  stopAttempt = 1;
   const r = spawnSync('mt', ['kanban', command], {
     input: input === undefined ? '' : JSON.stringify(input),
     encoding: 'utf8',
@@ -392,7 +402,15 @@ function runHooks(event, name, request) {
   const socket = process.env['FAKE_CLI_HOOK_SOCKET'];
   const env = socket === undefined ? process.env : { ...process.env, MT_KANBAN_SOCKET: socket };
   for (const hook of HOOKS) {
-    if (hook.event !== event || !new RegExp(hook.matcher ?? '.*').test(name)) continue;
+    if (hook.event !== event) continue;
+    let matcher;
+    try {
+      matcher = new RegExp(hook.matcher ?? '.*');
+    } catch {
+      process.stderr.write(`warning: skipping a ${event} hook: its matcher ${JSON.stringify(hook.matcher)} is not a valid regex\n`);
+      continue;
+    }
+    if (!matcher.test(name)) continue;
     const r = spawnSync('/bin/sh', ['-c', hook.command], { input: JSON.stringify(request), encoding: 'utf8', env, timeout: hook.timeout ?? 60_000 });
     // Failing open: a hook that failed, timed out or printed nothing allows.
     if (r.status !== 0 || typeof r.stdout !== 'string' || r.stdout.trim() === '') continue;
@@ -426,8 +444,28 @@ function stopping(message, attempt) {
   return inject;
 }
 
-/** bytesec's TodoWrite: its PreToolUse hooks, then the tool, as the stream shows it, with no input. */
+/**
+ * bytesec's end of a turn: its Stop hooks asked with the final text, and on a block the turn goes on
+ * with the message (`goOn`, which gives the next stop's final text), then stops again. A third block
+ * in a row ends the turn in error, as bytesec ends it; else the turn ends with `content`.
+ */
+function endTurn(message, goOn, content) {
+  let text = message;
+  for (;;) {
+    const inject = stopping(text, stopAttempt);
+    if (inject === undefined) return summary('completed', content);
+    if (stopAttempt >= 3) {
+      process.stderr.write(`headless run terminated in error state: stop hook blocked completion 3 consecutive times: ${inject}\n`);
+      return summary('error', text);
+    }
+    stopAttempt += 1;
+    text = goOn(inject);
+  }
+}
+
+/** bytesec's TodoWrite: its PreToolUse hooks, then the tool, as the stream shows it, with no input. A tool call. */
 function todoWrite(n, todos) {
+  stopAttempt = 1;
   runHooks('PreToolUse', 'TodoWrite', {
     event: 'PreToolUse',
     session_id: SESSION,
@@ -990,8 +1028,7 @@ switch (MODE) {
       // A nudge turn: report at once.
       const done = mt('complete', { summary: 'reported when nudged' });
       delta(`complete: ${done.answer}`);
-      stopping('Reported.', 1);
-      summary('completed', 'reported');
+      endTurn('Reported.', () => 'Reported.', 'reported');
       break;
     }
     todoWrite(1, [
@@ -1005,14 +1042,20 @@ switch (MODE) {
     ]);
     hold('release-2');
     delta('Next I will report.');
-    const inject = stopping('Next I will report.', 1);
-    if (inject !== undefined) {
-      // The same turn goes on with the message: it reports, a tool call, so the next stop is attempt 1 again.
-      const done = mt('complete', { summary: 'reported when reminded' });
-      delta(` complete: ${done.answer}`);
-      stopping('Reported.', 1);
-    }
-    summary('completed', 'done');
+    let reported = false;
+    endTurn(
+      'Next I will report.',
+      () => {
+        // The same turn goes on with any message: the first time it reports, a tool call, so the next
+        // stop is attempt 1 again; after that it has nothing left to do, and stops again at once.
+        if (reported) return 'Reported.';
+        reported = true;
+        const done = mt('complete', { summary: 'reported when reminded' });
+        delta(` complete: ${done.answer}`);
+        return 'Reported.';
+      },
+      'done',
+    );
     break;
   }
 
