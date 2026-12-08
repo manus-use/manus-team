@@ -678,7 +678,7 @@ File only, and snake_case.
 | `kanban.default_max_runtime_s` | `14400` (4 hours) | 1 to 604800 (7 days) | file only | A run's wall-clock limit, unless its task sets one. |
 | `kanban.sweep_interval_s` | `60` | 1 to 3600 | file only | How often runtimes, cooldowns and stranded tasks are checked. |
 | `kanban.stranded_after_s` | `1800` (30 minutes) | 1 to 2592000 (30 days) | file only | How long a task nobody can take waits before it is reported stranded. |
-| `kanban.nudge_limit` | `2` | 0 to 10 | file only | Reminders to a run whose turn ended with no report, before it ends as a protocol violation; 0 sends none. |
+| `kanban.nudge_limit` | `2` | 0 to 10 | file only | Reminders to a run that stops with no report, before it ends as a protocol violation; 0 sends none. They count those given in the turn, before it ends, to a run of a role rendered as a bytesec agent, and those sent as a new turn. |
 | `kanban.block_recurrence_limit` | `2` | 1 to 100 | file only | Blocks of one kind in a row at which a blocked notice suggests rewriting the task. |
 
 ### kanban.wake
