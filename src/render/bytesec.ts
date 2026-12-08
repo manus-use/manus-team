@@ -71,8 +71,8 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  *   turn starts a fresh budget.
  * - `PreToolUse` for `TodoWrite` carries `tool_name: "TodoWrite"` and
  *   `tool_input.todos`, a list of `{content, status, priority, id}`; statuses
- *   seen: `pending`, `in_progress`, `completed`. It runs before the tool, and
- *   printing nothing lets the tool run.
+ *   seen: `pending`, `in_progress`, `completed`, `cancelled` (a real run on
+ *   2026-12-08). It runs before the tool, and printing nothing lets the tool run.
  * - The run's stream never carries the list: `tool_running` for `TodoWrite`
  *   has no input, and `tool_completed` says only "TODO list updated with N
  *   items". The list is in the final summary's `tool_calls`, too late for a

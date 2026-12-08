@@ -48,7 +48,7 @@ starts a fresh budget.
 
 **`PreToolUse` for `TodoWrite`.** The request carries `tool_name: "TodoWrite"` and
 `tool_input.todos`, a list of `{content, status, priority, id}`; statuses seen: `pending`,
-`in_progress`, `completed`. It runs before the tool; printing nothing lets the tool run.
+`in_progress`, `completed`, `cancelled` (a real run on 2026-12-08). It runs before the tool; printing nothing lets the tool run.
 
 **The run's stream never carries the list.** `tool_running` for `TodoWrite` has no input, and
 `tool_completed` says only "TODO list updated with N items". The list is in the final summary's
@@ -141,7 +141,8 @@ the board.
 `KanbanService.recordTodos(runId, todos)`, which for each item computes
 `withholdSecretPrefix(redactKnownSecrets(stripControl(content)))`, the order tool titles use
 (`src/kanban/chat-render.ts`), collapses each run of whitespace (newlines included) to one space,
-then cuts it to 200 code points, and stores the list as the run's latest (3.5). A status other than
+then cuts it to 200 code points and trims its ends (after the cut, so an item never ends in a
+space), and stores the list as the run's latest (3.5). A status other than
 `pending`, `in_progress`, `completed` or `cancelled` is stored as `pending`. It writes no
 `kanban_events` row, like the card cursors.
 
