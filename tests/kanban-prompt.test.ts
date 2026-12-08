@@ -70,6 +70,7 @@ function run(extra: Partial<RunRow> = {}): RunRow {
     submissions: 1,
     startedAt: NOW,
     endedAt: NOW + 1,
+    todos: null,
     ...extra,
   };
 }

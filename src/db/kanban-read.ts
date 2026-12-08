@@ -2,6 +2,7 @@ import type { Db } from './open.js';
 import type { Dag } from '../kanban/dag.js';
 import type { PendingState, Plan, RouteOutcome, SettledHow, SkippedBy } from '../kanban/routing.js';
 import { displayStatus, type DisplayStatus } from '../kanban/status.js';
+import { TODO_STATUSES } from '../kanban/types.js';
 import { openTurns } from './turns.js';
 import { worktreeOf } from './workspaces.js';
 import type {
@@ -22,6 +23,7 @@ import type {
   RunRow,
   SubscriptionRow,
   TaskRow,
+  TodoStatus,
   Waiting,
   WakeEventRow,
   WakeRow,
@@ -145,6 +147,15 @@ export function hasWakeColumns(db: Db): boolean {
   return Number(db.pragma('user_version', { simple: true })) >= 13;
 }
 
+/**
+ * Whether the database has migration 016's column, a run's todo list (hook
+ * nudges spec §3.5). As for the wake's columns, `mt` reads a database the
+ * gateway has not migrated yet: there, every run reads with no list.
+ */
+export function hasTodos(db: Db): boolean {
+  return Number(db.pragma('user_version', { simple: true })) >= 16;
+}
+
 /** A task's columns: the wake's, or what a database before migration 013 has for them. */
 function taskCols(db: Db): string {
   return hasWakeColumns(db)
@@ -175,6 +186,33 @@ interface RunRaw {
   submissions: number;
   started_at: number;
   ended_at: number | null;
+  todos: string | null;
+}
+
+/**
+ * A run's stored todo list, or null for none. JSON that does not parse, or is
+ * not a list of items with text, is read as none rather than failing the read:
+ * every run read comes through here. A status this gateway does not know is
+ * read as `pending`, as the writer stores one.
+ */
+function decodeTodos(raw: string | null): RunRow['todos'] {
+  if (raw === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(value)) return null;
+  const items: Array<{ content: string; status: TodoStatus }> = [];
+  for (const item of value as unknown[]) {
+    if (typeof item !== 'object' || item === null) return null;
+    const { content, status } = item as { content?: unknown; status?: unknown };
+    if (typeof content !== 'string') return null;
+    const known = typeof status === 'string' && (TODO_STATUSES as readonly string[]).includes(status);
+    items.push({ content, status: known ? (status as TodoStatus) : 'pending' });
+  }
+  return items;
 }
 
 function decodeRun(r: RunRaw): RunRow {
@@ -200,13 +238,19 @@ function decodeRun(r: RunRaw): RunRow {
     submissions: r.submissions,
     startedAt: r.started_at,
     endedAt: r.ended_at,
+    todos: decodeTodos(r.todos),
   };
 }
 
-const RUN_COLS = `run_id, task_id, attempt, kind, assignee_kind, assignee,
+const RUN_BASE_COLS = `run_id, task_id, attempt, kind, assignee_kind, assignee,
   json(agent_config) AS agent_config, workspace, role_md_hash, session_id, seeded_from_run,
   token_hash, outcome, summary, json(metadata) AS metadata, reported_commit, reported_dirty,
   error, last_output, submissions, started_at, ended_at`;
+
+/** A run's columns: its todo list's, or what a database before migration 016 has for it. Built per call, as `instanceCols` is. */
+function runCols(db: Db): string {
+  return hasTodos(db) ? `${RUN_BASE_COLS}, todos` : `${RUN_BASE_COLS}, NULL AS todos`;
+}
 
 interface CommentRaw {
   id: number;
@@ -294,14 +338,14 @@ export function isFinished(phase: Phase): boolean {
 }
 
 export function getRun(db: Db, runId: string): RunRow | undefined {
-  const row = db.prepare<[string], RunRaw>(`SELECT ${RUN_COLS} FROM kanban_runs WHERE run_id = ?`).get(runId);
+  const row = db.prepare<[string], RunRaw>(`SELECT ${runCols(db)} FROM kanban_runs WHERE run_id = ?`).get(runId);
   return row === undefined ? undefined : decodeRun(row);
 }
 
 /** Every run on the task, oldest attempt first. */
 export function runsOf(db: Db, taskId: string): RunRow[] {
   return db
-    .prepare<[string], RunRaw>(`SELECT ${RUN_COLS} FROM kanban_runs WHERE task_id = ? ORDER BY attempt`)
+    .prepare<[string], RunRaw>(`SELECT ${runCols(db)} FROM kanban_runs WHERE task_id = ? ORDER BY attempt`)
     .all(taskId)
     .map(decodeRun);
 }
@@ -309,7 +353,7 @@ export function runsOf(db: Db, taskId: string): RunRow[] {
 /** The task's open run, if any: at most one, by the partial unique index. */
 export function openRunOf(db: Db, taskId: string): RunRow | undefined {
   const row = db
-    .prepare<[string], RunRaw>(`SELECT ${RUN_COLS} FROM kanban_runs WHERE task_id = ? AND ended_at IS NULL`)
+    .prepare<[string], RunRaw>(`SELECT ${runCols(db)} FROM kanban_runs WHERE task_id = ? AND ended_at IS NULL`)
     .get(taskId);
   return row === undefined ? undefined : decodeRun(row);
 }
@@ -318,7 +362,7 @@ export function openRunOf(db: Db, taskId: string): RunRow | undefined {
 export function openAgentRunIn(db: Db, workspace: string): RunRow | undefined {
   const row = db
     .prepare<[string], RunRaw>(
-      `SELECT ${RUN_COLS} FROM kanban_runs
+      `SELECT ${runCols(db)} FROM kanban_runs
         WHERE workspace = ? AND ended_at IS NULL AND assignee_kind = 'role'`,
     )
     .get(workspace);
@@ -730,7 +774,7 @@ export function phaseSince(db: Db, board: string): Map<string, number> {
 /** Every open run, oldest first: what a restart closes (spec §8.4). */
 export function openRuns(db: Db): RunRow[] {
   return db
-    .prepare<[], RunRaw>(`SELECT ${RUN_COLS} FROM kanban_runs WHERE ended_at IS NULL ORDER BY started_at, rowid`)
+    .prepare<[], RunRaw>(`SELECT ${runCols(db)} FROM kanban_runs WHERE ended_at IS NULL ORDER BY started_at, rowid`)
     .all()
     .map(decodeRun);
 }
@@ -742,7 +786,7 @@ export function openRuns(db: Db): RunRow[] {
 export function cardsDue(db: Db): RunRow[] {
   return db
     .prepare<[], RunRaw>(
-      `SELECT ${RUN_COLS} FROM kanban_runs r
+      `SELECT ${runCols(db)} FROM kanban_runs r
         WHERE r.ended_at IS NULL AND r.assignee_kind = 'human'
           AND NOT EXISTS (
             SELECT 1 FROM kanban_events e
@@ -782,7 +826,7 @@ export function cardReading(db: Db, runId: string): CardReading | undefined {
 
 /** The run a gateway session belongs to: at most one, by the unique index on session_id. */
 export function runBySession(db: Db, sessionId: string): RunRow | undefined {
-  const row = db.prepare<[string], RunRaw>(`SELECT ${RUN_COLS} FROM kanban_runs WHERE session_id = ?`).get(sessionId);
+  const row = db.prepare<[string], RunRaw>(`SELECT ${runCols(db)} FROM kanban_runs WHERE session_id = ?`).get(sessionId);
   return row === undefined ? undefined : decodeRun(row);
 }
 
@@ -792,7 +836,7 @@ export function runBySession(db: Db, sessionId: string): RunRow | undefined {
  * token may still do is the worker API's to decide.
  */
 export function runByTokenHash(db: Db, tokenHash: string): RunRow | undefined {
-  const row = db.prepare<[string], RunRaw>(`SELECT ${RUN_COLS} FROM kanban_runs WHERE token_hash = ?`).get(tokenHash);
+  const row = db.prepare<[string], RunRaw>(`SELECT ${runCols(db)} FROM kanban_runs WHERE token_hash = ?`).get(tokenHash);
   return row === undefined ? undefined : decodeRun(row);
 }
 
@@ -2197,7 +2241,7 @@ export interface ProgressDue {
 export function progressDue(db: Db, appId: string, startedBy: number): ProgressDue[] {
   const runs = db
     .prepare<[number], RunRaw>(
-      `SELECT ${RUN_COLS} FROM kanban_runs r
+      `SELECT ${runCols(db)} FROM kanban_runs r
         WHERE r.ended_at IS NULL AND r.outcome IS NULL AND r.assignee_kind = 'role' AND r.started_at <= ?
           AND NOT EXISTS (SELECT 1 FROM kanban_progress_cards c WHERE c.run_id = r.run_id)
         ORDER BY r.started_at, r.rowid`,

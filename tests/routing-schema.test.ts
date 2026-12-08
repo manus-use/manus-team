@@ -46,9 +46,9 @@ function instance(id = 'w_1', extra: Record<string, unknown> = {}): void {
 }
 
 describe('migration 015', () => {
-  it('is migrated to version 15, its three tables STRICT, the pending and settled rows WITHOUT ROWID, with their indexes', () => {
-    expect(Number(h.db.pragma('user_version', { simple: true }))).toBe(15);
-    expect(h.db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 15 });
+  it('is migrated past version 15, its three tables STRICT, the pending and settled rows WITHOUT ROWID, with their indexes', () => {
+    expect(Number(h.db.pragma('user_version', { simple: true }))).toBe(16);
+    expect(h.db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 16 });
     const strict = h.db
       .prepare<[], { name: string; strict: number; wr: number }>(
         "SELECT name, strict, wr FROM pragma_table_list WHERE name IN ('kanban_workflow_pending', 'kanban_workflow_settled', 'kanban_workflow_routes') ORDER BY name",
@@ -138,7 +138,7 @@ describe('migration 015', () => {
           `INSERT INTO kanban_workflow_instances (instance_id, name, dag, dag_sha256, source, board, created_by, created_via, created_at)
            VALUES ('w_old', 'vendor-eval', '{}', 'x', 'start', 'default', 'lark:on_alice', '{}', ?)`,
         ).run(NOW);
-        expect(migrate(d, SCHEMA_DIR)).toBe(15);
+        expect(migrate(d, SCHEMA_DIR)).toBe(16);
         expect(d.prepare("SELECT plan, routing_failed_at FROM kanban_workflow_instances WHERE instance_id = 'w_old'").get()).toEqual({
           plan: null,
           routing_failed_at: null,
