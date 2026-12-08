@@ -52,7 +52,7 @@ Each tied to the spec.
 - **Task 2.** §3.3 says each item's text is masked, its whitespace collapsed, then cut to 200 code points; the service also trims its ends after collapsing, so a leading newline does not draw as a leading space. `recordTodos` refuses an unknown run (`not_found`) and a closed one (`already_closed`), as `countSubmission` does; the worker API refuses a closed run before it is asked.
 - **Task 3.** §3.3 gives no words for the new refusals: they are `hook-stop needs stop_attempt, as a whole number`, `stop_attempt is a whole number, 0 or more`, `hook-todo needs todos, as a list`, `todos is a list of {content, status}`, `todos has 21 items; at most 20`, `todos item 2 is an object of exactly content and status, both text`, and `todos item 1's content is 8002 bytes; at most 8000` (and the same for `status`, at most `WORKER_LIMITS.name`). The two limits go in `WORKER_LIMITS` as `todos` and `todoContent`.
 - **Task 4.** §3.2 step 3 builds `{stop_attempt}` and `{todos}` but does not say what a request without them is: a stop request whose `stop_attempt` is not a whole number, 0 or more, and a todo request whose `tool_input.todos` is not a list, are sent nothing, and the relay is silent. Stdin absent from `io` (no stdin function) is treated as a terminal.
-- **Task 6.** §3.4 rule 1's "no open entry for this run" includes a run whose `sessionId` is null. The guard and the attempt rule are checked in that order; either lets the stop through, so the order changes no answer. With no `turn_submitted` yet in the session, the turn's seq is 0.
+- **Task 6.** §3.4 rule 1's "no open entry for this run" includes a run whose `sessionId` is null. A run that is `cancelling` while undecided is reached in a test only by refusing its timeout's ending once (`endRun` mocked to refuse, as `#end` notes a refusal and goes on), since every other path that cancels a turn records the outcome first. `released` is set only on an entry already `cancelling` (`#limitRuntimes`), so it cannot be tested apart from it: its check is kept, as the spec has it, and the `cancelling` test covers the entry it applies to. The guard and the attempt rule are checked in that order; either lets the stop through, so the order changes no answer. With no `turn_submitted` yet in the session, the turn's seq is 0.
 - **Task 10.** §5's "with the socket broken" is read as broken for the hooks only: the run's own `mt kanban complete` must still reach the gateway, or the nudge turn could not report.
 - **Task 11.** §6 puts the guide's new section "after the section on how a run reports"; the guide has none of its own, so it goes at the end of section 1, `## 1. One task for a role`, which first says how a run reports, as `### When a run stops without reporting`.
 
@@ -2504,6 +2504,30 @@ describe('the stop hook lets the turn end', () => {
     expect(h.notes.some((n) => n.includes('in the turn'))).toBe(false);
   });
 
+  it('for an undecided run whose turn is being cancelled, as when the board refused to record its timeout', async () => {
+    const h = harness();
+    const task = h.create({ workspace: 'web', maxRuntimeS: 60, failureLimit: 1 });
+    const answers: Array<string | undefined> = [];
+    h.driver('implementer').scripts.push(async (ctl) => {
+      await calls(ctl, 1);
+      // The timeout's ending is refused once, so the sweep cancels the turn of a run still undecided.
+      vi.spyOn(h.service, 'endRun').mockReturnValueOnce({ ok: false, code: 'invalid', message: 'refused for the test' });
+      h.clock.advance(61_000);
+      h.dispatcher.sweep();
+      expect(getRun(h.t.db, runIn(h, ctl).runId)?.outcome).toBeNull();
+      answers.push(stop(h, ctl));
+      ctl.end('completed');
+    });
+
+    h.dispatcher.pass();
+    await h.dispatcher.idle();
+
+    expect(answers).toEqual([undefined]);
+    const [run] = runsOf(h.t.db, task.taskId);
+    expect(h.notes).toContain(`kanban: run ${run?.runId} passed its runtime limit; cancelling its turn`);
+    expect(h.notes.some((n) => n.includes('in the turn'))).toBe(false);
+  });
+
   it('once the dispatcher has stopped, and for a run this process has no open entry for', async () => {
     const h = harness();
     h.create({ workspace: 'web' });
@@ -2602,7 +2626,7 @@ describe('the stop hook lets the turn end', () => {
 npx vitest run tests/hook-stop.test.ts
 ```
 
-Expected: `Tests  12 failed (12)`: `hookStop` is not a function, so every script that asks it throws, its turn fails, and nothing it expected was recorded. `npx tsc --noEmit -p .` reports `Property 'hookStop' does not exist on type 'Dispatcher'`.
+Expected: `Tests  13 failed (13)`: `hookStop` is not a function, so every script that asks it throws, its turn fails, and nothing it expected was recorded. `npx tsc --noEmit -p .` reports `Property 'hookStop' does not exist on type 'Dispatcher'`.
 
 - [ ] **Step 6.3: Implement.**
 
@@ -2860,7 +2884,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit
 ```
 
-Expected: the three files pass; the typecheck is clean; unit `Tests  3823 passed (3823)`, twelve new.
+Expected: the three files pass; the typecheck is clean; unit `Tests  3824 passed (3824)`, thirteen new.
 
 - [ ] **Step 6.5: Commit.**
 
@@ -2878,6 +2902,7 @@ Each change below is made alone in `hookStop` or `#inTurn`, `npx vitest run test
 - The step margin's line removed: both tests under `the stop hook counts steps` fail. With `answers` dropped from it (`toolCalls + 1 > …`), `against the limit less 10: …` fails.
 - The `reporting` line removed: `while a report on the task is running its checks` fails.
 - `|| !open.inTurn` removed from the open entry's check: `between turns: no turn in flight` fails.
+- `open.cancelling ||` removed from the open entry's check: `for an undecided run whose turn is being cancelled, …` fails. (`open.released` cannot be tested alone: see "Where the spec was read".)
 - `open.nudges += 1;` removed from `#inTurn`, so the in-turn reminders keep no count: seven tests fail, `shares the budget with the nudge turn: …` among them.
 
 ## Phase 4: the checklist on the card
@@ -3138,7 +3163,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit
 ```
 
-Expected: the file passes; the typecheck is clean; unit `Tests  3828 passed (3828)`, five new.
+Expected: the file passes; the typecheck is clean; unit `Tests  3829 passed (3829)`, five new.
 
 - [ ] **Step 7.5: Commit.**
 
@@ -3384,7 +3409,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit
 ```
 
-Expected: the file passes; the typecheck is clean; unit `Tests  3830 passed (3830)`, two new.
+Expected: the file passes; the typecheck is clean; unit `Tests  3831 passed (3831)`, two new.
 
 - [ ] **Step 8.5: Commit.**
 
@@ -3605,7 +3630,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit
 ```
 
-Expected: both files pass; the typecheck is clean; unit `Tests  3831 passed (3831)`, one new.
+Expected: both files pass; the typecheck is clean; unit `Tests  3832 passed (3832)`, one new.
 
 - [ ] **Step 9.5: Commit.**
 
@@ -3623,7 +3648,7 @@ git commit -m "Render every role's bytesec package with hooks.json, its own stop
 
 §5, end to end. The fake CLI agent reads `hooks.json` from the package `--local-apm-path` (or `BYTESEC_LOCAL_APM_PATH`) names and runs its hooks as bytesec 0.7.4 does (§2): each matching entry's command through the shell, in the run's environment, one JSON request on stdin, at most its `timeout`; a hook that fails, times out or prints nothing allows. A new mode, `hooked`, writes its todo list twice through `TodoWrite`, the `PreToolUse` hook first, then stops without reporting, asking the `Stop` hook with `stop_attempt` 1; given a message, it reports in the same turn and stops again, the attempt 1 again after that tool call. `FAKE_CLI_HOOK_SOCKET` gives the hooks, and only them, another socket, so a test breaks the hooks' reach and nothing else; `FAKE_CLI_HOLD=1` makes the mode wait for `release-1` and `release-2` beside the log after each list, for a test that watches the card. The relay is the real `mt` (the gateway's shim on the run's PATH), the real socket and worker API.
 
-`tests/hook-nudge.e2e.ts` runs a dispatcher, as `tests/kanban-worker.e2e.ts` does, with a render root, so the role is rendered as a package with its hooks. `tests/hook-todos-gateway.e2e.ts` runs `createGateway`, as `tests/progress-gateway.e2e.ts` does, with a role `worker` whose command is a script named `bytesec` that runs the fake, so the gateway renders it.
+`tests/hook-nudge.e2e.ts` runs a dispatcher, as `tests/kanban-worker.e2e.ts` does, with a render root, so the role is rendered as a package with its hooks. `tests/hook-todos-gateway.e2e.ts` runs `createGateway`, as `tests/progress-gateway.e2e.ts` does, with a role `worker` whose command is a script named `bytesec` that runs the fake, so the gateway renders it; it also checks the gateway's own wiring of the stop hook in `src/index.ts`: the run completes with one submission, and its first stop was answered with the in-turn reminder.
 
 - [ ] **Step 10.1: Write the failing tests.**
 
@@ -3694,8 +3719,8 @@ function lines<T>(path: string): T[] {
     .map((l) => JSON.parse(l) as T);
 }
 
-/** `hookSocket`: the socket the agent's hooks are given in place of the run's. */
-async function build(opts: { hookSocket?: string } = {}): Promise<Stack> {
+/** `hooksUnreachable`: the agent's hooks are given a socket nobody listens on, in the test's own directory, in place of the run's. */
+async function build(opts: { hooksUnreachable?: boolean } = {}): Promise<Stack> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mt-hook-e2e-')));
   const home = join(dir, 'home');
   const workspace = join(dir, 'repo');
@@ -3715,7 +3740,7 @@ async function build(opts: { hookSocket?: string } = {}): Promise<Stack> {
       createCliDriver({
         command: process.execPath,
         args: [AGENT],
-        env: { FAKE_CLI_MODE: 'hooked', FAKE_CLI_LOG: log, ...(opts.hookSocket === undefined ? {} : { FAKE_CLI_HOOK_SOCKET: opts.hookSocket }) },
+        env: { FAKE_CLI_MODE: 'hooked', FAKE_CLI_LOG: log, ...(opts.hooksUnreachable === true ? { FAKE_CLI_HOOK_SOCKET: join(dir, 'nowhere.sock') } : {}) },
       }),
     ],
   ]);
@@ -3797,7 +3822,7 @@ describe('same-turn nudges, end to end', () => {
   });
 
   it('with the hooks unable to reach the gateway, fails open, and the nudge turn comes as before', async () => {
-    const s = await build({ hookSocket: join(tmpdir(), 'mt-hook-e2e-nowhere.sock') });
+    const s = await build({ hooksUnreachable: true });
     const taskId = create(s);
     s.dispatcher.pass();
     await s.dispatcher.idle();
@@ -3818,7 +3843,7 @@ describe('same-turn nudges, end to end', () => {
 Create `tests/hook-todos-gateway.e2e.ts`:
 
 ```ts
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3964,6 +3989,11 @@ describe('a live todo checklist through createGateway', () => {
     const final = lark.cardUpdates.at(-1)?.view.markdown ?? '';
     expect(final).toContain('☑ Read the task\n▶ Report on it');
     expect(lark.boardCards).toHaveLength(1);
+    // The gateway's own wiring of the stop hook: reminded in its turn, it reported in it.
+    await until('the run closed', () => gateway?.db.prepare('SELECT 1 FROM kanban_runs WHERE ended_at IS NOT NULL').get() !== undefined);
+    expect(gateway?.db.prepare('SELECT outcome, submissions FROM kanban_runs').all()).toEqual([{ outcome: 'completed', submissions: 1 }]);
+    const [first] = readFileSync(join(root, 'stops.log'), 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as { inject: string | null });
+    expect(first?.inject).toContain('You are about to end your turn without reporting');
   });
 });
 ```
@@ -4185,7 +4215,7 @@ npx vitest run --project unit
 npx vitest run --project e2e
 ```
 
-Expected: `Tests  3 passed (3)`; the typecheck is clean; unit `Tests  3831 passed (3831)`, as after Task 9; e2e `Tests  234 passed (234)`, three new.
+Expected: `Tests  3 passed (3)`; the typecheck is clean; unit `Tests  3832 passed (3832)`, as after Task 9; e2e `Tests  234 passed (234)`, three new.
 
 - [ ] **Step 10.5: Commit.**
 
@@ -4193,6 +4223,8 @@ Expected: `Tests  3 passed (3)`; the typecheck is clean; unit `Tests  3831 passe
 git add tests/fakes/cli-agent.mjs tests/hook-nudge.e2e.ts tests/hook-todos-gateway.e2e.ts
 git commit -m "Run a rendered package's hooks in the fake CLI agent as bytesec does, and test the in-turn reminder, a hook that cannot reach the gateway, and the checklist on a run's card end to end"
 ```
+
+- [ ] **Step 10.6: Check the gateway's wiring is what the gateway test rests on.** With the line `stopHook: (r, a) => dispatcher?.hookStop(r, a),` removed from `src/index.ts`, `npx vitest run --project e2e tests/hook-todos-gateway.e2e.ts` fails: with no answer to its stop the agent is nudged in a new turn, `expected [ { outcome: 'completed', …(1) } ] to deeply equal [ { outcome: 'completed', …(1) } ]`, its `submissions` 2 where 1 is expected. Undo it with `git checkout src/index.ts`.
 
 ### Task 11: The documents
 
@@ -4372,7 +4404,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit
 ```
 
-Expected: both files pass; the typecheck is clean; unit `Tests  3834 passed (3834)`, three new.
+Expected: both files pass; the typecheck is clean; unit `Tests  3835 passed (3835)`, three new.
 
 - [ ] **Step 11.5: Commit.**
 
@@ -4395,21 +4427,26 @@ npx vitest run --project e2e
 git status --short
 ```
 
-Expected: the typecheck is clean; unit `Tests  3834 passed (3834)`, 53 more than the baseline; e2e `Tests  234 passed (234)`, three more; `git status` shows only `?? node_modules`. Check the branch's text too: `git diff 890e694 | grep '^+' | grep -c "$(printf '\342\200\224')"` (the long dash) and `git diff 890e694 | grep '^+' | grep -ic 'p''gw'` both print `0`.
+Expected: the typecheck is clean; unit `Tests  3835 passed (3835)`, 54 more than the baseline; e2e `Tests  234 passed (234)`, three more; `git status` shows only `?? node_modules`. Check the branch's text too: `git diff 890e694 | grep '^+' | grep -c "$(printf '\342\200\224')"` (the long dash) and `git diff 890e694 | grep '^+' | grep -ic 'p''gw'` both print `0`.
 
 - [ ] **Step 12.2: The real bytesec board run (for the controller, by hand; not in a throwaway copy, and not by an agent working this plan).**
 
 The spec asks (§5) for one real bytesec 0.7.4 board run with the rendered hooks before merging. It runs the real `bytesec`, which links the run's package into `~/.agents/packages`, so it is done by the person or controller who may touch that, with a scratch home, never `~/.manus-team`, and never the live gateway:
 
 1. In the worktree, on the finished branch: `export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH && npm run build && bytesec --version` (expect 0.7.4).
-2. Copy `tests/hook-nudge.e2e.ts` to a scratch file in the worktree that is not committed, `tests/zz-real-bytesec.e2e.ts`. In it, make the driver the real one: `createCliDriver({ command: 'bytesec', args: ['run'] })` (add the model flag the user's bytesec needs, such as `-m <model>`), with no `FAKE_CLI_*` environment, and the role's `role.md` say: "First write a todo list of three items with TodoWrite, then mark each completed as you go. When you have finished, end your turn with a one-line summary; do not run any command to report." Replace the test's assertions by printing `runsOf(...)[0]`, `s.notes` and the run's session events (`readEvents(s.t.db, run.sessionId, 0, lastSeq(s.t.db, run.sessionId))`).
+2. Copy `tests/hook-nudge.e2e.ts` to a scratch file in the worktree that is not committed, `tests/zz-real-bytesec.e2e.ts`. In it, give the test `{ timeout: 600_000 }` (a real model's turn takes minutes), as `it(name, { timeout: 600_000 }, async () => …)`, and the `afterEach` the same, as `afterEach(async () => …, 600_000)`. Make the driver the real one: `createCliDriver({ command: 'bytesec', args: ['run'] })` (add the model flag the user's bytesec needs, such as `-m <model>`), with no `FAKE_CLI_*` environment, and the role's `role.md` say: "First write a todo list of three items with TodoWrite, then mark each completed as you go. When you have finished, end your turn with a one-line summary; do not run any command to report." Replace the test's assertions by printing `runsOf(...)[0]`, `s.notes` and the run's session events (`readEvents(s.t.db, run.sessionId, 0, lastSeq(s.t.db, run.sessionId))`).
 3. Run it alone: `npx vitest run --project e2e tests/zz-real-bytesec.e2e.ts`. Confirm:
    - the run's outcome is `completed` with `submissions: 1`: the agent was reminded in its turn and reported in it;
    - `s.notes` has `kanban: run r_… was about to end its turn without reporting; reminder 1 of 2 in the turn`, and no `nudge 1 of 2`;
    - the session has one turn, ending with one finish line, not `finish: "error"`;
    - `run.todos` is the agent's last list, its items' statuses among `pending`, `in_progress`, `completed`.
-4. For the checklist on a card: likewise copy `tests/hook-todos-gateway.e2e.ts`, point its `bin/bytesec` script at the real `bytesec` (`exec bytesec "$@"`, with the model flag), give `roles/worker/role.md` the same instruction, drop the `release-*` waits, and print `drawn()` once the final card is seen. Confirm a card shows the list with ☑, ▶ and ☐ while the run works, and the final card keeps the last list.
-5. Clean up: delete both scratch test files (`git status --short` shows only `?? node_modules`), and remove the links the runs left in `~/.agents/packages` that point into the scratch homes under the system's temporary directory (`ls -l ~/.agents/packages` shows each link's target), leaving every other link as it is.
+4. For the checklist on a card and the gateway's wiring: likewise copy `tests/hook-todos-gateway.e2e.ts` to `tests/zz-real-bytesec-gateway.e2e.ts`, with `{ timeout: 600_000 }` on the test and on `afterEach`, and its `until` raised to wait up to 10 minutes (`i < 24_000` at 25 ms). Write the real bytesec's absolute path into its `bin/bytesec` script, resolved once when the script is written: `const real = execFileSync('/bin/sh', ['-c', 'command -v bytesec'], { encoding: 'utf8' }).trim();` and the script `exec '${real}' "$@"` (with the model flag), with no `FAKE_CLI_*` variables, since the gateway gives a run a PATH of its own. Give `roles/worker/role.md` the same instruction as in item 2, drop the `release-*` writes and the waits on the two lists, and print `drawn()` once the final card is seen. In place of the `stops.log` assertion, which only the fake writes, read the run from `gateway.db`. Confirm:
+   - a card shows the list with ☑, ▶ and ☐ while the run works, and the final card keeps the last list;
+   - through the gateway's own wiring, the run ended `completed` with `submissions: 1`, and the gateway's log (the test's stderr) has the note `… reminder 1 of 2 in the turn`.
+5. Clean up:
+   - delete both scratch test files (`git status --short` shows only `?? node_modules`);
+   - check that no `bytesec run` from a scratch home is left: `pgrep -fl 'bytesec run'` (or `ps -ax -o pid,command | grep '[b]ytesec run'`), and for each one whose command line names a directory under the system's temporary directory (`--dir`, or `--local-apm-path` under a scratch home's `rendered`), stop it with `kill <pid>`, then `kill -9 <pid>` if it is still there 5 s later. Leave every other bytesec process alone: it is someone's own session;
+   - remove the links the runs left in `~/.agents/packages` that point into the scratch homes under the system's temporary directory (`ls -l ~/.agents/packages` shows each link's target), leaving every other link as it is.
 
 Should a step not hold, the hooks' measured facts (§2, now in `src/render/bytesec.ts`) are what to check against the bytesec build first.
 
@@ -4422,5 +4459,5 @@ Should a step not hold, the hooks' measured facts (§2, now in `src/render/bytes
 - **Masking**: the service's order (`withholdSecretPrefix(redactKnownSecrets(stripControl(…)))`, then collapse, trim, cut) before storing, and the card's tool-title treatment again as it draws; forwarded comments and reminders are the texts a nudge turn sends.
 - **The card** (`src/kanban/chat-render.ts`, `src/kanban/progress.ts`): the placement on both branches, the 8-line rule and the choice of the 7, a card with no list byte for byte as before, and `Live.todos` taken in `#landed` and in `#update`'s early return only.
 - **The package** (`src/render/bytesec.ts`): `hooks.json`'s exact content and order, the `^<role>$` matcher, and that every role's package hash changes once, so a running gateway renders new packages and sweeps the old as it does after any change.
-- **The tests**: the mutation checks of Steps 4.6, 6.6 and 8.6 still fail as stated; the end-to-end tests' waits leave room for a slow machine (the relay is run through the shim, under tsx in a checkout).
+- **The tests**: the mutation checks of Steps 4.6, 6.6, 8.6 and 10.6 still fail as stated; the end-to-end tests' waits leave room for a slow machine (the relay is run through the shim, under tsx in a checkout).
 - **The docs**: no long dash, no plan letter, and the guide's new section placed as Task 11 says.
