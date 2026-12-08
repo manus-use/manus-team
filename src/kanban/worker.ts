@@ -61,8 +61,25 @@ export const WORKER_COMMANDS = [
   'wake-show',
   'wake-unblock',
   'unblock',
+  // The hooks' (hook nudges spec §3.3): sent only by the relay, `mt kanban hook <stop|todo>`.
+  'hook-stop',
+  'hook-todo',
 ] as const;
 export type WorkerCommand = (typeof WORKER_COMMANDS)[number];
+
+/** What bytesec's package hooks ask through the relay: never shown to an agent, nor taken when one types them. */
+const HOOK_COMMANDS: ReadonlySet<string> = new Set<WorkerCommand>(['hook-stop', 'hook-todo']);
+
+/**
+ * The worker commands an agent is told about and may type (hook nudges spec
+ * §3.3): every one but the hooks'. The usage of `mt` and of `mt kanban`, the
+ * unknown command's message and the command line's checks use these; the
+ * worker API itself hears every worker command.
+ */
+export const AGENT_COMMANDS: readonly WorkerCommand[] = WORKER_COMMANDS.filter((c) => !HOOK_COMMANDS.has(c));
+
+/** The commands after which no dispatcher pass is asked for: they change nothing a claim reads. */
+const UNCHANGING: ReadonlySet<string> = new Set<WorkerCommand>(['show', 'wake-show', 'wake-unblock', 'hook-stop', 'hook-todo']);
 
 /** What a refusal can say: the board's codes, and the worker API's own. */
 export type WorkerCode =
@@ -106,6 +123,13 @@ export interface WorkerApiDeps {
    * built after the worker API; absent, or answering none, wakes are off.
    */
   wakes?: () => WakeScope | undefined;
+  /**
+   * The answer to a run's stop hook (hook nudges spec §3.3, §3.4): the text
+   * to give its agent in the same turn, or undefined to let it stop. The
+   * dispatcher's, which is built before the worker API; absent, every stop is
+   * let through.
+   */
+  stopHook?: (run: RunRow, attempt: number) => string | undefined;
 }
 
 /** What a reaction run's two commands go through: the woken show and unblock, given the wake (wake spec §19.8). */
@@ -122,7 +146,11 @@ type Field =
   | { kind: 'ids' }
   | { kind: 'contract' }
   /** A workflow's params (workflows spec §6): an object of text and lists of text, within their sizes. */
-  | { kind: 'params' };
+  | { kind: 'params' }
+  /** Required: a safe whole number, 0 or more (hook nudges spec §3.3). */
+  | { kind: 'int' }
+  /** Required: a list of at most `WORKER_LIMITS.todos` items, each exactly `{content, status}`, as text within their sizes. */
+  | { kind: 'todos' };
 
 const text = (max: number, required = true): Field => ({ kind: 'text', max, required });
 const name = (required = true): Field => text(WORKER_LIMITS.name, required);
@@ -154,6 +182,9 @@ const SCHEMAS: Record<WorkerCommand, Readonly<Record<string, Field>>> = {
   'wake-unblock': { task_id: name(), comment: text(WORKER_LIMITS.comment, false) },
   // A handler's run's scope (workflow routing spec §5.4): the task its route was made from.
   unblock: { task_id: name(), comment: text(WORKER_LIMITS.comment, false) },
+  // The run's own hooks, through the relay (hook nudges spec §3.3).
+  'hook-stop': { stop_attempt: { kind: 'int' } },
+  'hook-todo': { todos: { kind: 'todos' } },
 };
 
 const ENVELOPE = ['run', 'token', 'command', 'input'];
@@ -216,6 +247,8 @@ function badInput(command: WorkerCommand, input: Record<string, unknown>): Worke
     const value = input[key];
     if (value === undefined || value === null) {
       if (field.kind === 'text' && field.required) return refused('invalid', `${command} needs ${key}, as text`);
+      if (field.kind === 'int') return refused('invalid', `${command} needs ${key}, as a whole number`);
+      if (field.kind === 'todos') return refused('invalid', `${command} needs ${key}, as a list`);
       continue;
     }
     switch (field.kind) {
@@ -256,6 +289,32 @@ function badInput(command: WorkerCommand, input: Record<string, unknown>): Worke
         }
         break;
       }
+      case 'int':
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+          return refused('invalid', `${key} is a whole number, 0 or more`);
+        }
+        break;
+      case 'todos': {
+        if (!Array.isArray(value)) return refused('invalid', `${key} is a list of {content, status}`);
+        if (value.length > WORKER_LIMITS.todos) {
+          return refused('too_large', `${key} has ${value.length} items; at most ${WORKER_LIMITS.todos}`);
+        }
+        for (const [i, item] of (value as unknown[]).entries()) {
+          const keys = isRecord(item) ? Object.keys(item).sort().join(',') : '';
+          if (!isRecord(item) || keys !== 'content,status' || typeof item['content'] !== 'string' || typeof item['status'] !== 'string') {
+            return refused('invalid', `${key} item ${i + 1} is an object of exactly content and status, both text`);
+          }
+          const content = bytes(item['content']);
+          if (content > WORKER_LIMITS.todoContent) {
+            return refused('too_large', `${key} item ${i + 1}'s content is ${content} bytes; at most ${WORKER_LIMITS.todoContent}`);
+          }
+          const status = bytes(item['status']);
+          if (status > WORKER_LIMITS.name) {
+            return refused('too_large', `${key} item ${i + 1}'s status is ${status} bytes; at most ${WORKER_LIMITS.name}`);
+          }
+        }
+        break;
+      }
       case 'contract':
         if (!isRecord(value)) return refused('invalid', `${key} is an object of text fields`);
         for (const [f, v] of Object.entries(value)) {
@@ -291,12 +350,14 @@ export class WorkerApi {
   readonly #changed: () => void;
   readonly #nameOf: ((principal: string) => string | undefined) | undefined;
   readonly #wakes: () => WakeScope | undefined;
+  readonly #stopHook: ((run: RunRow, attempt: number) => string | undefined) | undefined;
 
   constructor(deps: WorkerApiDeps) {
     this.#db = deps.db;
     this.#service = deps.service;
     this.#nameOf = deps.nameOf;
     this.#wakes = deps.wakes ?? (() => undefined);
+    this.#stopHook = deps.stopHook;
     const changed = deps.changed ?? (() => undefined);
     this.#changed = () => {
       try {
@@ -332,7 +393,7 @@ export class WorkerApi {
     if (!isCommand(command)) {
       return refused(
         'unknown_command',
-        `no command ${JSON.stringify(quoted(command))} (one of ${WORKER_COMMANDS.join(', ')})`,
+        `no command ${JSON.stringify(quoted(command))} (one of ${AGENT_COMMANDS.join(', ')})`,
       );
     }
 
@@ -362,8 +423,9 @@ export class WorkerApi {
     const bad = command === 'apply-dag' ? undefined : badInput(command, input);
     if (bad !== undefined) return bad;
     const r = await this.#act(command, run, input, opts);
-    // A dry run made nothing, and so is no change to look at; a wake's unblock nudges the dispatcher itself, once (§9.2).
-    if (r.ok && command !== 'show' && command !== 'wake-show' && command !== 'wake-unblock' && r['dry_run'] !== true) this.#changed();
+    // A dry run made nothing, and so is no change to look at; a wake's unblock nudges the dispatcher itself, once (§9.2);
+    // a hook's answer and its todo list change nothing a claim reads (hook nudges spec §3.3).
+    if (r.ok && !UNCHANGING.has(command) && r['dry_run'] !== true) this.#changed();
     return r;
   }
 
@@ -469,6 +531,15 @@ export class WorkerApi {
       case 'unblock': {
         const r = this.#service.unblockFromHandler(run, str('task_id') ?? '', str('comment'));
         return r.ok ? { ok: true, task_id: r.task.taskId, phase: r.task.phase, changed: r.changed } : refusal(r);
+      }
+      case 'hook-stop': {
+        // Writes nothing to the board: the answer is the dispatcher's, from the run's open entry (hook nudges spec §3.4).
+        const inject = this.#stopHook?.(run, input['stop_attempt'] as number);
+        return inject === undefined ? { ok: true } : { ok: true, inject };
+      }
+      case 'hook-todo': {
+        const r = this.#service.recordTodos(run.runId, input['todos'] as ReadonlyArray<{ content: string; status: string }>);
+        return r.ok ? { ok: true } : refusal(r);
       }
       case 'wake-show':
       case 'wake-unblock': {

@@ -2,7 +2,7 @@ import { createConnection } from 'node:net';
 import type { Readable } from 'node:stream';
 import { checkDagShape } from '../kanban/dag.js';
 import { DEFAULT_MAX_REQUEST_BYTES } from '../kanban/socket.js';
-import { WORKER_COMMANDS } from '../kanban/worker.js';
+import { AGENT_COMMANDS } from '../kanban/worker.js';
 import { decodeUtf8 } from '../text.js';
 import type { MtIo } from './mt.js';
 
@@ -33,7 +33,7 @@ export const ANSWER_TIMEOUT_MS = 15 * 60_000;
 export const NOT_IN_A_RUN =
   'mt kanban works only inside a board run: MT_KANBAN_RUN, MT_KANBAN_TOKEN and MT_KANBAN_SOCKET must all be set';
 
-const USAGE = `usage: mt kanban <${WORKER_COMMANDS.join('|')}>, with its input as JSON on stdin`;
+const USAGE = `usage: mt kanban <${AGENT_COMMANDS.join('|')}>, with its input as JSON on stdin`;
 
 /** All of a stream, as the bytes it gave, or undefined once it passes `maxBytes`. */
 export async function readAll(stream: Readable, maxBytes: number): Promise<Uint8Array | undefined> {
@@ -75,7 +75,8 @@ export function why(err: unknown): string {
 
 export async function kanbanCommand(command: string | undefined, rest: readonly string[], io: MtIo): Promise<number> {
   const say = (answer: Record<string, unknown>): void => io.out(JSON.stringify(answer));
-  if (command === undefined || !(WORKER_COMMANDS as readonly string[]).includes(command)) {
+  // The hooks' commands are not an agent's to type: only the relay, `mt kanban hook <stop|todo>`, sends them.
+  if (command === undefined || !(AGENT_COMMANDS as readonly string[]).includes(command)) {
     say({ ok: false, code: 'unknown_command', message: USAGE });
     return 2;
   }

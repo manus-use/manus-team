@@ -5,7 +5,7 @@ import { parse, refuse, UsageError } from './args.js';
 import { jsonLine } from './operator.js';
 import { LIST_FILTERS } from '../kanban/chat-parse.js';
 import { gateAdd, gateList, gateRemove, hasBoardRun, inAgentRun, inAgentSession, runShellRefusal } from './gate.js';
-import { WORKER_COMMANDS } from '../kanban/worker.js';
+import { AGENT_COMMANDS } from '../kanban/worker.js';
 import { kanbanCommand, NOT_IN_A_RUN } from './kanban.js';
 import { operatorCommand, TASK_COMMANDS } from './operator.js';
 import { roleCheck, roleCreate, roleList } from './role.js';
@@ -116,7 +116,7 @@ const USAGE = [
   '  mt kanban workflow reconcile <instance> [--board <name>] [--json]',
   '  mt kanban people [--json]',
   "the worker's commands, which work only in a board run's shell, where the gateway sets MT_KANBAN_RUN, MT_KANBAN_TOKEN and MT_KANBAN_SOCKET:",
-  `  mt kanban <${WORKER_COMMANDS.join('|')}> < input.json`,
+  `  mt kanban <${AGENT_COMMANDS.join('|')}> < input.json`,
   CRON_USAGE,
 ].join('\n');
 
@@ -212,7 +212,7 @@ async function kanban(command: string | undefined, rest: readonly string[], io: 
     const operator = withGatewayFile(io);
     return command === 'gate' ? gate(rest, operator) : await operatorCommand(command, rest, operator);
   }
-  const workers = command !== undefined && (WORKER_COMMANDS as readonly string[]).includes(command);
+  const workers = command !== undefined && (AGENT_COMMANDS as readonly string[]).includes(command);
   // The worker's routing stays a board run's: a chat turn's or a fire's shell has no run to report for.
   if (hasBoardRun(io.env)) return await kanbanCommand(command, rest, io);
   // An operator's task command's name is the operator's hint: `mt kanban show k_1` needs `task`.
