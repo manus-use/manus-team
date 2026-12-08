@@ -82,15 +82,18 @@ A relay in `src/cli/kanban.ts`. In `src/cli/mt.ts`, `mt kanban hook` is the firs
 run" refusal, so it can be silent in every case. It is not listed in `mt kanban`'s usage or in the
 worker commands an agent is told about.
 
-1. Read stdin, at most 1 MiB, as JSON. Anything else: print nothing, exit 0.
-2. With no `MT_KANBAN_RUN`, `MT_KANBAN_TOKEN` or `MT_KANBAN_SOCKET` in the environment: print
-   nothing, exit 0. This is the cron fire (which has a socket but no run or token) and the
-   operator's shell.
+1. With no `MT_KANBAN_RUN`, `MT_KANBAN_TOKEN` or `MT_KANBAN_SOCKET` in the environment, or with
+   stdin a terminal: print nothing, exit 0. This is the cron fire (which has a socket but no run
+   or token) and the operator's shell. Checked before stdin is read, so a terminal never waits.
+2. Read stdin, at most 1 MiB, as JSON. Anything else: print nothing, exit 0.
 3. Build the request from bytesec's (3.3): for `stop`, `{stop_attempt}`; for `todo`, `{todos}` cut
-   to its first 20 items, each reduced to `{content, status}`. Send it as a worker request with the
-   run and token, as every worker command is sent, and wait at most 5 s (`stop`) or 2 s (`todo`).
-4. `stop`: if the answer carries a `message`, print `{"continue": false, "inject_message":
-   <message>}`. Otherwise print nothing. `todo`: print nothing.
+   to its first 20 items, each reduced to `{content, status}`, `content` cut to 2000 code points
+   and `status` to 64. Send it with `ask(socket, line, timeoutMs)` from `src/cli/kanban.ts`, as
+   every worker command is sent, with the run and token, waiting at most 5 s (`stop`) or 2 s
+   (`todo`).
+4. `stop`: only when the answer has `ok: true` and a non-empty string `inject`, print
+   `{"continue": false, "inject_message": <inject>}`. Otherwise print nothing. `todo`: print
+   nothing.
 5. Every failure, an unknown `hook <x>` and a usage error included: print nothing, exit 0.
 
 It never exits non-zero and never prints anything but that one result, so bytesec sees either
@@ -104,21 +107,29 @@ scoped like the others: the token must be the run's, and a command acts only on 
 added to the commands after which `#handle` does not call `#changed()` (today `show`, `wake-show`,
 `wake-unblock`), so neither starts a dispatcher pass.
 
-Input checks: two field kinds are added to `badInput`, `int` (a whole number) and `todos` (a list of
-at most 20 objects, each exactly `{content: string, status: string}`, `content` at most 2000
-characters before it is cut). Unknown fields are refused, as for every command; the relay sends
-only the fields above.
+They are not shown to agents. A new `AGENT_COMMANDS`, `WORKER_COMMANDS` without the two, is what
+the usage text in `src/cli/mt.ts` and `src/cli/kanban.ts`, the worker's `unknown_command` message
+and `kanbanCommand`'s check of the command name use. So `mt kanban hook-stop` typed by hand is an
+unknown command, and only the `mt kanban hook <x>` relay reaches the two.
 
-**`hook-stop`**, input `{stop_attempt: int}`, answer `{message?: string}`. The answer comes from a
+Input checks: two field kinds are added to `badInput`. `int` is required and a safe whole number,
+0 or more. `todos` is required: a list of at most 20 objects, each exactly
+`{content: string, status: string}`, `content` at most 8000 bytes and `status` at most
+`WORKER_LIMITS.name` bytes, sizes in bytes as for every other field. Unknown fields are refused, as
+for every command; the relay sends only the fields above, already cut, so a long item is never
+refused. Twenty items at those sizes stay under the socket's 256 KiB request limit.
+
+**`hook-stop`**, input `{stop_attempt: int}`, answer `{ok: true, inject?: string}`. The answer comes from a
 new `WorkerApiDeps` entry, `stopHook?: (run: RunRow, attempt: number) => string | undefined`, wired
 in `src/index.ts` to the dispatcher (`(r, a) => dispatcher?.hookStop(r, a)`; the dispatcher is
-built before the worker API there). Absent, it answers no message. `hook-stop` writes nothing to
+built before the worker API there). Absent, the answer has no `inject`. `hook-stop` writes nothing to
 the board.
 
 **`hook-todo`**, input `{todos: [{content, status}]}`, answer `{}`. It calls a new
-`KanbanService.recordTodos(runId, todos)`, which for each item strips control characters, masks
-(`redactKnownSecrets` after `withholdSecretPrefix`, as tool titles are), then cuts `content` to
-200 characters on one line, and stores the list as the run's latest (3.5). A status other than
+`KanbanService.recordTodos(runId, todos)`, which for each item computes
+`withholdSecretPrefix(redactKnownSecrets(stripControl(content)))`, the order tool titles use
+(`src/kanban/chat-render.ts`), collapses each run of whitespace (newlines included) to one space,
+then cuts it to 200 code points, and stores the list as the run's latest (3.5). A status other than
 `pending`, `in_progress`, `completed` or `cancelled` is stored as `pending`. It writes no
 `kanban_events` row, like the card cursors.
 
@@ -133,17 +144,28 @@ interleave inside a decision.
 1. **Let it stop** (no message) when any of these holds:
    - the dispatcher has stopped, or there is no open entry for this run;
    - the run is released or cancelling;
-   - no turn of the run is in flight: a per-run flag, set around the dispatcher's `actor.submit`
-     of the run's prompts, is clear;
+   - no turn of the run is in flight: `#submit` sets `open.inTurn = true` just before
+     `actor.submit` and clears it in a `finally` once its promise settles (the promise settles with
+     the turn's terminal), so the flag is set for the whole of each turn, the first prompt's and
+     each nudge or forwarded turn's, and clear between them;
    - the run has an outcome (it reported, or a sweep decided it);
    - a report on the run's task is still running its checks: a new synchronous
      `KanbanService.reporting(taskId): boolean` says so (today `#reporting` is private; `settled`
      waits on it). The end-of-turn path then waits for the report as it does today;
-   - `attempt` is 3 or more;
-   - the turn is near its step limit: its tool calls so far (the `tool_call` events of the run's
-     current turn in its session log) are more than the role's step limit (`agent.maxSteps`, else
-     bytesec's 50) minus 10. The turn then ends, and today's nudge turn, with a fresh budget,
-     comes instead.
+   - `attempt` is 2 or more: at most one in-turn forward or reminder per stop. An agent that stops
+     again at once, with no tool call between, is let through, and its next reminder comes as a
+     nudge turn, with fresh context and steps. A tool call resets bytesec's count, so an agent
+     that does work after a reminder may be reminded in the turn again. This also keeps the
+     gateway clear of bytesec's three-block limit;
+   - the turn is near its step limit: its tool calls so far are more than the role's step limit
+     minus 10. The tool calls are counted as the distinct `toolCallId`s of the session's
+     `tool_call` events since the session's last `turn_submitted`
+     (`lastEventOfType(db, sessionId, 'turn_submitted')` for its seq, then
+     `readEventsOfTypes(db, sessionId, ['tool_call'], seq, lastSeq)`, which uses the index). The
+     limit is the `agent.maxSteps` of the role the run's package was rendered from, kept on the
+     run's open entry when it is claimed, else `BYTESEC_DEFAULT_STEPS` (50). With a limit of 10
+     or less there are never in-turn reminders. The turn then ends, and today's nudge turn, with a
+     fresh budget, comes instead.
 2. **Else forward fresh comments.** People's fresh steering comments since the run's last prompt,
    read as `#followUp` reads them: answer with `composeForwarded`'s text and mark them seen
    (`open.seenComment`), as a forwarded turn does. This uses no reminder. Note:
@@ -153,7 +175,9 @@ interleave inside a decision.
    `kanban: run <id> was about to end its turn without reporting; reminder <n> of <limit> in the turn`.
 4. **Else let it stop.**
 
-The counters are the ones the nudge-turn path uses, so the two share them exactly. A turn that
+The counters are the ones the nudge-turn path uses, so the two share them exactly. With the
+default `nudge_limit` of 2, a run that never reports is typically reminded once in its turn, then
+once in a nudge turn, and then ends `protocol_violation`. A turn that
 ends without a report anyway (the hook failed or timed out, or a rule in 1 let it stop) goes
 through today's end-of-turn path unchanged, with whatever is left of the budget, and ends
 `protocol_violation` once it is used up.
@@ -173,18 +197,22 @@ neither the session log nor the progress card shows it; the gateway's log has th
 
 ### 3.5 Storing the checklist
 
-Migration `016` adds a nullable text column `todos` to `kanban_runs`: the latest list as JSON, an
-array of `{content, status}`. The writer is a new function in `src/db/kanban.ts`, called only by
+Migration `schema/016_run_todos.sql` adds a nullable text column `todos` to `kanban_runs`, the
+latest list as JSON, an array of `{content, status}`, and ends with
+`UPDATE schema_version SET version = 16;` as 015 does. The writer is a new function in `src/db/kanban.ts`, called only by
 `KanbanService.recordTodos`; `src/db/WRITERS.md`'s `kanban_runs` row says so. `RunRow`
-(`src/kanban/types.ts`) and the run select in `src/db/kanban-read.ts` gain the field, parsed into
-`readonly {content: string; status: TodoStatus}[] | null`. Older rows have `NULL`, which shows no
+(`src/kanban/types.ts`) gains `todos: readonly {content: string; status: TodoStatus}[] | null`,
+with `TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'` in the same file, and
+`RUN_COLS`, `RunRaw` and `decodeRun` in `src/db/kanban-read.ts`, shared by every run read, read it;
+`decodeRun` takes JSON it cannot parse as `null`, never throws. Older rows have `NULL`, which shows no
 checklist. Only the latest list is kept.
 
 ### 3.6 The progress card
 
-`ProgressFacts` gains the run's list, read with the run each round, and `renderProgressCard`
-(`src/kanban/chat-render.ts`) draws it on both its branches, the live card and the ended one,
-after the tool line and before the tail text:
+`renderProgressCard` (`src/kanban/chat-render.ts`) reads the list from the run already in
+`ProgressFacts` (`f.run.todos`) and draws it on both its branches: on the live card after the
+tool line (or `_Working…_` / `_Starting…_`) and before the tail text; on the ended card after the
+tool line if there is one, else last:
 
 ```
 ☑ Read the failing test
@@ -201,9 +229,15 @@ after the tool line and before the tail text:
 - The ended card keeps the last list. A run with no list, or an empty one, draws exactly as today.
 
 **Redraws.** The stored list (its JSON) is added to what `#unchanged` in `src/kanban/progress.ts`
-compares and to the `Live` record `#landed` keeps, so a changed list makes a changed view and is
-redrawn under the existing pacing (`PROGRESS_PACE_MS`) and round limits, whatever the session log
-did. An unchanged list causes no redraw.
+compares, and to the `Live` record. `Live` takes it in `#landed`, and also where `#update` returns
+early because the drawn card would not change (a list change hidden by the cut, by `+N more` or
+by a `cancelled` item), so an unseen change is not re-rendered every round. A changed list is
+redrawn under the existing pacing (`PROGRESS_PACE_MS`) and round limits, whatever the session
+log did; an unchanged list causes no redraw.
+
+**Subagents.** The `PreToolUse` hook matches by tool name only, and bytesec's request is not known
+to say which agent called the tool, so a subagent's `TodoWrite` may replace the run's list on the
+card. That is accepted: it is still the run's work.
 
 ### 3.7 What does not change
 
@@ -218,7 +252,7 @@ did. An unchanged list causes no redraw.
 - **The hook cannot break a run.** The relay prints nothing and exits 0 on every failure; its
   waits are inside bytesec's hook timeouts; bytesec itself fails open.
 - **No extra reminders.** In-turn and new-turn reminders come from one counter.
-- **No loops, no lost runs.** Attempt 3 is always let through, as are a decided, released or
+- **No loops, no lost runs.** A second stop in a row (attempt 2) is always let through, as are a decided, released or
   cancelling run, a run with a report still checking, and a turn near its step limit, so the hook
   never turns a recoverable missing report into a failed turn.
 - **Scope.** Both commands act only on the token's own run. An agent that runs
@@ -232,21 +266,25 @@ did. An unchanged list causes no redraw.
 Unit:
 - The renderer writes `hooks.json` with both entries, the role's matcher and the commands and
   timeouts above; rendering stays deterministic.
-- The relay, with the request shapes in section 2: silent with no board environment, a dead
-  socket, a refusal, a timeout, bad stdin, an unknown `hook <x>`; prints exactly the
+- The relay, with the request shapes in section 2: silent with no board environment, stdin a
+  terminal (without reading it), a dead socket, a refusal (`ok: false` with a `message`), a
+  timeout, bad stdin, an unknown `hook <x>`; prints exactly the
   `continue: false` result for a message; prints nothing for `todo`; never exits non-zero; sends
   only the listed fields, cut to 20 items.
 - The stop decision: let through for each case in 3.4 rule 1 (reported, decided, released,
-  cancelling, stopped, no open entry, no turn in flight, a report checking, attempt 3, near the
-  step limit); fresh comments forwarded without using a reminder and not forwarded again;
-  reminders counted against `nudge_limit`; the budget shared with the nudge-turn path (with a
-  limit of 2: one in-turn reminder, then one nudge turn, then `protocol_violation`); the in-turn
-  text; the notes.
-- `hook-todo`: stored, masked, cut to 200 characters; an unknown status stored as `pending`; a
-  malformed list or an extra field refused; another run's token refused; no `#changed()` call.
+  cancelling, stopped, no open entry, no turn in flight, a report checking, attempt 2, near the
+  step limit, a role with `maxSteps` 10 or less); fresh comments forwarded without using a
+  reminder and not forwarded again; reminders counted against `nudge_limit`; the budget shared
+  with the nudge-turn path (with a limit of 2, a run that ignores the reminder in its turn and
+  stops again: one in-turn reminder, the stop at attempt 2 let through, one nudge turn, then
+  `protocol_violation`); the in-turn text; the notes.
+- `hook-todo`: stored, masked, whitespace collapsed, cut to 200 code points; an unknown status
+  stored as `pending`; a malformed list or an extra field refused; another run's token refused; no
+  `#changed()` call; `mt kanban hook-stop` and `hook-todo` typed directly are unknown commands, and
+  neither appears in any usage text.
 - The card: the marks, the 8-line rule with `+N more`, the choice and order of the 7, the cut and
   masking; the list on the live and the ended card; a changed list redraws within the pacing, an
-  unchanged one does not; no list draws as today.
+  unchanged one does not, including a change the drawn card hides; no list draws as today.
 - Migration 016 applies to a database at 015 and leaves rows with `NULL`.
 
 End to end, with the fake CLI agent (`tests/fakes/cli-agent.mjs`) extended to run a package's
@@ -257,7 +295,7 @@ before a `TodoWrite`):
 - with the socket broken, today's nudge turn comes instead;
 - a run that updates its list twice shows both states on its progress card.
 
-The key tests (the shared budget, attempt 3, the step margin, a report still checking, failing
+The key tests (the shared budget, attempt 2, the step margin, a report still checking, failing
 open, the checklist redraw) are checked to fail without their code. Before merging, one real
 bytesec board run with the rendered hooks confirms the in-turn reminder and the checklist on
 bytesec 0.7.4.
@@ -265,8 +303,10 @@ bytesec 0.7.4.
 ## 6. Docs
 
 - `docs/configuration.md`: the `kanban.nudge_limit` row says it counts in-turn reminders too.
-- `docs/kanban-guide.md`: where nudges are explained, the in-turn reminder; the Progress cards
-  section, the checklist.
+- `docs/kanban-guide.md`: a new short section on reminders, after the section on how a run
+  reports, saying what a run that stops without reporting gets (an in-turn reminder on a rendered
+  bytesec role, then nudge turns, up to `kanban.nudge_limit`, then a protocol violation); and the
+  Progress cards section, the checklist.
 - `docs/architecture.md`: the failure table's nudge row, and the spec list.
 - `src/db/WRITERS.md`: the `kanban_runs` row (3.5).
 - `src/render/bytesec.ts`: the measured facts of section 2 in its header comment.
