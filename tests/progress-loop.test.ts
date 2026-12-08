@@ -409,6 +409,22 @@ describe('the checklist', () => {
     expect(last).toContain('☑ Read the test\n▶ Fix it');
   });
 
+  it('takes the list as drawn when a draw lands, so the next round renders nothing more', async () => {
+    const run = started(create().taskId);
+    await after(30_000);
+    expect(lark.boardCards).toHaveLength(1);
+    const renders = (): number => vi.mocked(renderProgressCard).mock.calls.length;
+    for (const todos of [[{ content: 'Read the test', status: 'in_progress' }], [{ content: 'Read the test', status: 'completed' }]]) {
+      service.recordTodos(run.runId, todos);
+      const updates = lark.cardUpdates.length;
+      await after(5_000);
+      expect(lark.cardUpdates).toHaveLength(updates + 1);
+      const drawn = renders();
+      await after(5_000);
+      expect(renders()).toBe(drawn);
+    }
+  });
+
   it('renders a change the drawn card hides once, and not again each round', async () => {
     const run = started(create().taskId);
     const nine = Array.from({ length: 9 }, (_, i) => ({ content: `step ${i + 1}`, status: 'pending' }));
