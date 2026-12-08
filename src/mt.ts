@@ -9,4 +9,7 @@ process.exitCode = await runMt(process.argv.slice(2), {
   err: (line) => process.stderr.write(`${line}\n`),
   stdin: (maxBytes) => readAll(process.stdin, maxBytes),
   stdinIsTTY: process.stdin.isTTY === true,
+  quietStdout: () => {
+    process.stdout.on('error', () => {});
+  },
 });

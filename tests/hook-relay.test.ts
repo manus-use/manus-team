@@ -1,6 +1,10 @@
+import { spawn } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HOOK_WAIT_MS } from '../src/cli/kanban.js';
 import { runMt } from '../src/cli/mt.js';
@@ -12,6 +16,9 @@ import { listenWorker, type WorkerServer } from '../src/kanban/socket.js';
  * test chooses: silent but for one stop result, never exiting non-zero, and
  * sending only the fields the worker commands take.
  */
+
+const LOADER = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+const MT = fileURLToPath(new URL('../src/mt.ts', import.meta.url));
 
 let root: string;
 let server: WorkerServer;
@@ -207,6 +214,74 @@ describe('mt kanban hook, otherwise', () => {
       expect(await hook(argv, STOP, { MT_KANBAN_RUN: undefined, MT_KANBAN_TOKEN: undefined, MT_KANBAN_SOCKET: undefined })).toEqual(SILENT);
     }
     expect(got).toEqual([]);
+  });
+
+  it('gives up at its wait however the answer trickles: a byte a second never keeps it longer', { timeout: 40_000 }, async () => {
+    const path = join(root, 'trickle.sock');
+    const conns = new Set<Socket>();
+    // A byte a second, under the relay's idle timeout, for 12 s, then the line ends: longer than either wait.
+    const trickle = createServer((conn) => {
+      conns.add(conn);
+      let sent = 0;
+      const tick = setInterval(() => {
+        if (conn.destroyed) return clearInterval(tick);
+        sent += 1;
+        if (sent < 12) conn.write(' ');
+        else {
+          clearInterval(tick);
+          conn.end('{"ok":true,"inject":"too late"}\n');
+        }
+      }, 1_000);
+      conn.on('close', () => {
+        clearInterval(tick);
+        conns.delete(conn);
+      });
+      conn.on('error', () => {});
+    });
+    await new Promise<void>((resolve) => trickle.listen(path, resolve));
+    try {
+      for (const [which, stdin] of [['stop', STOP], ['todo', todo([{ content: 'x', status: 'pending' }])]] as const) {
+        const started = Date.now();
+        expect(await hook([which], stdin, { MT_KANBAN_SOCKET: path })).toEqual(SILENT);
+        const waited = Date.now() - started;
+        expect(waited, which).toBeGreaterThanOrEqual(HOOK_WAIT_MS[which] - 100);
+        expect(waited, which).toBeLessThan(HOOK_WAIT_MS[which] + 1_500);
+      }
+    } finally {
+      for (const conn of conns) conn.destroy();
+      await new Promise((resolve) => trickle.close(resolve));
+    }
+  });
+
+  it('makes a write to a closed stdout harmless on the hook path, and only there', async () => {
+    let quieted = 0;
+    const quietStdout = (): void => {
+      quieted += 1;
+    };
+    reply = () => ({ ok: true, inject: 'Report first.' });
+    const out: string[] = [];
+    const io = { env, out: (l: string) => out.push(l), err: () => {}, stdin: async () => Buffer.from(JSON.stringify(STOP)), quietStdout };
+    expect(await runMt(['kanban', 'hook', 'stop'], io)).toBe(0);
+    expect(quieted).toBe(1);
+    expect(await runMt(['kanban', 'show'], io)).toBe(0);
+    expect(quieted).toBe(1);
+  });
+
+  it('exits 0 when bytesec has closed its end of stdout before the answer is printed', { timeout: 30_000 }, async () => {
+    reply = () => ({ ok: true, inject: 'Report first.' });
+    const r = await new Promise<{ code: number | null; stderr: string }>((done, fail) => {
+      const child = spawn(process.execPath, ['--import', LOADER, MT, 'kanban', 'hook', 'stop'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+      // Gone before the relay prints: its write meets a closed pipe.
+      child.stdout.destroy();
+      let stderr = '';
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (d: string) => (stderr += d));
+      child.once('error', fail);
+      child.once('close', (code) => done({ code, stderr }));
+      child.stdin.end(JSON.stringify(STOP));
+    });
+    expect(r).toEqual({ code: 0, stderr: '' });
+    expect(got).toHaveLength(1);
   });
 
   it("is silent in an operator's shell and in a chat turn's", async () => {

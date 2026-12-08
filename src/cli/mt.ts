@@ -64,6 +64,8 @@ export interface MtIo {
   stdin?: (maxBytes: number) => Promise<Uint8Array | undefined>;
   /** Stdin is a terminal: `mt kanban` refuses rather than wait on one for input that never comes. */
   stdinIsTTY?: boolean;
+  /** Makes a failed write to stdout harmless, for the hook relay only, whose reader may have gone (EPIPE). */
+  quietStdout?: () => void;
   /** An agent command's version, from `<command> --version`; injectable so `mt role check` is tested without one. */
   agentVersion?: (command: string) => string | undefined;
   /** launchctl, systemctl and the user's home for `mt service`; injectable so no test runs either or writes under the real home. */

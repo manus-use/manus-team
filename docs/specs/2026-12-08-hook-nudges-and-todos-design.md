@@ -96,14 +96,16 @@ worker commands an agent is told about.
    string is sent as `""` (stored as `pending`), then the list is cut to its first 20 items, each
    reduced to `{content, status}`, `content` cut to 2000 code points and `status` to 64. Send it with `ask(socket, line, timeoutMs)` from `src/cli/kanban.ts`, as
    every worker command is sent, with the run and token, waiting at most 5 s (`stop`) or 2 s
-   (`todo`).
+   (`todo`) in all: a deadline for the whole answer, not only for a silence, so a gateway that
+   trickles bytes never keeps the hook longer.
 4. `stop`: only when the answer has `ok: true` and a non-empty string `inject`, print
    `{"continue": false, "inject_message": <inject>}`. Otherwise print nothing. `todo`: print
    nothing.
 5. Every failure, an unknown `hook <x>` and a usage error included: print nothing, exit 0.
 
 It never exits non-zero and never prints anything but that one result, so bytesec sees either
-nothing or one valid result. With start-up at about 0.1 s, the waits stay inside bytesec's hook
+nothing or one valid result. A write to a stdout bytesec has already closed (EPIPE) is ignored on
+this path, so it does not crash the relay into a non-zero exit. With start-up at about 0.1 s, the waits stay inside bytesec's hook
 timeouts (10 s and 5 s).
 
 ### 3.3 The worker commands

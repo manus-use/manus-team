@@ -61,13 +61,27 @@ export async function readAll(stream: Readable, maxBytes: number): Promise<Uint8
   return Buffer.concat(chunks);
 }
 
-/** One request line to the socket, and the gateway's one answer line, waited for up to `timeoutMs`. */
-export function ask(socket: string, line: string, timeoutMs = ANSWER_TIMEOUT_MS): Promise<string> {
+/**
+ * One request line to the socket, and the gateway's one answer line, waited for up to `timeoutMs`
+ * with nothing heard. With `deadline`, the connection is also given up when it aborts, however
+ * the answer trickles in.
+ */
+export function ask(socket: string, line: string, timeoutMs = ANSWER_TIMEOUT_MS, deadline?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const conn = createConnection(socket);
     let got = '';
     conn.setEncoding('utf8');
     conn.setTimeout(timeoutMs, () => conn.destroy(new Error('no answer in time')));
+    if (deadline !== undefined) {
+      const late = (): void => {
+        conn.destroy(new Error('no answer in time'));
+      };
+      if (deadline.aborted) late();
+      else {
+        deadline.addEventListener('abort', late, { once: true });
+        conn.once('close', () => deadline.removeEventListener('abort', late));
+      }
+    }
     conn.on('data', (d: string) => (got += d));
     conn.once('error', reject);
     conn.once('close', () => resolve(got));
@@ -132,6 +146,9 @@ function todoInput(request: Record<string, unknown>): { todos: Array<{ content: 
  * as if the hook allowed, or one valid result.
  */
 export async function hookRelay(rest: readonly string[], io: MtIo): Promise<number> {
+  // bytesec may have stopped reading by the time the answer comes: a write to its closed pipe
+  // (EPIPE) must not crash the relay into a non-zero exit.
+  io.quietStdout?.();
   try {
     await relay(rest, io);
   } catch {
@@ -157,7 +174,10 @@ async function relay(rest: readonly string[], io: MtIo): Promise<void> {
   if (!isObject(request)) return;
   const input = which === 'stop' ? stopInput(request) : todoInput(request);
   if (input === undefined) return;
-  const line = await ask(socket, `${JSON.stringify({ run, token, command: `hook-${which}`, input })}\n`, HOOK_WAIT_MS[which]);
+  // The wait is a deadline for the whole answer, not only for a silence, so a gateway that trickles
+  // bytes never keeps the hook past it.
+  const wait = HOOK_WAIT_MS[which];
+  const line = await ask(socket, `${JSON.stringify({ run, token, command: `hook-${which}`, input })}\n`, wait, AbortSignal.timeout(wait));
   if (which === 'todo') return;
   const answer: unknown = JSON.parse(line);
   if (!isObject(answer) || answer['ok'] !== true) return;
