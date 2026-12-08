@@ -87,13 +87,14 @@ A relay in `src/cli/kanban.ts`. In `src/cli/mt.ts`, `mt kanban hook` is the firs
 run" refusal, so it can be silent in every case. It is not listed in `mt kanban`'s usage or in the
 worker commands an agent is told about.
 
-1. With no `MT_KANBAN_RUN`, `MT_KANBAN_TOKEN` or `MT_KANBAN_SOCKET` in the environment, or with
-   stdin a terminal: print nothing, exit 0. This is the cron fire (which has a socket but no run
+1. With any of `MT_KANBAN_RUN`, `MT_KANBAN_TOKEN` or `MT_KANBAN_SOCKET` unset or empty (as
+   `kanbanCommand` checks `!run || !token || !socket`), or with stdin a terminal: print nothing, exit 0. This is the cron fire (which has a socket but no run
    or token) and the operator's shell. Checked before stdin is read, so a terminal never waits.
 2. Read stdin, at most 1 MiB, as JSON. Anything else: print nothing, exit 0.
-3. Build the request from bytesec's (3.3): for `stop`, `{stop_attempt}`; for `todo`, `{todos}` cut
-   to its first 20 items, each reduced to `{content, status}`, `content` cut to 2000 code points
-   and `status` to 64. Send it with `ask(socket, line, timeoutMs)` from `src/cli/kanban.ts`, as
+3. Build the request from bytesec's (3.3): for `stop`, `{stop_attempt}`; for `todo`, `{todos}`: items that
+   are not objects with a string `content` are dropped first, a `status` that is missing or not a
+   string is sent as `""` (stored as `pending`), then the list is cut to its first 20 items, each
+   reduced to `{content, status}`, `content` cut to 2000 code points and `status` to 64. Send it with `ask(socket, line, timeoutMs)` from `src/cli/kanban.ts`, as
    every worker command is sent, with the run and token, waiting at most 5 s (`stop`) or 2 s
    (`todo`).
 4. `stop`: only when the answer has `ok: true` and a non-empty string `inject`, print
@@ -162,9 +163,10 @@ interleave inside a decision.
    - a report on the run's task is still running its checks: a new synchronous
      `KanbanService.reporting(taskId): boolean` says so (today `#reporting` is private; `settled`
      waits on it). The end-of-turn path then waits for the report as it does today;
-   - this stop has had its answer: the open entry keeps the turn's `turn_submitted` seq and its
-     tool-call count at its last in-turn answer, and a second ask with the same pair gets
-     nothing. bytesec runs only the run's own package's hook, once per stop (section 2), so this
+   - this stop has had its answer: the open entry keeps `{turnSeq, toolCalls, answers}` from its
+     last in-turn answer (the turn's `turn_submitted` seq, its tool-call count then, and the
+     in-turn answers given in that turn so far, starting again from 0 when the turn's seq
+     differs), and a second ask with the same `turnSeq` and `toolCalls` gets nothing. bytesec runs only the run's own package's hook, once per stop (section 2), so this
      is a guard, not a path;
    - `attempt` is 2 or more: at most one in-turn forward or reminder per stop. An agent that stops
      again at once, with no tool call between, is let through, and its next reminder comes as a
@@ -172,13 +174,17 @@ interleave inside a decision.
      that does work after a reminder may be reminded in the turn again. This also keeps the
      gateway clear of bytesec's three-block limit;
    - the turn is near its step limit: its steps so far are more than the role's step limit minus
-     10. Its steps are counted as its tool calls, plus the in-turn answers it has already had,
-     plus 1 for this stop (a stop with no tool call is a step too). Its tool calls are the
+     10. Its steps are counted as its tool calls, plus the in-turn answers it has already had
+     (`answers` above), plus 1 for this stop (a stop with no tool call is a step too). Its tool calls are the
      session's `tool_call` events since the session's last `turn_submitted`
      (`lastEventOfType(db, sessionId, 'turn_submitted')` for its seq, then
      `readEventsOfTypes(db, sessionId, ['tool_call'], seq, lastSeq(db, sessionId))`, which uses
      the index), counted as events, not distinct ids: counting too many only holds back a
-     reminder. The
+     reminder. A tool event reaches the session log through the driver and the session actor,
+     separately from the hook's request, so the latest may not be written yet when the hook
+     asks. That is accepted: a stop comes after a whole model reply, so the lag is small; a guard
+     that sees an unchanged pair after real work only sends the reminder to a nudge turn
+     instead, and a count a little low is within the margin of 10. The
      limit is the `agent.maxSteps` of the role the run's package was rendered from, kept on the
      run's open entry when it is claimed, else `BYTESEC_DEFAULT_STEPS` (50). With a limit of 10
      or less there are never in-turn reminders. The turn then ends, and today's nudge turn, with a
@@ -227,7 +233,8 @@ with `TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'` in the
 `mt` reads the gateway's database without migrating it, so, as the routing and wake columns are,
 the column is read only on a database at version 16 or later: a new `hasTodos(db)`
 (`user_version >= 16`, beside `hasRouting` and `hasWakeColumns`), and the run columns built per
-connection, as `instanceCols` is, with `NULL AS todos` before 16. Older rows have `NULL`, which shows no
+call, as `instanceCols` is (`RUN_COLS` becomes a function of the connection, used by every run
+read), with `NULL AS todos` before 16. Older rows have `NULL`, which shows no
 checklist. Only the latest list is kept.
 
 ### 3.6 The progress card
