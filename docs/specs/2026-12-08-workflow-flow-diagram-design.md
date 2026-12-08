@@ -6,24 +6,28 @@
 their parents, conditions, fan-outs and handlers in words. A workflow that branches, fans out and
 joins is hard to picture from that list. Both commands, in chat and at the terminal, also draw the
 workflow as a small text flow diagram, in the style of `git log --graph`, above today's output.
-The example below shows the shape for `vuln-pipeline-v1`; the exact lines follow the rules of 2.3
-and are fixed by tests (6).
+
+`vuln-pipeline-v1`'s steps, in its file's order: `find`; `eval` after `find`; `gate` after `eval`,
+with a `when`; `impact` after `gate`, with a `when`; `submit-direct` after `gate`, a fan-out over a
+result list of at most 50; `submit-reviewed` after `impact`, a fan-out over a result list of at
+most 50; `audit` after `submit-direct` and `submit-reviewed`; and the handler `recover`, routed to
+from `find`, `eval`, `gate` and `impact`. By the rules of section 2, its preview draws:
 
 ```
 ● find
 ● eval
 ● gate ?
 ├─╮
-│ ● impact ?
-│ ● submit-reviewed ×≤50
-● │ submit-direct ×≤50
+● │ impact ?
+│ ● submit-direct ×≤50
+● │ submit-reviewed ×≤50
 ├─╯
 ● audit
 ↪ recover ◀ find, eval, gate, impact
 ```
 
-In `show`, each step's node is its state instead of `●`. Today's output is unchanged below the
-diagram, and `--json` is unchanged.
+In `show`, each step's state mark is drawn before its name (2.4). Today's output is unchanged
+below the diagram, and `--json`, `--dag` and `--plan` are unchanged.
 
 ## 2. What is drawn
 
@@ -31,75 +35,104 @@ diagram, and `--json` is unchanged.
 
 The drawing takes a small graph, built by one of two adapters (3.2):
 
-- **nodes**, each a step: its name, its marks (2.2), and its parents, as step names;
-- **handlers**, each a handler step's name and the steps that route to it;
-- in `show`, each node's and handler's **state** (2.4).
+- **nodes**, in drawing order (2.3), each with a name, its marks (2.2), its parents (names of
+  earlier nodes) and, in `show`, a state mark (2.4);
+- **handlers**, each with a name, the steps that route to it, and, in `show`, whether it was
+  routed to and from which step.
 
-### 2.2 A step's line
+### 2.2 Lines
 
-`<lanes> <node> <name> <marks>`:
+The diagram is made of columns, each two characters wide: a glyph, then a space (or `─` on a fork
+or join line, 2.3). Column `c` starts at character `2c`.
 
-- **node**: `●` in a preview; in `show`, the step's state mark (2.4);
-- **name**: the step's name, cut with `…` when the line would pass the width (2.5);
-- **marks**, after the name, separated by single spaces, in this order:
-  - `?` when the step has a `when`;
-  - `×≤N` for a fan-out over a result's list, N its list's `max`;
-  - `×N` for a fan-out over a list param, N its items;
-  - in `show`, a fan-out's progress, `(D of T done)`, from the step's line (`stepLines`).
+**A step's line**: for each column from 0 to the highest column in use, its glyph and a space
+(`●` at the step's own column, `│` at another open column, a space at a free column), then, in
+`show`, the step's state mark and a space (2.4), then the step's name, then its marks:
 
-A join needs no mark: a step with several parents is where their lanes meet (2.3).
+- `?` when the step has a `when`;
+- `×≤N` for a fan-out over a result list, N its list's `max`;
+- `×N` for a fan-out over a list param or a grouped plain step (3.2), N its items or tasks;
+- in `show`, `D/T` for a fan-out while it is running, D its items done and T its items.
+
+Marks are separated by single spaces and never cut. A join needs no mark: a step with several
+parents is where their lanes meet (2.3).
+
+**A handler's line** (under the flow, one each, in plan order):
+
+- preview: `↪ <name> ◀ <steps that route to it, comma separated>`;
+- `show`, routed to: `↪ <name> ◀ from <step it was last routed from>`;
+- `show`, never routed to: `· <name> ◀ <steps that route to it>`.
+
+The list of steps is cut with `…` to fit the width; the list below the diagram names them all.
 
 ### 2.3 Layout
 
-**Order.** Steps are drawn top to bottom in topological order: every step after all its parents.
-Ties keep the plan's (or the DAG's) own order, so one file always draws the same way.
+**Order.** Nodes are drawn in the plan's order, or the DAG's, which is topological: a workflow file
+writes every step below its parents, and a DAG lists every task after its parents. A plain DAG
+grouped by step (3.2) is ordered by Kahn's algorithm, taking at each turn the ready step whose first
+task comes first in the DAG.
 
-**Lanes.** Each lane is two columns, its line drawn in the first. Walking the steps in order, with
-a list of open lanes, each lane waiting for one step:
+**Columns.** Walking the nodes in order, keep a list of columns; each column is free, or open and
+waiting for one node.
 
-1. **Join.** If more than one open lane waits for this step, a join line is drawn first: the
-   leftmost of them stays, the others merge into it with `╯` (and `┴` where a merging lane passes
-   another merging one), and they close. Lanes to the right of a closed lane shift left on the
-   next line. The glyphs used are `│`, `├`, `─`, `╮`, `╯`, `┬`, `┴` and `┼`, all box-drawing
-   characters one column wide.
-2. **Place.** The step goes in the lane that waited for it; a step no lane waits for (a root, or
-   the first of several parents' children) takes the leftmost free lane, or a new one at the right.
-   Every other open lane is drawn as `│` on the step's line.
-3. **Fork.** After the step, its children in order: the first continues in the step's own lane;
-   each further child opens a lane to the right, drawn on one fork line with `╮` (and `┬` between
-   several new lanes). A child already waited for by another open lane (it has several parents)
-   gets no new lane from this step: this step's lane joins it there (step 1).
+1. **Join.** If more than one open column waits for this node, draw its join line, then free every
+   one of those columns but the leftmost, which then waits for the node.
+2. **Place.** The node goes in the column that waits for it. A node no column waits for (a root)
+   takes the leftmost free column, or a new one at the right end. Draw the node's line.
+3. **Fork.** Each child of the node, in drawing order, is given a column: the first child the
+   node's own column, each further child the leftmost free column to the right of the node's
+   column, else a new one at the right end. If more than one child is given a new column, draw the
+   node's fork line. A node with no children frees its column.
 
-The exact glyph at each crossing is fixed by these rules and tested by exact text (6); a lane
-that only passes a line is `│`, and nothing is drawn where no lane runs.
+A child given columns by several parents is waited for by all of them, and they meet only on that
+child's join line. Columns never shift: a freed column is drawn as a space, and a later node or
+fork may take it again. A line is drawn up to its highest open column; free columns past it are
+not drawn.
 
-**Handlers** are not in the lanes. Under the flow, one line each, in plan order:
-`↪ <handler> ◀ <steps that route to it, comma separated>`; in `show` (2.4), the handler's state
-mark after `↪`, and `◀ from <step>` naming the step it was last routed from, when it was routed.
+**A join line**, for a node waited for by columns `W`, with `t` its leftmost and `r` its rightmost:
+for each column `c` up to the highest open column, its glyph is
+
+- `│` if `c < t` or `c > r` and `c` is open, a space if free;
+- `├` at `t`; `╯` at `r`;
+- between `t` and `r`: `┴` if `c` is in `W`, `┼` if `c` is open and not in `W`, `─` if free;
+
+and the character after each glyph is `─` from `t` up to `r`, else a space.
+
+**A fork line**, for a node at column `p` giving new columns `N`, with `r` the rightmost of them:
+the same, with `├` at `p`, `┬` at a column of `N` left of `r`, `╮` at `r`, `┼` at an open column
+crossed, and `─` at a free column crossed.
+
+A node that both joins and forks takes three lines: its join line, its own line, its fork line.
+
+The glyphs are `●`, `│`, `├`, `─`, `╮`, `╯`, `┬`, `┴` and `┼`.
 
 ### 2.4 States in `show`
 
-A routed instance's step lines (`stepLines` in `src/kanban/routing.ts`) already give each step a
-mark and a state. The node is that mark: `✓` done (or stood in for), `▶` running, `⏳` waiting,
-`⏭` skipped (or archived), `⛔` blocked, `↪` routed (a handler). A step with no line yet (a handler
-never routed to) is drawn with `·`.
+The lane node is always `●`. A state mark goes after the columns and before the name, because the
+state marks are not all one column wide (`⏳` and `⛔` are wide in most fonts), and a lane to the
+right of a wide mark would no longer line up.
 
-An instance with no plan (a plain workflow, or an applied DAG) draws its tasks from its stored DAG,
-each task's node the mark of its board status: `✓` done, `▶` running or in review, `⛔` blocked,
-`⏳` any other open status, `⏭` archived.
+A routed instance's step lines (`stepLines`, `src/kanban/routing.ts`) give each step its mark:
+`✓` done or stood in for, `▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A step
+with no line yet is drawn with `·`.
+
+A plain instance's steps take their mark from their tasks' board statuses: a task `done` is `✓`;
+`running`, `review` or `reviewing` is `▶`; `blocked` is `⛔`; `todo` or `ready` is `⏳`; `archived`
+is `⏭`. A grouped step (3.2) is `⛔` if any of its tasks is blocked, else `⏭` if all are archived,
+else `✓` if all are done or archived, else `▶` if any is running or in review, else `⏳`.
 
 ### 2.5 Limits and the fallback
 
-- **Width.** At most 40 columns a line, so it fits a phone. Lanes take two columns each; the
-  name and marks get the rest, and the name is cut with `…` to fit. Marks are never cut.
-- **Lanes.** At most 6 open at once (12 columns).
-- **Length.** At most 60 lines, counting fork, join and handler lines.
-- A graph past any limit, one whose name would have fewer than 10 columns, or one that is not a
-  DAG (a guard: workflows are checked as DAGs first), is not drawn. In its place, one line:
-  `(too large to draw; the steps are listed below)`.
+- **Width**: at most 40 columns a line, counted as code points, the state mark counting 2, so it
+  fits a phone. The name is cut with `…` to fit; marks are never cut.
+- **Columns**: at most 6 in use at once (the highest open column, plus 1).
+- **Length**: at most 60 lines, counting fork, join and handler lines, not the code fence or the
+  blank line around it.
+- A graph past any limit, or one whose name would have fewer than 10 characters, is not drawn. In
+  its place, one line: `(too large to draw; the steps are listed below)`.
+- A grouped plain DAG that is not a DAG once grouped (3.2) is drawn per task instead; if that is
+  past a limit, the fallback line.
 - An empty graph draws nothing and adds no line.
-
-Widths are counted in code points: every glyph used is one column wide in a monospace font.
 
 ## 3. Components
 
@@ -107,64 +140,83 @@ Widths are counted in code points: every glyph used is one column wide in a mono
 
 A pure module, no I/O:
 
-- `flowLines(graph: FlowGraph): string[] | 'too-large'`: the diagram's lines (2.2 to 2.4), or
+- `flowLines(graph: FlowGraph): string[] | 'too-large'`: the diagram's lines (section 2), or
   `'too-large'` (2.5), or `[]` for an empty graph;
-- the types `FlowGraph`, `FlowNode`, `FlowHandler`, and the constants `FLOW_WIDTH` (40),
-  `FLOW_LANES` (6), `FLOW_LINES` (60).
+- the types `FlowGraph`, `FlowNode` and `FlowHandler`, and the constants `FLOW_WIDTH` (40),
+  `FLOW_COLUMNS` (6) and `FLOW_LINES` (60);
+- the adapters (3.2).
 
 ### 3.2 The adapters
 
-In `src/kanban/flow.ts`, next to the drawing:
+- `planGraph(plan: Plan, lines?: readonly StepLine[])`: a routed workflow's steps, not handlers, as
+  nodes, with their parents, `?` for a `when`, `×≤N` for a `for_each` over a step's list
+  (`fanOutMax`) and `×N` for one over a list param (`templates.length`); its handlers, with the
+  steps whose `on_blocked` or `on_gave_up` route to them (`routedFrom`). In `show`, the states,
+  progress and routed-from step come from the instance's step lines.
+- `dagGraph(tasks: readonly {ref, parents, step, item}[], statuses?)`: a plain DAG's tasks grouped
+  by `step` (an applied DAG's `step` defaults to its ref). A step's parents are the steps of its
+  tasks' parents, other than itself. It has the mark `×N` when it has more than one task, or a task
+  with an item. If grouping leaves a cycle (possible only in an applied DAG), the tasks are drawn
+  one node each, by ref. In `show`, `statuses` maps each task's ref to its board status (2.4).
 
-- `planGraph(plan: Plan, states?: ReadonlyMap<string, string>)`: a routed workflow's steps (not
-  handlers) as nodes, with parents, `when` as `?`, `for_each` as `×≤N` (`fanOutMax`) or `×N` (the
-  param's items, `templates.length`); its handlers, with the steps whose `on_blocked` or
-  `on_gave_up` routes to them (`routedFrom`); in `show`, states from `stepLines`.
-- `dagGraph(tasks: {ref, parents}[], states?)`: a plain DAG's tasks as nodes by their ref.
+`StepLine` gains two fields, so `show` need not read its text: `done: number | null` (a fan-out's
+items done, else null) and `from: string | null` (a routed handler's last step, else null). The
+JSON of `show --json` is unchanged: it picks its fields one by one.
 
 ### 3.3 Where it is drawn
 
-- **`mt kanban workflow preview`** (`previewText`, `src/cli/plain.ts`): the diagram first, then a
-  blank line, then today's lines. **`mt kanban workflow show`** (`instanceText`): the same.
+- **`mt kanban workflow preview`** (`previewText`, `src/cli/plain.ts`, from `src/cli/operator.ts`):
+  the diagram, a blank line, then today's lines. `previewText` gains the graph (or the DAG's tasks
+  with their `step` and `item`, and the plan), passed by the operator command.
+- **`mt kanban workflow show`** (`instanceText`): the same, drawn from the instance's stored plan
+  and step lines, or its stored DAG and members' statuses (`InstanceView.instance.plan`,
+  `.instance.dag.tasks`, members' `ref` and `status`). Its view type is widened to carry them.
 - **Chat**, `/kanban workflow preview` (`renderPreview`) and `/kanban workflow show`
   (`renderInstance`, `src/kanban/chat-render.ts`): the diagram in a fenced code block at the top,
-  then today's lines. The code block is part of the reply's head, so `fitted` keeps it whole and
-  cuts the step list as today.
-- **`--json`**, `--dag`, `--plan`: unchanged, no diagram.
-
-The preview draws a routed workflow from its plan, and a plain one from its DAG's tasks. `show`
-draws a routed instance from its stored plan with its step lines' states, and a plain one from its
-stored DAG with its members' statuses.
+  then today's lines. `renderPreview`'s DAG task type gains `step` and `item`; `renderInstance`'s
+  view gains the plan or DAG and the widened step lines (`items`, `done`, `from`).
+- **The reply's size.** The code block is part of the reply's head: `renderPreview`'s `fitted` and
+  `renderInstance`'s own loop keep the head whole and cut the step list. If the head with the
+  diagram is already `WORKFLOW_REPLY_MAX` long or more, the diagram is replaced by the fallback line,
+  so a reply never ends inside an open code block.
+- **`--json`, `--dag` and `--plan`**: unchanged.
 
 ## 4. Safety
 
-- Step names and refs are `NAME_PATTERN` names (lower case letters, digits and `-`, at most 40),
-  so nothing in a diagram can close the code block or inject markdown; the diagram is still
-  passed through the same escaping helper as other card text where a ref could differ, and a
-  line holding a backtick is drawn with it replaced, as a guard.
+- Diagram lines are masked (`stripControl`, `redactKnownSecrets`), as all reply text is, but never
+  markdown-escaped: a code block takes no escapes, and a backslash would show. Plan step names are
+  `NAME_PATTERN` names; a plain DAG's refs and steps are `REF` names (letters of either case,
+  digits, `.`, `_`, `:` and `-`). Neither can hold a backtick, `<` or `>`, so nothing in a diagram
+  can close the code block or mark it up.
+- If Lark refuses a post's markdown and the reply falls back to plain text, the fences show as
+  text; the diagram is still readable.
 - The fallback never hides information: the list is always shown.
 
 ## 5. Not in scope
 
-An image (PNG) of the flow; a diagram in board views other than these two commands; edge labels
-with conditions' words (the list has them).
+An image of the flow; a diagram in other board views; conditions' words on the diagram (the list
+has them).
 
 ## 6. Testing
 
-- `flowLines`, by exact text: a chain; a fork; a join; a diamond; a long edge passing other
-  steps; two roots; a three-way fork and join; a cut name; each fallback (lanes, width, length,
-  not a DAG); an empty graph; handlers below the flow; `show`'s state marks, `·`, and a
-  fan-out's progress.
-- The adapters: a plan with conditions, both fan-out kinds and handlers; a plain DAG; states
-  mapped as 2.4 says.
-- The commands: `mt` preview and show print the diagram, a blank line and today's lines
-  unchanged; the chat preview and show replies start with the code block; `--json` unchanged; a
-  reply cut by `fitted` keeps the diagram whole.
-- `vuln-pipeline-v1`'s shape drawn exactly, its expected lines worked out by the rules of 2.3.
-- Before merging, one real preview and one real show sent to a Lark chat, to confirm the code
-  block renders in a monospace font with its box glyphs, on desktop and on a phone.
+- `flowLines`, by exact text: a chain; a fork; a join; a diamond; a long edge passing a step; two
+  roots joining; a three-way fork and a three-way join; a column freed while one to its right stays
+  open (no shift); a fork crossing an open column (`┼`); a join over a free column; a node that
+  joins and forks; a cut name; each fallback (columns, width, length, a name under 10 characters);
+  an empty graph; handlers, preview and `show` forms, and a cut routed-from list; `show`'s state
+  marks, `·`, and `D/T`; `vuln-pipeline-v1`'s shape exactly as in section 1.
+- The adapters: a plan with both kinds of `when`, both fan-out kinds and a handler; a plain DAG with
+  a list-param fan-out grouped into one `×N` node; an applied DAG that groups into a cycle, drawn per
+  task; the status mapping of 2.4, task by task and grouped; `StepLine`'s `done` and `from`.
+- The commands: `mt` preview and show print the diagram, a blank line and today's lines unchanged;
+  the chat replies start with the code block; `--json` unchanged; a reply whose head with the
+  diagram would pass `WORKFLOW_REPLY_MAX` gets the fallback line instead.
+- Before merging, one real preview and one real `show` sent to a Lark chat, to confirm the code
+  block shows in a monospace font with its box glyphs lined up, on a desktop and on a phone,
+  including a phone set to Chinese.
 
 ## 7. Docs
 
-`docs/kanban-guide.md`, the workflows section: an example diagram, the marks (`?`, `×≤N`, `×N`,
-`↪`, the state marks), and that the list below has the words.
+`docs/kanban-guide.md`, the workflows section: an example diagram; the marks (`?`, `×≤N`, `×N`,
+`D/T`, `↪`, `·`, and the state marks); that a list-param fan-out is one node with `×N`; the
+fallback line; and that the list below the diagram has the words.
