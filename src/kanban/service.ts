@@ -55,7 +55,8 @@ import {
 import { CHAT_ID, THREAD_ID } from '../core/lark-ids.js';
 import { buildEnv } from '../driver/env.js';
 import { nameProblem, visible } from '../names.js';
-import { redactKnownSecrets } from '../secrets.js';
+import { redactKnownSecrets, withholdSecretPrefix } from '../secrets.js';
+import { stripControl } from '../text.js';
 import { roleLimit, type Role } from '../roles.js';
 import { systemClock, type Clock } from '../time.js';
 import { commitReader, type CommitReader } from './commit.js';
@@ -95,6 +96,7 @@ import {
   BLOCK_KINDS,
   DEFAULT_BOARD,
   GATE_LIMITS,
+  TODO_STATUSES,
   type AgentSnapshot,
   type Assignee,
   type BoardRow,
@@ -116,9 +118,13 @@ import {
   type RunRow,
   type SubscriptionRow,
   type TaskRow,
+  type TodoStatus,
   type Waiting,
   type WakeRow,
 } from './types.js';
+
+/** A stored todo item's text, at most, in code points (hook nudges spec §3.3): what a card shows of it, and some. */
+export const TODO_TEXT_CHARS = 200;
 
 /**
  * The board's service API (spec §4–§5): what plans C2, C3 and D call.
@@ -958,6 +964,15 @@ export class KanbanService {
     await this.#reporting.get(taskId)?.done.catch(() => undefined);
   }
 
+  /**
+   * Whether a report on the task is running its checks now: what `settled`
+   * waits for, said at once (hook nudges spec §3.4). A run's stop hook lets such
+   * a run stop, and the end of its turn waits for the report.
+   */
+  reporting(taskId: string): boolean {
+    return this.#reporting.has(taskId);
+  }
+
   /** Each workspace a report is running its checks in, with the task reported on. */
   #reportingWorkspaces(): Map<string, string> {
     const out = new Map<string, string>();
@@ -997,6 +1012,23 @@ export class KanbanService {
   /** Count a prompt sent into a run's session; `n` is the count before it, for its key. */
   countSubmission(runId: string): Result<{ n: number }> {
     return board.countSubmission(this.#db, runId, this.#clock.now());
+  }
+
+  /**
+   * A run's agent's todo list, from its package's hook (hook nudges spec
+   * §3.3): each item's text masked first, in the order a tool's title is, then
+   * its whitespace collapsed to single spaces and cut to 200 code points; a
+   * status this board does not know stored as `pending`. Stored as the run's
+   * latest, with no event.
+   */
+  recordTodos(runId: string, todos: ReadonlyArray<{ content: string; status: string }>): Result<{ recorded: boolean }> {
+    if (!isText(runId) || !Array.isArray(todos)) return board.refuse('invalid', 'a run id is text, and a todo list a list');
+    const items = todos.map((item) => {
+      const text = withholdSecretPrefix(redactKnownSecrets(stripControl(item.content))).replace(/\s+/g, ' ').trim();
+      const status: TodoStatus = (TODO_STATUSES as readonly string[]).includes(item.status) ? (item.status as TodoStatus) : 'pending';
+      return { content: Array.from(text).slice(0, TODO_TEXT_CHARS).join(''), status };
+    });
+    return board.recordTodos(this.#db, runId, items);
   }
 
   /**

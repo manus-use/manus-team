@@ -41,6 +41,7 @@ import type {
   RunRow,
   SubscriptionRow,
   TaskRow,
+  TodoStatus,
   WakeRow,
 } from '../kanban/types.js';
 import {
@@ -2271,6 +2272,21 @@ export function countSubmission(db: Db, runId: string, now: number): Result<{ n:
     d.prepare('UPDATE kanban_runs SET submissions = submissions + 1 WHERE run_id = ?').run(runId);
     record(d, { taskId: run.taskId, runId, kind: 'submitted', actor: 'gateway', payload: { n: run.submissions } }, now);
     return { ok: true, n: run.submissions };
+  });
+}
+
+/**
+ * A run's latest todo list (hook nudges spec §3.5), as the service masked and
+ * cut it, in place of the one before. An open run's only. No event: like a
+ * card's cursor, it is what the progress card draws, not the board's history.
+ */
+export function recordTodos(db: Db, runId: string, todos: ReadonlyArray<{ content: string; status: TodoStatus }>): Result<{ recorded: boolean }> {
+  return tx(db, (d) => {
+    const run = getRun(d, runId);
+    if (run === undefined) return refuse('not_found', `no run ${runId}`);
+    if (run.endedAt !== null) return refuse('already_closed', `run ${runId} is closed`);
+    const { changes } = d.prepare('UPDATE kanban_runs SET todos = ? WHERE run_id = ?').run(JSON.stringify(todos), runId);
+    return { ok: true, recorded: changes === 1 };
   });
 }
 
