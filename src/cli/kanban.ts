@@ -33,6 +33,19 @@ export const ANSWER_TIMEOUT_MS = 15 * 60_000;
 export const NOT_IN_A_RUN =
   'mt kanban works only inside a board run: MT_KANBAN_RUN, MT_KANBAN_TOKEN and MT_KANBAN_SOCKET must all be set';
 
+/**
+ * How long the hook relay waits for the gateway's answer (hook nudges spec
+ * §3.2): with `mt` starting in about 0.1 s, inside the 10 s and 5 s bytesec
+ * gives the stop and the todo hooks.
+ */
+export const HOOK_WAIT_MS = { stop: 5_000, todo: 2_000 } as const;
+/** The most of bytesec's request the relay reads. */
+const HOOK_INPUT_BYTES = 1024 * 1024;
+/** What the relay sends of a todo list: its first items, each item's text and status cut, in code points. */
+const HOOK_TODOS = 20;
+const HOOK_TODO_CHARS = 2000;
+const HOOK_STATUS_CHARS = 64;
+
 const USAGE = `usage: mt kanban <${AGENT_COMMANDS.join('|')}>, with its input as JSON on stdin`;
 
 /** All of a stream, as the bytes it gave, or undefined once it passes `maxBytes`. */
@@ -71,6 +84,86 @@ export function why(err: unknown): string {
   if (code === 'ENOENT') return 'ENOENT; is the gateway running?';
   if (code !== undefined && BUSY.includes(code)) return `${code}; if it is running, it may be busy: try again`;
   return code ?? (err instanceof Error ? err.message : String(err));
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** The first `max` code points of `text`. */
+function points(text: string, max: number): string {
+  const all = Array.from(text);
+  return all.length <= max ? text : all.slice(0, max).join('');
+}
+
+/** `hook-stop`'s input from bytesec's Stop request: its attempt, when it is one. */
+function stopInput(request: Record<string, unknown>): { stop_attempt: number } | undefined {
+  const attempt = request['stop_attempt'];
+  return typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt >= 0 ? { stop_attempt: attempt } : undefined;
+}
+
+/**
+ * `hook-todo`'s input from bytesec's PreToolUse request for TodoWrite: items
+ * that are not objects with text dropped first, then the first 20, each only
+ * its text and its status, a missing one as "", both cut, so the worker
+ * command never refuses an item for its size.
+ */
+function todoInput(request: Record<string, unknown>): { todos: Array<{ content: string; status: string }> } | undefined {
+  const toolInput = request['tool_input'];
+  const list = isObject(toolInput) ? toolInput['todos'] : undefined;
+  if (!Array.isArray(list)) return undefined;
+  const todos = (list as unknown[])
+    .filter((item): item is Record<string, unknown> => isObject(item) && typeof item['content'] === 'string')
+    .slice(0, HOOK_TODOS)
+    .map((item) => ({
+      content: points(item['content'] as string, HOOK_TODO_CHARS),
+      status: points(typeof item['status'] === 'string' ? item['status'] : '', HOOK_STATUS_CHARS),
+    }));
+  return { todos };
+}
+
+/**
+ * `mt kanban hook <stop|todo>` (hook nudges spec §3.2): what a rendered bytesec
+ * package's hooks run. It relays bytesec's request, JSON on stdin, to the run's
+ * `hook-stop` or `hook-todo`, with the run's own token, and prints at most one
+ * result: `{"continue": false, "inject_message": …}`, for a stop the gateway
+ * answers with a message. Silent in every other case, a failure or a usage
+ * error included, and it exits 0 always, so bytesec sees nothing, and carries on
+ * as if the hook allowed, or one valid result.
+ */
+export async function hookRelay(rest: readonly string[], io: MtIo): Promise<number> {
+  try {
+    await relay(rest, io);
+  } catch {
+    // Failing open: whatever went wrong, the hook allows.
+  }
+  return 0;
+}
+
+async function relay(rest: readonly string[], io: MtIo): Promise<void> {
+  const [which, ...extra] = rest;
+  if ((which !== 'stop' && which !== 'todo') || extra.length > 0) return;
+  const run = io.env['MT_KANBAN_RUN'];
+  const token = io.env['MT_KANBAN_TOKEN'];
+  const socket = io.env['MT_KANBAN_SOCKET'];
+  // A cron fire's shell has the socket but no run or token, and an operator's has none: nothing to relay
+  // for. Checked before stdin is read, so a terminal never waits.
+  if (!run || !token || !socket || io.stdinIsTTY === true || io.stdin === undefined) return;
+  const bytes = await io.stdin(HOOK_INPUT_BYTES);
+  if (bytes === undefined) return;
+  const text = decodeUtf8(bytes);
+  if (text === undefined) return;
+  const request: unknown = JSON.parse(text);
+  if (!isObject(request)) return;
+  const input = which === 'stop' ? stopInput(request) : todoInput(request);
+  if (input === undefined) return;
+  const line = await ask(socket, `${JSON.stringify({ run, token, command: `hook-${which}`, input })}\n`, HOOK_WAIT_MS[which]);
+  if (which === 'todo') return;
+  const answer: unknown = JSON.parse(line);
+  if (!isObject(answer) || answer['ok'] !== true) return;
+  const inject = answer['inject'];
+  if (typeof inject !== 'string' || inject === '') return;
+  io.out(JSON.stringify({ continue: false, inject_message: inject }));
 }
 
 export async function kanbanCommand(command: string | undefined, rest: readonly string[], io: MtIo): Promise<number> {

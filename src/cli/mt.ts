@@ -6,7 +6,7 @@ import { jsonLine } from './operator.js';
 import { LIST_FILTERS } from '../kanban/chat-parse.js';
 import { gateAdd, gateList, gateRemove, hasBoardRun, inAgentRun, inAgentSession, runShellRefusal } from './gate.js';
 import { AGENT_COMMANDS } from '../kanban/worker.js';
-import { kanbanCommand, NOT_IN_A_RUN } from './kanban.js';
+import { hookRelay, kanbanCommand, NOT_IN_A_RUN } from './kanban.js';
 import { operatorCommand, TASK_COMMANDS } from './operator.js';
 import { roleCheck, roleCreate, roleList } from './role.js';
 import { SERVICE_USAGE, serviceCommand, type ServiceDeps } from './service.js';
@@ -201,6 +201,9 @@ function refuseInRun(command: string | undefined, rest: readonly string[], io: M
  * the name is a task verb: a hint, never an alias.
  */
 async function kanban(command: string | undefined, rest: readonly string[], io: MtIo): Promise<number> {
+  // bytesec's hooks (hook nudges spec §3.2): first, so the relay is silent in every shell and for every
+  // word after it, and never refused, routed or answered with a usage. No agent is told of it.
+  if (command === 'hook') return await hookRelay(rest, io);
   if (command !== undefined && OPERATOR_GROUPS.includes(command)) {
     // A woken turn's show and unblock ask the gateway first (wake spec §9.2); on not_woken, as before wakes.
     const verb = rest[0];
