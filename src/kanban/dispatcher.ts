@@ -936,7 +936,12 @@ export class Dispatcher {
     return text;
   }
 
-  /** `#followUp`'s choice for a turn still going on: the fresh comments, else an in-turn reminder, else nothing. */
+  /**
+   * `#followUp`'s choice for a turn still going on: the fresh comments, else an in-turn reminder, else nothing.
+   * Comments forwarded here are marked given as the answer is made. If it never reaches bytesec (the
+   * relay or bytesec gave up), the agent does not get them in a later prompt either: accepted as rare,
+   * and each stays on the task, where `mt kanban show` shows it.
+   */
   #inTurn(open: OpenRun, run: RunRow): string | undefined {
     const fresh = this.#freshComments(open, run);
     if (fresh.length > 0) {

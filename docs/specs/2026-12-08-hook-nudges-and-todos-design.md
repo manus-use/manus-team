@@ -284,6 +284,10 @@ card. That is accepted: it is still the run's work.
 - **The hook cannot break a run.** The relay prints nothing and exits 0 on every failure; its
   waits are inside bytesec's hook timeouts; bytesec itself fails open.
 - **No extra reminders.** In-turn and new-turn reminders come from one counter.
+- **Comments forwarded in the turn** are marked as given when the gateway answers. If that answer
+  never reaches bytesec (the relay or bytesec gave up), the agent does not get them in a later
+  prompt either. That is accepted as rare, as a reminder counted but never delivered is (3.4), and
+  the comment stays on the task, where `mt kanban show` shows it.
 - **No loops, no lost runs.** A second stop in a row (attempt 2) is always let through, as are a decided, released or
   cancelling run, a run with a report still checking, and a turn near its step limit, so the hook
   never turns a recoverable missing report into a failed turn.
