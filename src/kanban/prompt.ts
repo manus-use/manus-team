@@ -643,17 +643,23 @@ const SHOW_AGAIN = 'If you no longer have the task in front of you, `mt kanban s
  * A stop nudge (spec §7.5): another turn in the run's session, for an agent that
  * ended its turn without reporting. It names the reports and how to see the task
  * again, since the transcript a later turn carries may have lost the task prompt.
+ *
+ * `inTurn`: the same reminder given through the run's stop hook, before the
+ * turn ends, for the agent to go on with in that turn (hook nudges spec §3.4).
  */
-export function composeNudge(kind: RunKind, n: number, limit: number): string {
+export function composeNudge(kind: RunKind, n: number, limit: number, opts: { inTurn?: boolean } = {}): string {
+  const inTurn = opts.inTurn === true;
   return [
-    `You ended your turn without reporting, so your run is not over (reminder ${n} of ${limit}).`,
+    inTurn
+      ? `You are about to end your turn without reporting, so your run is not over (reminder ${n} of ${limit}).`
+      : `You ended your turn without reporting, so your run is not over (reminder ${n} of ${limit}).`,
     '',
     `Report now, through the \`mt kanban\` command, which reads JSON on stdin and answers in JSON: ${reports(kind)}.`,
     SHOW_AGAIN,
     '',
     n < limit
       ? 'Stop once you have reported.'
-      : 'This is the last reminder: a run that ends its turn again without reporting is a protocol violation, and the task is retried or given up.',
+      : `This is the last reminder: a run that ends its turn ${inTurn ? '' : 'again '}without reporting is a protocol violation, and the task is retried or given up.`,
     '',
   ].join('\n');
 }

@@ -281,6 +281,102 @@ describe('masking and escaping', () => {
   });
 });
 
+describe('the checklist', () => {
+  type Item = { content: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled' };
+  const listed = (todos: Item[], over: Partial<RunRow> = {}): RunRow => ({ ...run, ...over, todos });
+  const THREE: Item[] = [
+    { content: 'Read the failing test', status: 'completed' },
+    { content: 'Fix the parser', status: 'in_progress' },
+    { content: 'Run the full suite', status: 'pending' },
+  ];
+
+  it('marks each item, after the tool line and before the tail on the live card', () => {
+    expect(md({ run: listed(THREE), text: 'Fixing it now.' }).split('\n').slice(2)).toEqual([
+      '_Working…_',
+      '☑ Read the failing test',
+      '▶ Fix the parser',
+      '☐ Run the full suite',
+      '> Fixing it now.',
+    ]);
+    expect(md({ run: listed(THREE), started: false }).split('\n')[3]).toBe('☑ Read the failing test');
+    const tools = [{ title: 'Read', status: 'completed' }];
+    expect(md({ run: listed(THREE), tools }).split('\n').slice(2, 4)).toEqual(['✅ Read', '☑ Read the failing test']);
+  });
+
+  it('keeps the last list on the ended card: after the tool line, else last', () => {
+    const ended = listed(THREE, { outcome: 'completed', endedAt: run.startedAt + 1 });
+    expect(md({ run: ended, ranMs: 3_000, tools: [{ title: 'Read', status: 'completed' }] }).split('\n').slice(2)).toEqual([
+      '✓ completed after 3 s',
+      '✅ Read',
+      '☑ Read the failing test',
+      '▶ Fix the parser',
+      '☐ Run the full suite',
+    ]);
+    expect(md({ run: ended, ranMs: 3_000, pressedEnded: true }).split('\n').slice(2)).toEqual([
+      '✓ completed after 3 s',
+      'This run has ended.',
+      '☑ Read the failing test',
+      '▶ Fix the parser',
+      '☐ Run the full suite',
+    ]);
+  });
+
+  it('draws as before with no list, or an empty one, and leaves cancelled items out of the lines and the count', () => {
+    const before = md({ text: 'Working on it.' });
+    expect(md({ run: listed([]), text: 'Working on it.' })).toBe(before);
+    expect(md({ run: { ...run, todos: null }, text: 'Working on it.' })).toBe(before);
+    expect(md({ run: listed([{ content: 'Dropped', status: 'cancelled' }]), text: 'Working on it.' })).toBe(before);
+    const nine: Item[] = Array.from({ length: 8 }, (_, i) => ({ content: `step ${i + 1}`, status: 'pending' }));
+    nine.splice(3, 0, { content: 'Dropped', status: 'cancelled' });
+    const lines = md({ run: listed(nine) }).split('\n').slice(3);
+    expect(lines).toEqual(Array.from({ length: 8 }, (_, i) => `☐ step ${i + 1}`));
+  });
+
+  it('draws at most 8 lines: past 8 items, 7 and +N more, every item in progress among the 7, in the list order', () => {
+    const eight: Item[] = Array.from({ length: 8 }, (_, i) => ({ content: `step ${i + 1}`, status: 'pending' }));
+    expect(md({ run: listed(eight) }).split('\n').slice(3)).toHaveLength(8);
+    const ten: Item[] = Array.from({ length: 10 }, (_, i) => ({ content: `step ${i + 1}`, status: i < 3 ? 'completed' : 'pending' }));
+    ten[8] = { content: 'step 9', status: 'in_progress' };
+    ten[9] = { content: 'step 10', status: 'in_progress' };
+    expect(md({ run: listed(ten) }).split('\n').slice(3)).toEqual([
+      '☑ step 1',
+      '☑ step 2',
+      '☑ step 3',
+      '☐ step 4',
+      '☐ step 5',
+      '▶ step 9',
+      '▶ step 10',
+      '+3 more',
+    ]);
+    const busy: Item[] = Array.from({ length: 12 }, (_, i) => ({ content: `step ${i + 1}`, status: 'in_progress' }));
+    expect(md({ run: listed(busy) }).split('\n').slice(3)).toEqual([...Array.from({ length: 7 }, (_, i) => `▶ step ${i + 1}`), '+5 more']);
+  });
+
+  it("gives each item a tool title's treatment: stripped, masked, a secret's prefix withheld, cut at 80, escaped", () => {
+    const secret = 'sk-todo-SECRET-abcdefghijklmnop-0006';
+    addSecrets([secret]);
+    const lines = md({
+      run: listed([
+        { content: `${'x'.repeat(100)}`, status: 'pending' },
+        { content: `call with ${secret}`, status: 'pending' },
+        { content: `${'y'.repeat(70)}${secret}`, status: 'pending' },
+        { content: 'ping <at id=all></at> *now*', status: 'pending' },
+        { content: 'bell\u0007here', status: 'pending' },
+      ]),
+    })
+      .split('\n')
+      .slice(3);
+    expect(lines[0]).toBe(`☐ ${'x'.repeat(79)}…`);
+    expect(lines[1]).toBe(`☐ call with ${MASK}`);
+    expect(lines[2]?.startsWith(`☐ ${'y'.repeat(70)}`)).toBe(true);
+    for (const line of lines) for (let i = 0; i + 8 <= secret.length; i += 1) expect(line).not.toContain(secret.slice(i, i + 8));
+    expect(lines[3]).not.toMatch(/(^|[^\\])<at id=all>/);
+    expect(lines[3]).toContain('\\<at id=all\\>');
+    expect(lines[3]).toContain('\\*now\\*');
+    expect(lines[4]).toBe('☐ bellhere');
+  });
+});
+
 describe('the uuid', () => {
   it("is the run's, stable, and not a person's card's", () => {
     expect(progressCardUuid('cli_app', run.runId)).toBe(progressCardUuid('cli_app', run.runId));

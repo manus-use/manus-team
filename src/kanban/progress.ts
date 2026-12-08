@@ -198,6 +198,16 @@ interface Live {
   leftSaid?: boolean;
   /** A draw failed since the last landed: the next is due whatever the cheap check says. */
   dirty?: boolean;
+  /**
+   * The run's todo list as last drawn, or as last found to draw the same
+   * (hook nudges spec §3.6): its JSON. It changes with no session event.
+   */
+  todos?: string;
+}
+
+/** A run's stored todo list as the cheap check compares it: its JSON, `null` for none. */
+function todosKey(run: RunRow): string {
+  return JSON.stringify(run.todos);
 }
 
 type Kind = 'send' | 'update' | 'final';
@@ -491,8 +501,8 @@ export class ProgressCards {
 
   /**
    * The cheap check (spec §7.2): nothing new in the session past what was
-   * drawn, the shown minute, the run's state and the Stop button's try as last
-   * drawn.
+   * drawn, the shown minute, the run's state, the Stop button's try and the
+   * run's todo list as last drawn (hook nudges spec §3.6).
    */
   #unchanged(row: ProgressCardRow, run: RunRow, live: Live, now: number, drawnAt: number): boolean {
     const seq = run.sessionId === null ? 0 : lastSeq(this.#deps.db, run.sessionId);
@@ -502,7 +512,8 @@ export class ProgressCards {
       seq <= Math.max(row.readSeq, live.progress.throughSeq) &&
       minute(now) === minute(drawnAt) &&
       live.state === progressState(run) &&
-      live.tried === this.tryOf(row.runId)
+      live.tried === this.tryOf(row.runId) &&
+      live.todos === todosKey(run)
     );
   }
 
@@ -665,7 +676,11 @@ export class ProgressCards {
     const view = this.#view(row, run, live);
     if (view === undefined) return false;
     const state = progressState(run);
-    if (!force && view.markdown === live.markdown && state === live.state && this.tryOf(row.runId) === live.tried) return false;
+    if (!force && view.markdown === live.markdown && state === live.state && this.tryOf(row.runId) === live.tried) {
+      // A list change the card does not show, by its cut, `+N more` or a cancelled item, is seen: not rendered again each round.
+      live.todos = todosKey(run);
+      return false;
+    }
     live.lastTriedAt = this.#clock.now();
     try {
       await this.#bounded(Promise.resolve().then(() => channel.updateCard(messageId, view)), this.#deps.redrawTimeoutMs ?? REDRAW_MS);
@@ -721,6 +736,7 @@ export class ProgressCards {
     live.markdown = view.markdown;
     live.state = progressState(run);
     live.tried = this.tryOf(run.runId);
+    live.todos = todosKey(run);
     live.drawnAt = this.#clock.now();
     delete live.hold;
     delete live.dirty;

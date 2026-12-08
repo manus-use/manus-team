@@ -29,6 +29,7 @@ order was **inverted in practice**, and the doc reads as though it wasn't. What 
 | Cron jobs (`docs/specs/2026-11-16-cron-design.md`) | |
 | Wakes (`docs/specs/2026-11-19-wake-design.md`) | |
 | Progress cards (`docs/specs/2026-11-24-progress-cards-design.md`) | |
+| Same-turn nudges and live todo checklists (`docs/specs/2026-12-08-hook-nudges-and-todos-design.md`) | |
 
 Two reasons for the inversion, both worth keeping in view because they are still true:
 
@@ -1213,7 +1214,7 @@ Also verify current billing behaviour for third-party agent paths (ACP, Agent SD
 | Channel down | circuit breaker | backoff + retry, expose breaker state |
 | Context window full | agent-signalled compaction | lineage split via `parent_session_id` |
 | Log growth | seq − snapshot_seq > N | snapshot |
-| Kanban run's turn completes without a report | turn terminal `completed`, no report on the run | nudge in the same session, at most twice; then `protocol_violation` |
+| Kanban run's turn completes without a report | a rendered bytesec role's stop hook, before the turn ends; else turn terminal `completed`, no report on the run | a reminder in the turn through the stop hook, else a nudge turn in the same session, at most twice together (`nudge_limit`); then `protocol_violation` |
 | Kanban run fails or crashes | turn terminal `failed` / `ambiguous` | classify; counted failures retry in a **fresh** session told what the last attempt did, until `failure_limit`, then `gave_up` and block |
 | Provider throttling | 429 / 5xx / reset | requeue after a doubling cooldown, not counted; block as `transient` after `transient_limit` |
 | Provider rejects credentials | 401 / 403 / model not found | block at once; every retry would fail the same way |

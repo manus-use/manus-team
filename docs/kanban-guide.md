@@ -162,6 +162,21 @@ Limits: a title is at most 512 bytes, a body at most 64 KiB, and each contract f
 A task may be created with no `assignee:` line. It waits until an operator gives it to someone
 with `/kanban task assign` (section 9).
 
+### When a run stops without reporting
+
+An agent's run reports through `mt kanban`: done, sent for review, or blocked. A run that stops
+without reporting is reminded to. On a role rendered as a bytesec agent (a role with a `role.md`
+or skills, whose command is `bytesec`, and not opted out with `agent.native: false`; see
+[Roles](configuration.md#roles) in the configuration guide), the reminder comes
+before its turn ends, and the agent goes on in the same turn. A reminder it cannot take there,
+because it stops again at once or is close to its step limit, comes as a new turn in the same
+session, as it does for every other role. A comment a person wrote on the task meanwhile is
+passed on first, in place of a reminder.
+
+Reminders of both kinds count against `kanban.nudge_limit`, 2 by default: a run that stops again
+after the last one ends as a protocol violation, and its task is retried or gives up as for any
+failure (section 9).
+
 ## 2. Saying what done means
 
 ### The contract
@@ -914,8 +929,19 @@ differs. When the run ends the card is drawn once more, with how it ended and ho
 A run that ends sooner than `min_seconds` gets no card, a person's task none, and a task followed
 at a group's chat scope none, its notices going to the group as before.
 
+A run of a role rendered as a bytesec agent (one with a `role.md` or skills, whose command is
+`bytesec`, and not `agent.native: false`) also shows its agent's todo list under the tool line,
+redrawn as the agent changes it:
+
+> ☑ Read the failing test
+> ▶ Fix the parser
+> ☐ Run the full suite
+
+At most eight lines: past eight items, seven of them and "+N more", every item in progress among
+the seven. Cancelled items are left out. The final card keeps the last list.
+
 Everyone in the thread sees the card: every tool's title, which can hold a command line or a
-path, and what the agent is saying before it reports. The gateway masks the secrets it knows,
+path, its todo list, and what the agent is saying before it reports. The gateway masks the secrets it knows,
 its credentials, run tokens and roles' `.env` values, and nothing else: a secret the agent reads
 from a file and prints is shown as printed.
 

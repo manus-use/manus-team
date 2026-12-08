@@ -10,7 +10,7 @@ import { LIST_FILTERS, USAGE } from './chat-parse.js';
 import { describeReported } from './commit.js';
 import { laterCount, laterLines, type Plan } from './routing.js';
 import type { DisplayStatus } from './status.js';
-import { DEFAULT_BOARD, REPORTED_OUTCOMES, type Assignee, type DeferredState, type DeferredWhy, type FailedGate, type GateRow, type KanbanEvent, type RunOutcome, type RunRow, type TaskRow, type Waiting } from './types.js';
+import { DEFAULT_BOARD, REPORTED_OUTCOMES, type Assignee, type DeferredState, type DeferredWhy, type FailedGate, type GateRow, type KanbanEvent, type RunOutcome, type RunRow, type TaskRow, type TodoStatus, type Waiting } from './types.js';
 
 /**
  * What `/kanban` says in chat (spec §9.3), and the notices a subscription hears
@@ -1341,6 +1341,10 @@ export const PROGRESS_TOOLS_CHARS = 1_500;
 export const PROGRESS_TAIL_CHARS = 600;
 /** Where in the tail's first characters a line break or a space is looked for to cut at (spec §6.3). */
 const PROGRESS_TAIL_SEEK = 200;
+/** The checklist's lines, at most, a `+N more` among them (hook nudges spec §3.6). */
+export const PROGRESS_TODO_LINES = 8;
+/** Each todo item's mark; a `cancelled` item is not drawn. */
+const TODO_MARKS: Readonly<Record<TodoStatus, string>> = { completed: '☑', in_progress: '▶', pending: '☐', cancelled: '' };
 
 /**
  * Where a run is, as a progress card draws it (spec §5.3): undecided; decided
@@ -1480,11 +1484,36 @@ export function progressTail(text: string): string {
 }
 
 /**
+ * The run's todo list as a checklist (hook nudges spec §3.6): `cancelled`
+ * items neither drawn nor counted; at most `PROGRESS_TODO_LINES` lines, so past
+ * 8 items, 7 of them and `+N more`, the 7 every `in_progress` item first, then
+ * the others in list order, drawn in the list's own order. Each item's text as
+ * a tool's title: stripped, masked, a secret's trailing prefix withheld, cut
+ * to 80 characters, then escaped.
+ */
+export function progressTodos(todos: RunRow['todos']): string[] {
+  const items = (todos ?? []).map((item, at) => ({ ...item, at })).filter((item) => item.status !== 'cancelled');
+  let shown = items;
+  if (items.length > PROGRESS_TODO_LINES) {
+    const busy = items.filter((item) => item.status === 'in_progress');
+    const rest = items.filter((item) => item.status !== 'in_progress');
+    const chosen = new Set([...busy, ...rest].slice(0, PROGRESS_TODO_LINES - 1).map((item) => item.at));
+    shown = items.filter((item) => chosen.has(item.at));
+  }
+  const lines = shown.map(
+    (item) => `${TODO_MARKS[item.status]} ${forDisplay(headChars(withholdSecretPrefix(redactKnownSecrets(stripControl(item.content))), PROGRESS_TITLE_CHARS))}`,
+  );
+  if (shown.length < items.length) lines.push(`+${items.length - shown.length} more`);
+  return lines;
+}
+
+/**
  * A board run's progress card (spec §6): its header, then, while the run is
- * open, its tool line, the tail of the agent's text, the status lines and the
- * Stop button while undecided; once ended, the final line and the tool line,
- * with no text and no button. Every piece is masked before it is cut and
- * escaped after; the loop masks the whole once more before it sends.
+ * open, its tool line, its checklist, the tail of the agent's text, the status
+ * lines and the Stop button while undecided; once ended, the final line, the
+ * tool line and the checklist, with no text and no button. Every piece is
+ * masked before it is cut and escaped after; the loop masks the whole once
+ * more before it sends.
  */
 export function renderProgressCard(f: ProgressFacts, appId: string): CardView {
   const { task, run } = f;
@@ -1494,16 +1523,19 @@ export function renderProgressCard(f: ProgressFacts, appId: string): CardView {
   const attempt = run.attempt === f.tryNumber ? '' : ` (attempt #${run.attempt})`;
   const header = [`⚙️ **${titleText(task.title, f.nameOf)}** ${id(task.taskId)}`];
   const tools = f.tools.length === 0 ? undefined : progressTools(f.tools);
+  const todos = progressTodos(run.todos);
   if (state === 'ended') {
     header.push(`${role} · ${tries}${attempt}`);
     const { mark, word } = run.outcome === null ? { mark: '⏸', word: 'ended' } : outcomeWord(run.outcome, f.runEnded);
     const out = [...header, `${mark} ${word}${f.ranMs === undefined || f.ranMs === null ? '' : ` ${ranFor(f.ranMs)}`}`];
     if (f.pressedEnded === true) out.push('This run has ended.');
     if (tools !== undefined) out.push(tools);
+    // The last list the run had: after the tool line, or last.
+    out.push(...todos);
     return { markdown: out.join('\n'), buttons: [] };
   }
   header.push(`${role} · ${tries}${attempt} · ${runningFor(f.now - run.startedAt)}`);
-  const out = [...header, tools ?? (f.started ? '_Working…_' : '_Starting…_')];
+  const out = [...header, tools ?? (f.started ? '_Working…_' : '_Starting…_'), ...todos];
   const tail = progressTail(f.text);
   if (tail !== '') out.push(tail);
   if (f.approvalWaiting) out.push('_Waiting for an approval: see the card in this chat._');

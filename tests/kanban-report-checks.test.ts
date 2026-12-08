@@ -425,20 +425,23 @@ describe('a report while its gates run', () => {
     expect(await approval).toMatchObject({ ok: true, task: { phase: 'done' }, run: { outcome: 'completed' } });
   });
 
-  it('settles once the report is answered', async () => {
+  it('settles once the report is answered, and says it is reporting until then', async () => {
     const task = g.create();
     g.s.addGate(task.taskId, { command: 'npm test' }, ALICE);
     const run = g.claim(task.taskId);
     await g.s.settled(task.taskId);
+    expect(g.s.reporting(task.taskId)).toBe(false);
     const held = g.hold('npm test');
     const report = g.s.complete(task.taskId, as(run), { summary: 'done' });
     await held.started;
+    expect(g.s.reporting(task.taskId)).toBe(true);
     let settled = false;
     const waiting = g.s.settled(task.taskId).then(() => (settled = true));
     await Promise.resolve();
     expect(settled).toBe(false);
     held.release();
     await waiting;
+    expect(g.s.reporting(task.taskId)).toBe(false);
     expect(getRun(g.t.db, run.runId)?.outcome).toBe('completed');
     expect((await report).ok).toBe(true);
   });

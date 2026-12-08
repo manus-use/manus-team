@@ -93,6 +93,19 @@
  *   staged      a board run that works a while: a tool running, then, once a file
  *               `release-1` is beside the log, the tool done and a line of text,
  *               then, once `release-2` is, `mt kanban complete`
+ *   hooked      a board run on a package with hooks, run as described below: it
+ *               writes its todo list twice through TodoWrite, then says it will
+ *               report and stops without reporting, asking its Stop hook with
+ *               `stop_attempt` 1; given any `inject_message`, whatever its text,
+ *               it goes on: the first time it reports with `mt kanban complete`
+ *               in the same turn and stops again, the attempt 1 again after that
+ *               tool call, and after that it stops again with no tool call, the
+ *               attempt counting up, so a third block in a row ends the turn in
+ *               error, as bytesec ends it. A turn whose prompt is a
+ *               nudge reports at once. Each stop, its attempt and the message its
+ *               hook gave or null, is appended to `stops.log` beside the log. With
+ *               `FAKE_CLI_HOLD=1` it waits for a file `release-1` beside the log
+ *               after the first list, and `release-2` after the second
  *   wake        in a board run, report `mt kanban complete`, or, the first time a
  *               task whose title or body says BLOCK is run, `mt kanban block` as
  *               `needs_input`; in a chat turn the board woke (its prompt starts
@@ -126,6 +139,19 @@
  * In the kanban modes it also writes the run's environment to `kanban-env.json`
  * beside the log, token included: a test that later reports as a run whose
  * process has gone needs it, and the token is a test's own.
+ *
+ * A package's hooks are run as bytesec 0.7.4 runs them (src/render/bytesec.ts):
+ * `hooks.json` in the package `--local-apm-path` names, or
+ * `BYTESEC_LOCAL_APM_PATH`; a file of another shape is skipped with a warning
+ * on stderr. For an event, each entry whose `matcher` (`.*` by default) matches
+ * the tool's name, or for `Stop` the agent's, has its `command` run by the
+ * shell, in the run's environment, with one JSON request on stdin, for at most
+ * its `timeout` ms; its stdout is one JSON result, and a hook that exits
+ * non-zero, times out or prints nothing allows. An entry whose `matcher` is not
+ * a valid regex is skipped with a warning on stderr. `Stop`'s `stop_attempt`
+ * counts the blocks in a row, 1, 2, 3, back to 1 after a tool call, and a third
+ * block in a row ends the turn with `finish: "error"` and bytesec's stderr line.
+ * `FAKE_CLI_HOOK_SOCKET` gives the hooks, and only them, that `MT_KANBAN_SOCKET`.
  *
  * With `FAKE_CLI_SESSIONS` set to a directory, it keeps sessions there as
  * bytesec 0.7.4 keeps them in its local store, as the native-resume spike measured:
@@ -274,8 +300,12 @@ if (process.env['FAKE_CLI_TIMING'] !== undefined && process.env['BYTESEC_TIMING_
   appendFileSync(process.env['BYTESEC_TIMING_LOG'], `${out.join('\n')}\n`);
 }
 
-/** `mt kanban <command>`, as an agent's shell runs it: by name, from PATH, JSON on stdin. */
+/** bytesec's `stop_attempt` for the next stop: the blocks in a row so far, plus one; a tool call sets it back to 1. */
+let stopAttempt = 1;
+
+/** `mt kanban <command>`, as an agent's shell runs it: by name, from PATH, JSON on stdin. A tool call. */
 function mt(command, input) {
+  stopAttempt = 1;
   const r = spawnSync('mt', ['kanban', command], {
     input: input === undefined ? '' : JSON.stringify(input),
     encoding: 'utf8',
@@ -338,6 +368,117 @@ function summary(finish, content) {
     tool_results: null,
     turn: 1,
   });
+}
+
+/** The package's hooks, as bytesec reads them: its `hooks.json`, or none. */
+function packageHooks() {
+  const dir = flag('--local-apm-path') ?? process.env['BYTESEC_LOCAL_APM_PATH'];
+  if (dir === undefined) return [];
+  const path = join(dir, 'hooks.json');
+  if (!existsSync(path)) return [];
+  let file;
+  try {
+    file = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    file = undefined;
+  }
+  const valid =
+    typeof file === 'object' &&
+    file !== null &&
+    Array.isArray(file.hooks) &&
+    file.hooks.every((h) => typeof h === 'object' && h !== null && typeof h.event === 'string' && typeof h.command === 'string');
+  if (!valid) {
+    process.stderr.write(`warning: skipping ${path}: not {"hooks": [{"event", "command", ...}]}\n`);
+    return [];
+  }
+  return file.hooks;
+}
+
+const HOOKS = packageHooks();
+
+/** Each hook for `event` whose matcher matches `name`, run in order: the results it printed, parsed. */
+function runHooks(event, name, request) {
+  const results = [];
+  const socket = process.env['FAKE_CLI_HOOK_SOCKET'];
+  const env = socket === undefined ? process.env : { ...process.env, MT_KANBAN_SOCKET: socket };
+  for (const hook of HOOKS) {
+    if (hook.event !== event) continue;
+    let matcher;
+    try {
+      matcher = new RegExp(hook.matcher ?? '.*');
+    } catch {
+      process.stderr.write(`warning: skipping a ${event} hook: its matcher ${JSON.stringify(hook.matcher)} is not a valid regex\n`);
+      continue;
+    }
+    if (!matcher.test(name)) continue;
+    const r = spawnSync('/bin/sh', ['-c', hook.command], { input: JSON.stringify(request), encoding: 'utf8', env, timeout: hook.timeout ?? 60_000 });
+    // Failing open: a hook that failed, timed out or printed nothing allows.
+    if (r.status !== 0 || typeof r.stdout !== 'string' || r.stdout.trim() === '') continue;
+    try {
+      results.push(JSON.parse(r.stdout));
+    } catch {
+      // Not one JSON result: allows, as bytesec takes it.
+    }
+  }
+  return results;
+}
+
+const AGENT_NAME = flag('--agent') ?? 'bytesec-agent';
+
+/** bytesec's Stop, before the turn ends: the message a hook gave to go on with, or undefined; logged to `stops.log`. */
+function stopping(message, attempt) {
+  const request = {
+    event: 'Stop',
+    session_id: SESSION,
+    cwd: process.cwd(),
+    message,
+    stop_attempt: attempt,
+    agent_name: AGENT_NAME,
+    agent_stats: { active_subagents: 0, background_tasks: 0 },
+  };
+  const block = runHooks('Stop', AGENT_NAME, request).find(
+    (r) => typeof r === 'object' && r !== null && r.continue === false && typeof r.inject_message === 'string',
+  );
+  const inject = block?.inject_message;
+  if (LOG !== undefined) appendFileSync(join(dirname(LOG), 'stops.log'), `${JSON.stringify({ attempt, inject: inject ?? null })}\n`);
+  return inject;
+}
+
+/**
+ * bytesec's end of a turn: its Stop hooks asked with the final text, and on a block the turn goes on
+ * with the message (`goOn`, which gives the next stop's final text), then stops again. A third block
+ * in a row ends the turn in error, as bytesec ends it; else the turn ends with `content`.
+ */
+function endTurn(message, goOn, content) {
+  let text = message;
+  for (;;) {
+    const inject = stopping(text, stopAttempt);
+    if (inject === undefined) return summary('completed', content);
+    if (stopAttempt >= 3) {
+      process.stderr.write(`headless run terminated in error state: stop hook blocked completion 3 consecutive times: ${inject}\n`);
+      // As bytesec 0.7.4 does: the turn ends in error, and the process exits 1.
+      process.exitCode = 1;
+      return summary('error', text);
+    }
+    stopAttempt += 1;
+    text = goOn(inject);
+  }
+}
+
+/** bytesec's TodoWrite: its PreToolUse hooks, then the tool, as the stream shows it, with no input. A tool call. */
+function todoWrite(n, todos) {
+  stopAttempt = 1;
+  runHooks('PreToolUse', 'TodoWrite', {
+    event: 'PreToolUse',
+    session_id: SESSION,
+    cwd: process.cwd(),
+    agent_name: AGENT_NAME,
+    tool_name: 'TodoWrite',
+    tool_input: { todos },
+  });
+  const write = (type, extra) => writeSync(1, `${JSON.stringify({ type, session_id: SESSION, message_id: 'msg_1', agent_path: '/root', ...extra })}\n`);
+  write('tool_running', { part_id: `prt_todo_${n}`, tool: 'TodoWrite', status: 'running' });
+  write('tool_completed', { part_id: `prt_todo_${n}`, tool: 'TodoWrite', status: 'completed', output: `TODO list updated with ${todos.length} items` });
 }
 
 switch (MODE) {
@@ -875,6 +1016,48 @@ switch (MODE) {
     const done = mt('complete', { summary: 'found the files' });
     now('text_delta', { part_id: 'prt_text', text: ` complete: ${done.answer}` });
     summary('completed', 'reported');
+    break;
+  }
+
+  case 'hooked': {
+    const hold = (name) => {
+      if (process.env['FAKE_CLI_HOLD'] !== '1') return;
+      const at = join(dirname(LOG ?? '.'), name);
+      const until = Date.now() + 60_000;
+      while (!existsSync(at) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    };
+    if (prompt.includes('You ended your turn without reporting')) {
+      // A nudge turn: report at once.
+      const done = mt('complete', { summary: 'reported when nudged' });
+      delta(`complete: ${done.answer}`);
+      endTurn('Reported.', () => 'Reported.', 'reported');
+      break;
+    }
+    todoWrite(1, [
+      { content: 'Read the task', status: 'in_progress', priority: 'high', id: '1' },
+      { content: 'Report on it', status: 'pending', priority: 'medium', id: '2' },
+    ]);
+    hold('release-1');
+    todoWrite(2, [
+      { content: 'Read the task', status: 'completed', priority: 'high', id: '1' },
+      { content: 'Report on it', status: 'in_progress', priority: 'medium', id: '2' },
+    ]);
+    hold('release-2');
+    delta('Next I will report.');
+    let reported = false;
+    endTurn(
+      'Next I will report.',
+      () => {
+        // The same turn goes on with any message: the first time it reports, a tool call, so the next
+        // stop is attempt 1 again; after that it has nothing left to do, and stops again at once.
+        if (reported) return 'Reported.';
+        reported = true;
+        const done = mt('complete', { summary: 'reported when reminded' });
+        delta(` complete: ${done.answer}`);
+        return 'Reported.';
+      },
+      'done',
+    );
     break;
   }
 

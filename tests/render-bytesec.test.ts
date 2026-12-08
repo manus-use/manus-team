@@ -99,6 +99,7 @@ describe('bytesecRenderer: the package', () => {
     );
     expect(files.map((f) => f.path)).toEqual([
       'apm.json',
+      'hooks.json',
       'agents/implementer.md',
       'skills/testing/SKILL.md',
       'skills/testing/references/ci.md',
@@ -114,6 +115,22 @@ describe('bytesecRenderer: the package', () => {
       '---\nname: "implementer"\ndescription: "Writes: \\"code\\" well"\nmode: primary\n---\nYou change code in this repository.\n',
     );
     expect(t['skills/testing/references/ci.md']).toBe('ci');
+  });
+
+  it("writes hooks.json beside apm.json: the role's own Stop, and TodoWrite's PreToolUse, each relayed by mt, the same each time", () => {
+    const render = (): Record<string, string> => text(bytesecRenderer.files(role('docs-writer'), Buffer.from('Docs.\n'), []));
+    const hooks = render()['hooks.json'] ?? '';
+    expect(JSON.parse(hooks)).toEqual({
+      hooks: [
+        { event: 'Stop', matcher: '^docs-writer$', command: 'mt kanban hook stop', timeout: 10000 },
+        { event: 'PreToolUse', matcher: '^TodoWrite$', command: 'mt kanban hook todo', timeout: 5000 },
+      ],
+    });
+    expect(hooks.endsWith('}\n')).toBe(true);
+    // Its matcher is the agent's name whole: no other agent's stop, a subagent's, matches it.
+    const stop = new RegExp((JSON.parse(hooks) as { hooks: Array<{ matcher: string }> }).hooks[0]?.matcher ?? '');
+    expect(['docs-writer', 'docs-writer-2', 'my-docs-writer', 'explore'].map((name) => stop.test(name))).toEqual([true, false, false, false]);
+    expect(render()).toEqual(render());
   });
 
   it("gives role.md's bytes unchanged, and an empty body without one", () => {

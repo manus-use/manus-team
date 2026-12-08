@@ -253,7 +253,17 @@ export interface RunRow {
   startedAt: number;
   /** Null while open. */
   endedAt: number | null;
+  /**
+   * The agent's latest todo list, as its package's hook told it (hook nudges
+   * spec §3.5), each item masked and cut on write; null for none, and on a
+   * database before migration 016.
+   */
+  todos: readonly { content: string; status: TodoStatus }[] | null;
 }
+
+/** A todo item's state (hook nudges spec §3.5): bytesec's three, and `cancelled`, which a card does not show. */
+export const TODO_STATUSES = ['pending', 'in_progress', 'completed', 'cancelled'] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
 
 /**
  * A quality gate (spec §7.7): a shell command that must exit 0, in the task's

@@ -138,7 +138,7 @@ describe('an instance started before migration 015', () => {
         const shown = old.instance(id);
         const listed = old.instances('default', true);
         expect(shown.ok && listed.instances.map((i) => i.instance.instanceId)).toEqual([id]);
-        expect(migrate(d, SCHEMA_DIR)).toBe(15);
+        expect(migrate(d, SCHEMA_DIR)).toBe(16);
         const now = service();
         expect(getInstance(d, id)).toMatchObject({ plan: null, routingFailedAt: null });
         expect(now.instance(id)).toEqual(shown);

@@ -2,6 +2,7 @@ import { delimiter } from 'node:path';
 import type { SessionRegistry } from '../core/registry.js';
 import type { SessionActor } from '../core/session-actor.js';
 import { bindingsOnChannel } from '../db/bindings.js';
+import { lastEventOfType, lastSeq, readEventsOfTypes } from '../db/events.js';
 import type { Db } from '../db/open.js';
 import {
   boardsOf,
@@ -14,6 +15,7 @@ import {
 } from '../db/kanban-read.js';
 import { getSession } from '../db/sessions.js';
 import { isWorktreeId } from '../db/workspaces.js';
+import { BYTESEC_DEFAULT_STEPS } from '../render/bytesec.js';
 import { nativeFor, PackagesInUse, renderNative, stepsDropped, sweepRole, sweepRoles, type Rendered } from '../render/native.js';
 import { roleLimit, type Role } from '../roles.js';
 import { addSecrets, removeSecrets } from '../secrets.js';
@@ -162,6 +164,19 @@ interface OpenRun extends RunHandle {
   /** The newest comment its agent has been given, in its prompt or forwarded: later ones are forwarded. */
   seenComment: number;
   /**
+   * A turn of the run is in flight: set by `#submit` for the whole of each,
+   * the first prompt's and every later one's, and clear between them. A stop
+   * hook is answered only then (hook nudges spec §3.4).
+   */
+  inTurn: boolean;
+  /** The most steps one turn may take: the claimed role's agent.maxSteps, else bytesec's default (§3.4). */
+  maxSteps: number;
+  /**
+   * The last in-turn answer to a stop hook (§3.4): its turn's `turn_submitted`
+   * seq, the turn's tool calls then, and the answers given in that turn so far.
+   */
+  lastAnswer?: { turnSeq: number; toolCalls: number; answers: number };
+  /**
    * For a turn `cancel()` asked to stop: not released before this time, a sweep
    * interval on, the grace a timed-out turn gets between two sweeps.
    */
@@ -172,6 +187,13 @@ interface OpenRun extends RunHandle {
 function newest(comments: readonly CommentRow[]): number {
   return comments.reduce((max, c) => Math.max(max, c.id), 0);
 }
+
+/**
+ * How many steps short of a turn's limit the stop hook stops answering (hook
+ * nudges spec §3.4): the turn then ends, and its reminder comes as a nudge turn,
+ * with a fresh budget, rather than in a turn that may run out of steps.
+ */
+const STEP_MARGIN = 10;
 
 /** A protocol violation's error: how many times the run was asked. */
 function unreported(nudges: number): string {
@@ -777,6 +799,8 @@ export class Dispatcher {
       kind: run.kind,
       nudges: 0,
       seenComment: 0,
+      inTurn: false,
+      maxSteps: claimed.role?.agent.maxSteps ?? BYTESEC_DEFAULT_STEPS,
     });
     this.#open.set(sessionId, open);
     if (open.packageDir !== undefined) this.#packages.hold(open.packageDir);
@@ -857,11 +881,91 @@ export class Dispatcher {
     if (getRun(this.#deps.db, open.runId)?.outcome !== null) return 'decided';
     const counted = this.#deps.service.countSubmission(open.runId);
     if (!counted.ok) throw new Error(counted.message);
-    return actor.submit({
-      messageId: `kanban:${open.runId}:${counted.n}`,
-      appId: this.#deps.appId,
-      input: { text, paths: [] },
-    });
+    // Awaited here, so the turn is in flight until its terminal comes (hook nudges spec §3.4).
+    open.inTurn = true;
+    try {
+      return await actor.submit({
+        messageId: `kanban:${open.runId}:${counted.n}`,
+        appId: this.#deps.appId,
+        input: { text, paths: [] },
+      });
+    } finally {
+      open.inTurn = false;
+    }
+  }
+
+  /**
+   * The answer to a run's stop hook (hook nudges spec §3.4): the text its agent
+   * is given to go on with in the same turn, or undefined to let the turn end.
+   * The rules of `#followUp`, with its one budget: people's fresh comments first,
+   * which use no reminder, then a reminder while any are left. Synchronous:
+   * every read is SQLite, and the open entry is touched only on this thread, so
+   * neither the end of a turn nor another answer interleaves with a decision.
+   *
+   * The turn is let end, as it would without the hook, for a run with no turn
+   * in flight in this process, or decided, released or being cancelled, or with
+   * a report still running its checks; for a stop already answered; for
+   * bytesec's second stop in a row, so that at most one answer comes a stop;
+   * and for a turn near its step limit. The end of the turn then goes on as
+   * before: its follow-up turn, or the run's end once the budget is used up.
+   */
+  hookStop(run: RunRow, attempt: number): string | undefined {
+    if (this.#stopped || run.sessionId === null) return undefined;
+    const open = this.#open.get(run.sessionId);
+    if (open === undefined || open.runId !== run.runId) return undefined;
+    if (open.released || open.cancelling || !open.inTurn) return undefined;
+    const now = getRun(this.#deps.db, open.runId);
+    if (now === undefined || now.outcome !== null) return undefined;
+    // The end of the turn waits for the report, as it does today.
+    if (this.#deps.service.reporting(now.taskId)) return undefined;
+    const db = this.#deps.db;
+    const turnSeq = lastEventOfType(db, open.sessionId, 'turn_submitted')?.seq ?? 0;
+    // Counted as events, not distinct calls: too many only holds a reminder back. A call the
+    // session log has not caught up with yet is within the margin.
+    const toolCalls = readEventsOfTypes(db, open.sessionId, ['tool_call'], turnSeq, lastSeq(db, open.sessionId)).length;
+    const last = open.lastAnswer?.turnSeq === turnSeq ? open.lastAnswer : undefined;
+    // This stop has had its answer. bytesec asks once a stop, so this is a guard.
+    if (last !== undefined && last.toolCalls === toolCalls) return undefined;
+    // At most one answer a stop: an agent that stops again at once gets its reminder as a nudge turn.
+    if (attempt >= 2) return undefined;
+    const answers = last?.answers ?? 0;
+    // The answers given in the turn so far, and this stop, are steps of the turn too.
+    if (toolCalls + answers + 1 > open.maxSteps - STEP_MARGIN) return undefined;
+    const text = this.#inTurn(open, now);
+    if (text !== undefined) open.lastAnswer = { turnSeq, toolCalls, answers: answers + 1 };
+    return text;
+  }
+
+  /**
+   * `#followUp`'s choice for a turn still going on: the fresh comments, else an in-turn reminder, else nothing.
+   * Comments forwarded here are marked given as the answer is made. If it never reaches bytesec (the
+   * relay or bytesec gave up), the agent does not get them in a later prompt either: accepted as rare,
+   * and each stays on the task, where `mt kanban show` shows it.
+   */
+  #inTurn(open: OpenRun, run: RunRow): string | undefined {
+    const fresh = this.#freshComments(open, run);
+    if (fresh.length > 0) {
+      open.seenComment = newest(fresh);
+      this.#note(`kanban: run ${run.runId} was about to end its turn without reporting; forwarding ${fresh.length} comment(s) in the turn`);
+      return composeForwarded(open.kind, fresh);
+    }
+    const limit = this.#deps.settings.nudgeLimit;
+    if (open.nudges >= limit) return undefined;
+    open.nudges += 1;
+    this.#note(`kanban: run ${run.runId} was about to end its turn without reporting; reminder ${open.nudges} of ${limit} in the turn`);
+    return composeNudge(open.kind, open.nudges, limit, { inTurn: true });
+  }
+
+  /**
+   * People's steering comments on the run's task newer than any its agent has
+   * been given. The comments of runs, its own included, are not forwarded: a
+   * person's word is what beats a reminder. Nor are those that may not steer
+   * an agent: a talk-tier person's, which is for people (spec §9.1).
+   */
+  #freshComments(open: OpenRun, run: RunRow): CommentRow[] {
+    return commentsOf(this.#deps.db, run.taskId, { steering: true }).filter(
+      (c) => c.id > open.seenComment && !c.author.startsWith('run:'),
+    );
   }
 
   /**
@@ -869,17 +973,14 @@ export class Dispatcher {
    * undefined to end it: people's comments since its last prompt, which do not
    * use up a nudge; else the next nudge, while any are left. Nothing for a run
    * that is decided -- by its own report, or a sweep -- or released, or once the
-   * dispatcher has stopped. The comments of runs, its own included, are not
-   * forwarded: a person's word is what beats a reminder. Nor are those that may
-   * not steer an agent: a talk-tier person's, which is for people (spec §9.1).
+   * dispatcher has stopped. The comments are `#freshComments`; the reminders are
+   * counted with those the stop hook gave in the turn (hook nudges spec §3.4).
    */
   #followUp(open: OpenRun): string | undefined {
     if (this.#stopped || open.released || open.cancelling) return undefined;
     const run = getRun(this.#deps.db, open.runId);
     if (run === undefined || run.outcome !== null) return undefined;
-    const fresh = commentsOf(this.#deps.db, run.taskId, { steering: true }).filter(
-      (c) => c.id > open.seenComment && !c.author.startsWith('run:'),
-    );
+    const fresh = this.#freshComments(open, run);
     if (fresh.length > 0) {
       open.seenComment = newest(fresh);
       this.#note(`kanban: run ${run.runId} ended its turn without reporting; forwarding ${fresh.length} comment(s)`);

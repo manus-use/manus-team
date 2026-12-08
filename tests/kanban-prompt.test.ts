@@ -70,6 +70,7 @@ function run(extra: Partial<RunRow> = {}): RunRow {
     submissions: 1,
     startedAt: NOW,
     endedAt: NOW + 1,
+    todos: null,
     ...extra,
   };
 }
@@ -210,6 +211,22 @@ describe('composePrompt', () => {
 
   it("says in a work run's nudge that a task with a reviewer is sent to them either way", () => {
     expect(composeNudge('work', 1, 2)).toContain('a task that names a reviewer is sent to them for review either way');
+  });
+
+  it('says an in-turn reminder before the turn has ended, its last without "again", and the rest as a nudge turn says it', () => {
+    for (const kind of ['work', 'review'] as const) {
+      const turn = composeNudge(kind, 1, 2).split('\n');
+      const inTurn = composeNudge(kind, 1, 2, { inTurn: true }).split('\n');
+      expect(turn[0]).toBe('You ended your turn without reporting, so your run is not over (reminder 1 of 2).');
+      expect(inTurn[0]).toBe('You are about to end your turn without reporting, so your run is not over (reminder 1 of 2).');
+      expect(inTurn.slice(1)).toEqual(turn.slice(1));
+      const last = composeNudge(kind, 2, 2, { inTurn: true });
+      expect(last).toContain(
+        'This is the last reminder: a run that ends its turn without reporting is a protocol violation, and the task is retried or given up.',
+      );
+      expect(composeNudge(kind, 2, 2)).toContain('a run that ends its turn again without reporting is a protocol violation');
+      expect(last.split('\n').slice(1, -2)).toEqual(composeNudge(kind, 2, 2).split('\n').slice(1, -2));
+    }
   });
 
   it('names the commands besides the reports, and the kinds of block, in both protocols', () => {

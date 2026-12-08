@@ -38,4 +38,8 @@ export const WORKER_LIMITS = {
   parents: 50,
   /** Objects and lists inside one another in metadata, the outermost counted. */
   metadataDepth: 64,
+  /** Items in one todo list from a run's hook (hook nudges spec §3.3). */
+  todos: 20,
+  /** A todo item's text; the relay sends at most 2000 code points, which fit. */
+  todoContent: 8000,
 } as const;
