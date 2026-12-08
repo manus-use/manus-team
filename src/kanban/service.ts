@@ -1024,9 +1024,10 @@ export class KanbanService {
   recordTodos(runId: string, todos: ReadonlyArray<{ content: string; status: string }>): Result<{ recorded: boolean }> {
     if (!isText(runId) || !Array.isArray(todos)) return board.refuse('invalid', 'a run id is text, and a todo list a list');
     const items = todos.map((item) => {
-      const text = withholdSecretPrefix(redactKnownSecrets(stripControl(item.content))).replace(/\s+/g, ' ').trim();
+      // Cut before trimming, so an item cut at a space does not end in one.
+      const text = withholdSecretPrefix(redactKnownSecrets(stripControl(item.content))).replace(/\s+/g, ' ');
       const status: TodoStatus = (TODO_STATUSES as readonly string[]).includes(item.status) ? (item.status as TodoStatus) : 'pending';
-      return { content: Array.from(text).slice(0, TODO_TEXT_CHARS).join(''), status };
+      return { content: Array.from(text).slice(0, TODO_TEXT_CHARS).join('').trim(), status };
     });
     return board.recordTodos(this.#db, runId, items);
   }

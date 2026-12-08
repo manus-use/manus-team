@@ -34,7 +34,7 @@ function started(): { runId: string; taskId: string } {
 }
 
 describe('recordTodos', () => {
-  it('stores the list as the run\'s latest, replacing the one before, and writes no event', () => {
+  it("stores the list as the run's latest, replacing the one before, and writes no event", () => {
     const run = started();
     const before = eventsOf(t.db, run.taskId).length;
     expect(service.recordTodos(run.runId, [{ content: 'Read the test', status: 'in_progress' }])).toEqual({ ok: true, recorded: true });
@@ -55,7 +55,7 @@ describe('recordTodos', () => {
     expect(eventsOf(t.db, run.taskId)).toHaveLength(before);
   });
 
-  it('masks each item first, withholds a secret\'s trailing prefix, collapses whitespace, and cuts at 200 code points', () => {
+  it("masks each item first, withholds a secret's trailing prefix, collapses whitespace, and cuts at 200 code points", () => {
     addSecrets(['sk-live-0123456789']);
     const run = started();
     const long = `${'🙂'.repeat(150)}${'x'.repeat(100)}`;
@@ -68,6 +68,19 @@ describe('recordTodos', () => {
     const todos = getRun(t.db, run.runId)?.todos ?? [];
     expect(todos.map((i) => i.content)).toEqual([`use ${MASK} for the call`, 'deploy with', 'tabbell', `${'🙂'.repeat(150)}${'x'.repeat(50)}`]);
     expect(Array.from(todos[3]?.content ?? '')).toHaveLength(200);
+  });
+
+  it('trims after the cut, so an item cut at a space does not end in one', () => {
+    const run = started();
+    service.recordTodos(run.runId, [{ content: `  ${'a'.repeat(199)}  ${'b'.repeat(10)}`, status: 'pending' }]);
+    expect(getRun(t.db, run.runId)?.todos?.[0]?.content).toBe('a'.repeat(199));
+  });
+
+  it('clears the list with an empty one on an open run', () => {
+    const run = started();
+    service.recordTodos(run.runId, [{ content: 'Read the test', status: 'in_progress' }]);
+    expect(service.recordTodos(run.runId, [])).toEqual({ ok: true, recorded: true });
+    expect(getRun(t.db, run.runId)?.todos).toEqual([]);
   });
 
   it('stores a status it does not know as pending', () => {
