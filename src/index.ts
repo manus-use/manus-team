@@ -499,6 +499,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       nameOf: (principal) => people.nameOf(principal),
       // A reaction task's run's wake-show and wake-unblock (wake spec §19.8), through the woken show and unblock.
       wakes: () => wakeApi,
+      // A rendered bytesec run's stop hook (hook nudges spec §3.4): the dispatcher's, built above.
+      stopHook: (r, a) => dispatcher?.hookStop(r, a),
     });
     // A notice's message redrawn once a block it offered Unblock for is lifted, by any path,
     // the terminal's and an agent's mt included (spec §9.2, amended by the unblock redraw).
