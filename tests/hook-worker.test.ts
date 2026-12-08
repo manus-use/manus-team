@@ -11,7 +11,7 @@ import { DEFAULT_ROLES } from './helpers/dispatch.js';
 import { ALICE, VIA, WORKSPACES } from './helpers/kanban.js';
 
 /**
- * The hooks\' two worker commands (hook nudges spec §3.3): scoped by the run\'s
+ * The hooks' two worker commands (hook nudges spec §3.3): scoped by the run's
  * token like the rest, strict about their input, starting no dispatcher pass,
  * and hidden from agents: not in any usage, and unknown when typed by hand.
  */
@@ -92,7 +92,7 @@ describe('hook-stop', () => {
     expect(asked).toEqual([{ runId: r.run.runId, attempt: 0 }]);
   });
 
-  it("refuses another run\'s token, and a run the board has decided", async () => {
+  it("refuses another run's token, and a run the board has decided", async () => {
     const a = started();
     const b = started('api');
     expect(await api().handle({ run: a.run.runId, token: b.token, command: 'hook-stop', input: { stop_attempt: 1 } })).toMatchObject({
@@ -135,8 +135,8 @@ describe('hook-todo', () => {
       [[item({ priority: 'high' })], 'invalid', 'todos item 1 is an object of exactly content and status, both text'],
       [[{ content: 'x' }], 'invalid', 'todos item 1 is an object of exactly content and status, both text'],
       [[item({ status: 1 })], 'invalid', 'todos item 1 is an object of exactly content and status, both text'],
-      [[item({ content: 'é'.repeat(4001) })], 'too_large', `todos item 1\'s content is 8002 bytes; at most ${WORKER_LIMITS.todoContent}`],
-      [[item({ status: 's'.repeat(257) })], 'too_large', `todos item 1\'s status is 257 bytes; at most ${WORKER_LIMITS.name}`],
+      [[item({ content: 'é'.repeat(4001) })], 'too_large', `todos item 1's content is 8002 bytes; at most ${WORKER_LIMITS.todoContent}`],
+      [[item({ status: 's'.repeat(257) })], 'too_large', `todos item 1's status is 257 bytes; at most ${WORKER_LIMITS.name}`],
     ];
     for (const [todos, code, message] of refusals) {
       const input = todos === undefined ? {} : { todos };
@@ -150,7 +150,7 @@ describe('hook-todo', () => {
     expect(getRun(t.db, r.run.runId)?.todos).toHaveLength(20);
   });
 
-  it("refuses another run\'s token", async () => {
+  it("refuses another run's token", async () => {
     const a = started();
     const b = started('api');
     expect(
@@ -181,7 +181,7 @@ describe('hidden from agents', () => {
     expect(AGENT_COMMANDS).toEqual(WORKER_COMMANDS.filter((c) => c !== 'hook-stop' && c !== 'hook-todo'));
   });
 
-  it('names neither in the worker\'s unknown command, while the worker hears both', async () => {
+  it("names neither in the worker's unknown command, while the worker hears both", async () => {
     const r = started();
     const unknown = await r.ask('finish', {});
     expect(unknown).toMatchObject({ ok: false, code: 'unknown_command' });
