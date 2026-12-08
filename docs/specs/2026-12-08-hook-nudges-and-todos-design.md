@@ -24,6 +24,11 @@ header comment of `src/render/bytesec.ts`, where the renderer's other measured f
 name for `PreToolUse` and the agent name for `Stop`. A file of another shape is skipped with a
 warning on stderr. Events seen firing: `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`.
 
+**Which hooks run.** Only the hooks of the package the run's agent comes from: with two packages
+linked in `~/.agents/packages`, each with its own `Stop` and `UserPromptSubmit` hooks, a run
+given one of them with `--local-apm-path` ran that package's hooks once each and the other's not
+at all; a run of bytesec's built-in agent, as a user's own sessions are, ran none.
+
 **A hook command** gets one JSON request on stdin and runs in the run's environment (a variable
 set for the run reached it). It may print one JSON result on stdout. A hook that exits non-zero,
 crashes or prints nothing fails open: bytesec carries on as if it allowed.
@@ -108,12 +113,16 @@ added to the commands after which `#handle` does not call `#changed()` (today `s
 `wake-unblock`), so neither starts a dispatcher pass.
 
 They are not shown to agents. A new `AGENT_COMMANDS`, `WORKER_COMMANDS` without the two, is what
-the usage text in `src/cli/mt.ts` and `src/cli/kanban.ts`, the worker's `unknown_command` message
-and `kanbanCommand`'s check of the command name use. So `mt kanban hook-stop` typed by hand is an
-unknown command, and only the `mt kanban hook <x>` relay reaches the two.
+these use: the usage text in `src/cli/mt.ts` and `src/cli/kanban.ts`, the worker's
+`unknown_command` message, `kanbanCommand`'s check of the command name, and the check in
+`src/cli/mt.ts` that answers `not_in_a_run` outside a board run. So `mt kanban hook-stop` typed by
+hand is an unknown command inside a run and out of one, and only the `mt kanban hook <x>` relay
+reaches the two. The worker's own `isCommand` keeps `WORKER_COMMANDS`, so the relay's requests
+are accepted.
 
-Input checks: two field kinds are added to `badInput`. `int` is required and a safe whole number,
-0 or more. `todos` is required: a list of at most 20 objects, each exactly
+Input checks: two field kinds are added to `badInput`, and its check for a missing or `null`
+field, which today refuses only a required `text` field, covers both. `int` is required and a safe
+whole number, 0 or more. `todos` is required: a list of at most 20 objects, each exactly
 `{content: string, status: string}`, `content` at most 8000 bytes and `status` at most
 `WORKER_LIMITS.name` bytes, sizes in bytes as for every other field. Unknown fields are refused, as
 for every command; the relay sends only the fields above, already cut, so a long item is never
@@ -125,7 +134,7 @@ in `src/index.ts` to the dispatcher (`(r, a) => dispatcher?.hookStop(r, a)`; the
 built before the worker API there). Absent, the answer has no `inject`. `hook-stop` writes nothing to
 the board.
 
-**`hook-todo`**, input `{todos: [{content, status}]}`, answer `{}`. It calls a new
+**`hook-todo`**, input `{todos: [{content, status}]}`, answer `{ok: true}`. It calls a new
 `KanbanService.recordTodos(runId, todos)`, which for each item computes
 `withholdSecretPrefix(redactKnownSecrets(stripControl(content)))`, the order tool titles use
 (`src/kanban/chat-render.ts`), collapses each run of whitespace (newlines included) to one space,
@@ -144,24 +153,32 @@ interleave inside a decision.
 1. **Let it stop** (no message) when any of these holds:
    - the dispatcher has stopped, or there is no open entry for this run;
    - the run is released or cancelling;
-   - no turn of the run is in flight: `#submit` sets `open.inTurn = true` just before
-     `actor.submit` and clears it in a `finally` once its promise settles (the promise settles with
-     the turn's terminal), so the flag is set for the whole of each turn, the first prompt's and
+   - no turn of the run is in flight: the open entry gets `inTurn: false` where `#drive` builds
+     it, and `#submit` becomes `open.inTurn = true; try { return await actor.submit(...) } finally
+     { open.inTurn = false }` (the promise settles with the turn's terminal; today `#submit` returns
+     it without awaiting). So the flag is set for the whole of each turn, the first prompt's and
      each nudge or forwarded turn's, and clear between them;
    - the run has an outcome (it reported, or a sweep decided it);
    - a report on the run's task is still running its checks: a new synchronous
      `KanbanService.reporting(taskId): boolean` says so (today `#reporting` is private; `settled`
      waits on it). The end-of-turn path then waits for the report as it does today;
+   - this stop has had its answer: the open entry keeps the turn's `turn_submitted` seq and its
+     tool-call count at its last in-turn answer, and a second ask with the same pair gets
+     nothing. bytesec runs only the run's own package's hook, once per stop (section 2), so this
+     is a guard, not a path;
    - `attempt` is 2 or more: at most one in-turn forward or reminder per stop. An agent that stops
      again at once, with no tool call between, is let through, and its next reminder comes as a
      nudge turn, with fresh context and steps. A tool call resets bytesec's count, so an agent
      that does work after a reminder may be reminded in the turn again. This also keeps the
      gateway clear of bytesec's three-block limit;
-   - the turn is near its step limit: its tool calls so far are more than the role's step limit
-     minus 10. The tool calls are counted as the distinct `toolCallId`s of the session's
-     `tool_call` events since the session's last `turn_submitted`
+   - the turn is near its step limit: its steps so far are more than the role's step limit minus
+     10. Its steps are counted as its tool calls, plus the in-turn answers it has already had,
+     plus 1 for this stop (a stop with no tool call is a step too). Its tool calls are the
+     session's `tool_call` events since the session's last `turn_submitted`
      (`lastEventOfType(db, sessionId, 'turn_submitted')` for its seq, then
-     `readEventsOfTypes(db, sessionId, ['tool_call'], seq, lastSeq)`, which uses the index). The
+     `readEventsOfTypes(db, sessionId, ['tool_call'], seq, lastSeq(db, sessionId))`, which uses
+     the index), counted as events, not distinct ids: counting too many only holds back a
+     reminder. The
      limit is the `agent.maxSteps` of the role the run's package was rendered from, kept on the
      run's open entry when it is claimed, else `BYTESEC_DEFAULT_STEPS` (50). With a limit of 10
      or less there are never in-turn reminders. The turn then ends, and today's nudge turn, with a
@@ -186,10 +203,11 @@ A reminder counted but never delivered (the answer came after the relay or bytes
 accepted: the in-turn flag and the 5 s wait keep it rare, and the run is at worst ended one
 reminder early.
 
-**The in-turn reminder text.** `composeNudge` gains an in-turn form: its first line reads "You
+**The in-turn reminder text.** `composeNudge` gains an in-turn form. Its first line reads "You
 are about to end your turn without reporting, so your run is not over (reminder n of limit)."
-in place of "You ended your turn without reporting, ...", and the rest is the same. The nudge
-turn's text does not change.
+in place of "You ended your turn without reporting, ...", and its last-reminder line reads "a run
+that ends its turn without reporting is a protocol violation" in place of "ends its turn again";
+the rest is the same. The nudge turn's text does not change.
 
 **What is recorded.** An in-turn forward or reminder writes no `submitted` event and no counted
 submission (those key a new turn, and none is made). The injected text is in no session event, so
@@ -204,7 +222,12 @@ latest list as JSON, an array of `{content, status}`, and ends with
 (`src/kanban/types.ts`) gains `todos: readonly {content: string; status: TodoStatus}[] | null`,
 with `TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'` in the same file, and
 `RUN_COLS`, `RunRaw` and `decodeRun` in `src/db/kanban-read.ts`, shared by every run read, read it;
-`decodeRun` takes JSON it cannot parse as `null`, never throws. Older rows have `NULL`, which shows no
+`decodeRun` takes JSON it cannot parse as `null`, never throws.
+
+`mt` reads the gateway's database without migrating it, so, as the routing and wake columns are,
+the column is read only on a database at version 16 or later: a new `hasTodos(db)`
+(`user_version >= 16`, beside `hasRouting` and `hasWakeColumns`), and the run columns built per
+connection, as `instanceCols` is, with `NULL AS todos` before 16. Older rows have `NULL`, which shows no
 checklist. Only the latest list is kept.
 
 ### 3.6 The progress card
@@ -277,7 +300,8 @@ Unit:
   reminder and not forwarded again; reminders counted against `nudge_limit`; the budget shared
   with the nudge-turn path (with a limit of 2, a run that ignores the reminder in its turn and
   stops again: one in-turn reminder, the stop at attempt 2 let through, one nudge turn, then
-  `protocol_violation`); the in-turn text; the notes.
+  `protocol_violation`); a second ask for the same stop answers nothing; the step count includes
+  earlier in-turn answers and this stop; the in-turn text, both lines; the notes.
 - `hook-todo`: stored, masked, whitespace collapsed, cut to 200 code points; an unknown status
   stored as `pending`; a malformed list or an extra field refused; another run's token refused; no
   `#changed()` call; `mt kanban hook-stop` and `hook-todo` typed directly are unknown commands, and
@@ -285,7 +309,8 @@ Unit:
 - The card: the marks, the 8-line rule with `+N more`, the choice and order of the 7, the cut and
   masking; the list on the live and the ended card; a changed list redraws within the pacing, an
   unchanged one does not, including a change the drawn card hides; no list draws as today.
-- Migration 016 applies to a database at 015 and leaves rows with `NULL`.
+- Migration 016 applies to a database at 015 and leaves rows with `NULL`; a database still at 015
+  reads its runs, with `todos` `null`.
 
 End to end, with the fake CLI agent (`tests/fakes/cli-agent.mjs`) extended to run a package's
 `hooks.json` as bytesec does (`Stop` before it ends its turn, with `stop_attempt`; `PreToolUse`
