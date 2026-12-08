@@ -5,6 +5,7 @@ import { appendEvents } from '../src/db/events.js';
 import { chatKindOf, getRun, progressCard, runsOf } from '../src/db/kanban-read.js';
 import { createSession, setExecution } from '../src/db/sessions.js';
 import { CARD_BACKOFF_MAX_MS } from '../src/kanban/cards.js';
+import { renderProgressCard } from '../src/kanban/chat-render.js';
 import { FOLD_EVENTS, ProgressCards, type ProgressCardsDeps } from '../src/kanban/progress.js';
 import { KanbanService, type CreateRequest } from '../src/kanban/service.js';
 import type { CreatedVia, RunRow, TaskRow } from '../src/kanban/types.js';
@@ -26,6 +27,12 @@ import { ALICE } from './helpers/kanban.js';
 vi.mock('../src/db/kanban-read.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/db/kanban-read.js')>();
   return { ...actual, chatKindOf: vi.fn(actual.chatKindOf) };
+});
+
+// Called through, and counted: how often the loop renders a card.
+vi.mock('../src/kanban/chat-render.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/kanban/chat-render.js')>();
+  return { ...actual, renderProgressCard: vi.fn(actual.renderProgressCard) };
 });
 
 const APP = 'cli_app';
@@ -371,6 +378,58 @@ describe('the pace', () => {
     expect(lark.boardCards.map((c) => c.uuid)).toEqual(runs.slice(0, 10).map((r) => progressCardUuid(APP, r.runId)));
     await after(3_000);
     expect(lark.boardCards).toHaveLength(12);
+  });
+});
+
+describe('the checklist', () => {
+  it('redraws a changed list within the pace, though the session wrote nothing, not an unchanged one, and keeps it when the run ends', async () => {
+    const run = started(create().taskId);
+    say(run, [tool('c1', 'Read')]);
+    await after(30_000);
+    expect(lark.boardCards).toHaveLength(1);
+    expect(service.recordTodos(run.runId, [{ content: 'Read the test', status: 'in_progress' }]).ok).toBe(true);
+    await after(3_000);
+    expect(lark.cardUpdates).toEqual([]);
+    await after(2_000);
+    expect(lark.cardUpdates).toHaveLength(1);
+    expect(lark.cardUpdates[0]?.view.markdown).toContain('⏳ Read\n▶ Read the test');
+    await after(5_000);
+    expect(lark.cardUpdates).toHaveLength(1);
+    service.recordTodos(run.runId, [
+      { content: 'Read the test', status: 'completed' },
+      { content: 'Fix it', status: 'in_progress' },
+    ]);
+    await after(5_000);
+    expect(lark.cardUpdates).toHaveLength(2);
+    expect(lark.cardUpdates[1]?.view.markdown).toContain('☑ Read the test\n▶ Fix it');
+    await complete(run);
+    await after(5_000);
+    const last = lark.cardUpdates.at(-1)?.view.markdown ?? '';
+    expect(last).toContain('✓ completed after');
+    expect(last).toContain('☑ Read the test\n▶ Fix it');
+  });
+
+  it('renders a change the drawn card hides once, and not again each round', async () => {
+    const run = started(create().taskId);
+    const nine = Array.from({ length: 9 }, (_, i) => ({ content: `step ${i + 1}`, status: 'pending' }));
+    service.recordTodos(run.runId, nine);
+    await after(30_000);
+    expect(lark.boardCards[0]?.view.markdown).toContain('+2 more');
+    const renders = (): number => vi.mocked(renderProgressCard).mock.calls.length;
+    // An item hidden behind +2 more renamed, then a cancelled item added: neither changes what is drawn.
+    // Within the card's first minute, so its time does not change either.
+    for (const todos of [
+      [...nine.slice(0, 8), { content: 'step nine, renamed', status: 'pending' }],
+      [...nine.slice(0, 8), { content: 'step nine, renamed', status: 'pending' }, { content: 'gone', status: 'cancelled' }],
+    ]) {
+      service.recordTodos(run.runId, todos);
+      const before = renders();
+      expect(await after(5_000)).toBe(0);
+      expect(renders()).toBe(before + 1);
+      expect(await after(5_000)).toBe(0);
+      expect(renders()).toBe(before + 1);
+    }
+    expect(lark.cardUpdates).toEqual([]);
   });
 });
 
