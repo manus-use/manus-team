@@ -52,7 +52,9 @@ or join line, 2.3). Column `c` starts at character `2c`.
 - `?` when the step has a `when`;
 - `×≤N` for a fan-out over a result list, N its list's `max`;
 - `×N` for a fan-out over a list param or a grouped plain step (3.2), N its items or tasks;
-- in `show`, `D/T` for a fan-out while it is running, D its items done and T its items.
+- in `show`, `D/T` after the `×` mark for a fan-out while it is running, D its items done and T
+  its items (`submit-direct ×≤50 3/7`); for a grouped plain step (3.2), D its tasks done and T its
+  tasks.
 
 Marks are separated by single spaces and never cut. A join needs no mark: a step with several
 parents is where their lanes meet (2.3).
@@ -63,7 +65,8 @@ parents is where their lanes meet (2.3).
 - `show`, routed to: `↪ <name> ◀ from <step it was last routed from>`;
 - `show`, never routed to: `· <name> ◀ <steps that route to it>`.
 
-A handler's name is cut like a step's name (2.5), and the step after `from` with `…`. The list of
+A handler's name is cut first, to at most 20 characters with `…`; the step after `from`, or the
+list, takes what is left, cut with `…`. The list of
 steps is cut at a name boundary, as `a, b, …`, or `…` alone if no name fits; the list below the
 diagram names them all.
 
@@ -119,7 +122,8 @@ A node that both joins and forks takes three lines: its join line, its own line,
 The glyphs are `●`, `│`, `├`, `─`, `╮`, `╯`, `┬`, `┴` and `┼`, kept in one table in `flow.ts`.
 They are one column wide in a Western monospace font; in some Chinese fonts they are drawn two
 cells wide. If the real check on a Chinese-set phone (section 6) shows the lines out of line, the
-table switches to ASCII (`*`, `|`, `/`, `\`, `-`, `+`), one cell everywhere, with the same rules.
+table switches to ASCII, one cell everywhere, with the same rules: `●` `*`, `│` `|`, `├` `|`,
+`─` `-`, `╮` `\`, `╯` `/`, `┬` `+`, `┴` `+`, `┼` `|` (a passing lane stays a lane).
 
 ### 2.4 States in `show`
 
@@ -138,13 +142,14 @@ else `✓` if all are done or archived, else `▶` if any is running or in revie
 
 ### 2.5 Limits and the fallback
 
-- **Width**: at most 40 columns a line, counted as code points, the state mark counting 2, so it
-  fits a phone. The name is cut with `…` to fit; marks are never cut.
+- **Width**: at most 40 characters a line, counted as code points, the state mark counting 2, so
+  it fits a phone. The name is masked (section 4) and then cut with `…` to fit; marks are never
+  cut.
 - **Columns**: at most 6 open at once (the highest open column, plus 1).
 - **Length**: at most 60 lines, counting fork, join and handler lines, not the code fence or the
   blank line around it.
-- A graph past any limit, or with a line that leaves fewer than 10 characters of room for its
-  name after its columns, state mark and marks, is not drawn. In its place, one line:
+- A graph past any limit, or with a line that leaves fewer than 10 characters for its name (40
+  minus everything else on the line, the spaces included), is not drawn. In its place, one line:
   `(too large to draw; the steps are listed below)`, in chat a plain line, not in a code block.
 - A grouped plain DAG that is not a DAG once grouped (3.2) is drawn per task instead; if that is
   past a limit, the fallback line.
@@ -184,12 +189,13 @@ JSON of `show --json` is unchanged: it picks its fields one by one.
 ### 3.3 Where it is drawn
 
 - **`mt kanban workflow preview`** (`previewText`, `src/cli/plain.ts`, from `src/cli/operator.ts`):
-  the diagram, a blank line, then today's lines. `previewText` gains the graph (or the DAG's tasks
-  with their `step` and `item`, and the plan), passed by the operator command.
+  the diagram, a blank line, then today's lines. `previewText` gains the DAG's tasks (`ref`,
+  `parents`, `step`, `item`), passed as `shaped.dag.tasks` by the operator command, beside the
+  plan it already takes.
 - **`mt kanban workflow show`** (`instanceText`): the same, drawn from the instance's stored plan
   and step lines, or its stored DAG and members' statuses (`InstanceView.instance.plan`,
   `.instance.dag.tasks`, members' `ref` and `status`). Its view type is widened to carry them.
-  Each of the four callers calls `flowFor`.
+  `previewText`, `instanceText`, `renderPreview` and `renderInstance` each call `flowFor`.
 - **Chat**, `/kanban workflow preview` (`renderPreview`) and `/kanban workflow show`
   (`renderInstance`, `src/kanban/chat-render.ts`): the diagram in a fenced code block at the top,
   then today's lines. `renderPreview`'s DAG task type gains `step` and `item`; `renderInstance`'s
@@ -322,6 +328,18 @@ A join over a free column, A to B, C and D, C a leaf, B and D to E:
 │   ● D
 ├───╯
 ● E
+```
+
+A lopsided join, A to B and C, C to D to E, B and E to F, in the order A, B, C, D, E, F:
+```
+● A
+├─╮
+● │ B
+│ ● C
+│ ● D
+│ ● E
+├─╯
+● F
 ```
 
 A node that joins and forks, A and B to C, C to D and E:
