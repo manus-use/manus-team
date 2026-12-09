@@ -312,11 +312,16 @@ class AcpRuntime implements AgentRuntime {
         // refused: the prompt already did its work when it was first sent, and
         // nobody is shown a card while a session starts, so an unanswered
         // request would block the start forever.
+        // Once, never `reject_always`: that would leave a rule in the new session
+        // refusing the tool in later, live turns without a card.
         if (event.kind === 'permission-request') {
-          const reject = event.options.find((o) => o.kind?.startsWith('reject') === true);
-          event.resolve(reject === undefined ? { kind: 'cancelled' } : { kind: 'selected', optionId: reject.optionId });
+          const once = event.options.find((o) => o.kind === 'reject_once');
+          event.resolve(once === undefined ? { kind: 'cancelled' } : { kind: 'selected', optionId: once.optionId });
         }
       }
+      // Replay is part of the start: a process that died during it leaves no
+      // runtime to hand back, so the start fails as it would during resume.
+      if (this.#exit !== undefined) throw new Error(this.#exitError(this.#exit.code).message);
     }
     return true;
   }
