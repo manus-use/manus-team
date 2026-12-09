@@ -18,6 +18,8 @@ export const FLOW_WIDTH = 40;
 export const FLOW_COLUMNS = 6;
 /** The most lines a diagram, its fork, join and handler lines counted (§2.5). */
 export const FLOW_LINES = 60;
+/** A handler's name on its line, at most (§2.2). */
+export const FLOW_HANDLER_NAME = 20;
 
 /** One node (§2.1): a step, or a plain DAG's task drawn alone. */
 export interface FlowNode {
@@ -92,6 +94,15 @@ function cut(text: string, max: number): string {
   return points.length <= max ? text : `${points.slice(0, Math.max(0, max - 1)).join('')}…`;
 }
 
+/** A list of steps in `max` characters at most, cut at a name boundary as `a, b, …`, or `…` alone when no name fits (§2.2). */
+function listCut(names: readonly string[], max: number): string {
+  for (let kept = names.length; kept > 0; kept -= 1) {
+    const text = kept === names.length ? names.join(', ') : `${names.slice(0, kept).join(', ')}, …`;
+    if (width(text) <= max) return text;
+  }
+  return names.length === 0 ? '' : '…';
+}
+
 /**
  * The diagram's lines (§2): a line a node, and its fork and join lines, then a
  * line a handler; `'too-large'` for a graph past a limit (§2.5); none for an
@@ -161,6 +172,13 @@ export function flowLines(graph: FlowGraph, glyphs: FlowGlyphs = GLYPHS): string
     });
     const right = given.at(-1);
     if (right !== undefined) push(across(at, right, new Set(given), g.forkMid, g.fork));
+  }
+  for (const h of graph.handlers) {
+    // The name cut first, to 20; the step it was routed from, or the list, takes what is left (§2.2).
+    const head = `${h.routed === null ? '·' : '↪'} ${cut(masked(h.name), FLOW_HANDLER_NAME)} ◀ `;
+    const room = FLOW_WIDTH - width(head);
+    const rest = typeof h.routed === 'string' ? `from ${cut(masked(h.routed), room - 5)}` : listCut(h.from.map(masked), room);
+    push(`${head}${rest}`);
   }
   return out;
 }
