@@ -2383,8 +2383,8 @@ passes va's fork. After a name:
 
 - `?`: the step has a `when`, so it may be skipped;
 - `×≤N`: a fan-out over a step's list, of at most N items;
-- `×N`: a fan-out over a list param, one node for all its N tasks; in a workflow with no
-  routing key, a step of more than one task, or of a task with an item;
+- `×N`: a fan-out over a list param, one node for all its N tasks; in a workflow that does not
+  route on results, a step of more than one task, or of a task with an item;
 - `D/T`, in `show`: a running fan-out's items done, of its items, as `exposure ×≤100 1/3`.
 
 Under the flow, a line a handler: `↪ escalate ◀ va` in a preview, with the steps that route to
@@ -2392,8 +2392,8 @@ it; in `show`, `↪ escalate ◀ from va` once it was routed to, from the step i
 from, and `· escalate ◀ va` while it has not been.
 
 In `show`, each step's state goes between its lanes and its name: `✓` done or stood in for,
-`▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A workflow with no routing key
-takes them from its tasks' statuses.
+`▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A workflow that does not route on
+results takes them from its tasks' statuses.
 
 A line is at most 40 characters, so it fits a phone, a long name cut with `…`. A workflow with
 more than 6 lanes open at once, more than 60 lines, or a line leaving a name fewer than 10
@@ -2444,14 +2444,20 @@ The spec asks (§6) for one real preview and one real `show` sent to a Lark chat
 
 1. In the worktree, on the finished branch: `export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH`.
 2. Make the two replies from the branch's own code, with no gateway: a scratch script in the worktree, not committed, `tests/zz-flow-lark.test.ts`, that builds a board as `tests/routing-show.test.ts` does (`mtFixture`, `VI_ROLES`, `VI_WORKFLOW`, `staged()`), and writes to a file outside the repository `renderPreview('vi-workflow', p.dag, (n) => n, undefined, 'vi', p.plan)` for a preview of `VI_WORKFLOW` (`p = service.previewWorkflow(…)`, as `tests/routing-preview.test.ts` calls it) and ``renderInstance(r.view, 'vi', (a) => (a === null ? 'nobody' : `role ${a.name}`), () => undefined)`` for the staged instance's `show` (`r = service.instance(id)`). The replies are the code's own: write them as they come, and send them unchanged. Run it alone: `npx vitest run tests/zz-flow-lark.test.ts`.
-3. Send each text as the gateway sends a reply, a post with one markdown element (`lark-cli` with the bot's identity, as the controller's own setup allows), to a scratch chat the bot is in.
+   Write them to `/tmp/flow-lark/preview.md` and `/tmp/flow-lark/show.md`.
+3. **Ask the user first, and send only to the chat the user names**: a direct chat with the bot, or
+   a group the user made that is not bound to any board, so the live gateway has nothing to act
+   on. Nothing is sent until the user has said which chat and said yes. Then send each text as the
+   gateway sends a reply, a post with one markdown element (`lark-cli` with the bot's identity), to
+   that chat. If the user would rather send them, give the user the two files and stop here until
+   the user reports what was seen.
 4. Look at both messages on a desktop client and on a phone, and on a phone set to Chinese. Confirm, on each:
    - the diagram is in a code block, in a monospace font, with no backslash or escape showing;
    - every lane `│` lines up under the `●` or the fork glyph above it, and the fork and join lines (`├─┼─┬─╮`, `├─┴─┴─╯`) meet their lanes;
    - the state marks after the lanes (`✓`, `▶`, `⏳`, `⏭`, `⛔`) may be wide, but the lanes to their left stay lined up;
    - the step list below is as before.
 5. If the box glyphs are out of line on any of them (two cells wide in a Chinese font), switch the table to ASCII as Step 9.3 says, and send both again.
-6. Clean up: delete the scratch test and the files it wrote (`git status --short` shows only `?? node_modules`), and delete the two messages from the scratch chat.
+6. Clean up: delete the scratch test and `/tmp/flow-lark` (`git status --short` shows only `?? node_modules`), and delete the two messages from the chat, with the user's agreement.
 
 - [ ] **Step 9.3: Only if Step 9.2 found the box glyphs out of line: switch the table to ASCII.**
 
