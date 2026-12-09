@@ -1698,6 +1698,53 @@ Workflow 7 of [examples.md](examples.md), dependency-exposure, is a whole file b
 The limits are in the workflow routing spec, §3.1 for what a condition reads and §4 for the
 fan-out and the join: [docs/specs/2026-11-26-workflow-routing-design.md](specs/2026-11-26-workflow-routing-design.md).
 
+### The flow diagram
+
+A preview and a `show`, in chat and at the terminal, draw the workflow as a small text diagram
+above their list of steps, in a code block in chat. The preview of the vi file above draws:
+
+<!-- example: flow vi-workflow -->
+```
+● intake
+├─╮
+● │ va ?
+├─┼─┬─╮
+● │ │ │ verify ?
+│ │ ● │ exposure ×≤100
+│ ● │ │ registry ?
+├─┴─┴─╯
+● report
+● patch ?
+↪ escalate ◀ va
+```
+
+Each step is a `●` on a line of its own, below the steps it comes after, and a lane, `│`, runs
+down from a step to the next that needs it. A fork line, `├─╮`, opens a lane for each further
+step after the one above it; a join line, `├─╯`, closes the lanes of a step with several parents.
+A `┼` is a lane passing across a fork or join line, not meeting it: above, registry's lane
+passes va's fork. After a name:
+
+- `?`: the step has a `when`, so it may be skipped;
+- `×≤N`: a fan-out over a step's list, of at most N items;
+- `×N`: a fan-out over a list param, one node for all its N tasks; in a workflow that does not
+  route on results, a step of more than one task, or of a task with an item;
+- `D/T`, in `show`: a running fan-out's items done, of its items, as `exposure ×≤100 1/3`.
+
+Under the flow, a line a handler: `↪ escalate ◀ va` in a preview, with the steps that route to
+it; in `show`, `↪ escalate ◀ from va` once it was routed to, from the step it was last routed
+from, and `· escalate ◀ va` while it has not been.
+
+In `show`, each step's state goes between its lanes and its name: `✓` done or stood in for,
+`▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A workflow that does not route on
+results takes them from its tasks' statuses.
+
+A line is at most 40 characters, so it fits a phone, a long name cut with `…`. A workflow with
+more than 6 lanes open at once, more than 60 lines, or a line leaving a name fewer than 10
+characters is not drawn; nor is a diagram a chat reply has no room for. In its place is one line,
+`(too large to draw; the steps are listed below)`. The diagram has no words: the list below it
+says each step's conditions, fan-out and routes, and in `show` its tasks. `--json`, `--dag` and
+`--plan` print no diagram.
+
 ## 13. Recipes: graphs of tasks
 
 Each recipe below is a small graph of tasks (a DAG: each task waits for its parents, and nothing
