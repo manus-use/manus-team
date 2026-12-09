@@ -850,6 +850,10 @@ export interface StepLine {
   why: string | null;
   /** A fan-out's items, once made. */
   items: number | null;
+  /** A fan-out's items done, once made; null for any other step (flow diagram spec §3.2). */
+  done: number | null;
+  /** A routed handler's step it was last routed from; null for any other line (flow diagram spec §3.2). */
+  from: string | null;
   /** A handler's routes made; a step's, the routes made from its tasks. */
   routes: number;
 }
@@ -885,38 +889,39 @@ export function stepLines(
       const last = routed.at(-1);
       if (last === undefined) continue;
       const standing = s.stands_in_for === last.fromStep ? ', standing in' : '';
-      out.push({ step: s.step, mark: '↪', text: `${s.step}: routed from ${last.fromStep} (${last.words})${standing}`, state: 'routed', why: last.words, items: null, routes: routed.length });
+      out.push({ step: s.step, mark: '↪', text: `${s.step}: routed from ${last.fromStep} (${last.words})${standing}`, state: 'routed', why: last.words, items: null, done: null, from: last.fromStep, routes: routed.length });
       continue;
     }
     const row = own(s.step);
     const p = pending.find((x) => x.step === s.step);
     const items = s.for_each === undefined || mine.length === 0 ? null : mine.length;
+    const doneItems = settled.filter((x) => x.step === s.step && x.ref !== s.step && (x.how === 'done' || x.how === 'stood_in')).length;
+    const done = items === null ? null : doneItems;
     if (row !== undefined && (row.how === 'done' || row.how === 'stood_in')) {
       const said = outputsText(s.outputs, results.get(s.step) ?? null);
       // The stand-in that won, by its task: a helper routed from the same step earlier is not it.
       const by = row.how === 'stood_in' ? routes.find((r) => r.taskId !== null && r.taskId === row.taskId)?.handler : undefined;
       const text = `${s.step}: done${by === undefined ? '' : `, stood in for by ${by}`}${said === '' ? '' : ` (${said})`}`;
-      out.push({ step: s.step, mark: '✓', text, state: row.how, why: null, items, routes: made(s.step) });
+      out.push({ step: s.step, mark: '✓', text, state: row.how, why: null, items, done, from: null, routes: made(s.step) });
       continue;
     }
     if (row !== undefined || p?.state === 'skipped') {
       const why = p?.reason?.why ?? (row?.how === 'archived' ? 'archived' : 'skipped');
       const waiting = row === undefined ? s.parents.filter((x) => own(x) === undefined) : [];
       const text = `${s.step}: skipped (${why})${waiting.length === 0 ? '' : `, waiting for ${waiting.join(', ')}`}`;
-      out.push({ step: s.step, mark: '⏭', text, state: row?.how === 'archived' ? 'archived' : 'skipped', why, items, routes: made(s.step) });
+      out.push({ step: s.step, mark: '⏭', text, state: row?.how === 'archived' ? 'archived' : 'skipped', why, items, done, from: null, routes: made(s.step) });
       continue;
     }
     if (p?.state === 'waiting') {
-      out.push({ step: s.step, mark: '⏳', text: `${s.step}: waiting for ${reads(s).join(', ')}`, state: 'waiting', why: null, items: null, routes: 0 });
+      out.push({ step: s.step, mark: '⏳', text: `${s.step}: waiting for ${reads(s).join(', ')}`, state: 'waiting', why: null, items: null, done: null, from: null, routes: 0 });
       continue;
     }
     if (mine.some((m) => m.phase === 'blocked')) {
-      out.push({ step: s.step, mark: '⛔', text: `${s.step}: blocked`, state: 'blocked', why: null, items, routes: made(s.step) });
+      out.push({ step: s.step, mark: '⛔', text: `${s.step}: blocked`, state: 'blocked', why: null, items, done, from: null, routes: made(s.step) });
       continue;
     }
-    const doneItems = settled.filter((x) => x.step === s.step && x.ref !== s.step && (x.how === 'done' || x.how === 'stood_in')).length;
     const text = items === null ? `${s.step}: running` : `${s.step}: ${items} item${items === 1 ? '' : 's'}, ${doneItems} done`;
-    out.push({ step: s.step, mark: '▶', text, state: 'running', why: null, items, routes: made(s.step) });
+    out.push({ step: s.step, mark: '▶', text, state: 'running', why: null, items, done, from: null, routes: made(s.step) });
   }
   return out;
 }

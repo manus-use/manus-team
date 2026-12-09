@@ -103,6 +103,22 @@ describe('workflow show of a routed instance', () => {
     expect(anon(text).split('\n')[0]).toBe('**vi-workflow** `w_…`: running, 6 of 10 done · board: **vi**');
   });
 
+  it("gives a fan-out's items done and a routed handler's last step, and null on every other line", async () => {
+    const id = await staged();
+    const r = service.instance(id);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.view.steps?.map((l) => [l.step, l.items, l.done, l.from])).toEqual([
+      ['intake', null, null, null],
+      ['va', null, null, null],
+      ['escalate', null, null, 'va'],
+      ['verify', null, null, null],
+      ['exposure', 3, 1, null],
+      ['registry', null, null, null],
+      ['report', null, null, null],
+      ['patch', null, null, null],
+    ]);
+  });
+
   it('names the stand-in that won by its task, not a helper routed from the step before it', async () => {
     writeFileSync(
       join(f.home, 'workflows', 'vi-workflow.yaml'),
@@ -166,8 +182,8 @@ describe('workflow show of a routed instance', () => {
       ],
     };
     expect(stepLines(plan, [{ step: 'a', ref: 'a', taskId: 'k_a', phase: 'open' }], [{ step: 'b', state: 'waiting', reason: null }], [], [], new Map())).toEqual([
-      { step: 'a', mark: '▶', text: 'a: running', state: 'running', why: null, items: null, routes: 0 },
-      { step: 'b', mark: '⏳', text: 'b: waiting for a', state: 'waiting', why: null, items: null, routes: 0 },
+      { step: 'a', mark: '▶', text: 'a: running', state: 'running', why: null, items: null, done: null, from: null, routes: 0 },
+      { step: 'b', mark: '⏳', text: 'b: waiting for a', state: 'waiting', why: null, items: null, done: null, from: null, routes: 0 },
     ]);
     expect(stepLines(plan, [{ step: 'a', ref: 'a', taskId: 'k_a', phase: 'blocked' }], [{ step: 'b', state: 'waiting', reason: null }], [], [], new Map())[0]).toMatchObject({
       mark: '⛔',
