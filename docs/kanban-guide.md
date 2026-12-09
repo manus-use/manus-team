@@ -1730,7 +1730,7 @@ passes va's fork. After a name:
   route on results, a step of more than one task, or of a task with an item;
 - `D/T`, in `show`: a running fan-out's items done, of its items, as `exposure ×≤100 1/3`.
 
-Under the flow, a line a handler: `↪ escalate ◀ va` in a preview, with the steps that route to
+Under the flow, one line for each handler: `↪ escalate ◀ va` in a preview, with the steps that route to
 it; in `show`, `↪ escalate ◀ from va` once it was routed to, from the step it was last routed
 from, and `· escalate ◀ va` while it has not been.
 
