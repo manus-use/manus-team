@@ -20,6 +20,9 @@
  *   crash       exit mid-turn without answering
  *   resume      advertise `sessionCapabilities.resume`
  *   load        advertise `loadSession` only
+ *   refuse-resume  advertise both, as TRAE CLI does, and refuse both with an
+ *               error, as TRAE CLI refuses a session id it cannot read
+ *   die-on-resume  advertise resume, and exit instead of answering it
  *   bad-init    reject `initialize`, having written to stderr first
  *
  * Every method it handles is appended to `FAKE_AGENT_LOG` as one JSON line, which
@@ -80,6 +83,10 @@ function capabilities() {
       return { sessionCapabilities: { resume: {} } };
     case 'load':
       return { loadSession: true };
+    case 'refuse-resume':
+      return { loadSession: true, sessionCapabilities: { resume: {} } };
+    case 'die-on-resume':
+      return { sessionCapabilities: { resume: {} } };
     default:
       return {};
   }
@@ -222,11 +229,20 @@ async function handle(message) {
 
     case 'session/resume':
       record({ method, sessionId: params.sessionId });
+      if (MODE === 'die-on-resume') process.exit(3);
+      if (MODE === 'refuse-resume') {
+        failure(id, 'Internal error');
+        return;
+      }
       result(id, {});
       return;
 
     case 'session/load':
       record({ method, sessionId: params.sessionId });
+      if (MODE === 'refuse-resume') {
+        failure(id, 'Resource not found');
+        return;
+      }
       result(id, {});
       return;
 
