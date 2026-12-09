@@ -63,6 +63,6 @@ describe('the flow diagram in the guide', () => {
     ]) {
       expect(text.replace(/\s*\n\s*/g, ' ')).toContain(said);
     }
-    expect(text.includes('—')).toBe(false);
+    expect(text.includes('\u2014')).toBe(false);
   });
 });

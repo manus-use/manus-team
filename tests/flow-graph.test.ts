@@ -153,6 +153,22 @@ describe("a plain DAG's graph", () => {
     expect(flowLines(dagGraph(fanIn))).toEqual(['● P', '│ ● Q', '├─╯', '● C ×2']);
   });
 
+  it("groups an applied DAG's chain within one step into one node, with no parent of its own", () => {
+    const chain = [
+      { ref: 'a', parents: [], step: 'x', item: null },
+      { ref: 'b', parents: ['a'], step: 'x', item: null },
+    ];
+    expect(dagGraph(chain)).toEqual({ nodes: [{ name: 'x', marks: ['×2'], parents: [] }], handlers: [] });
+  });
+
+  it("hides a grouped step's D/T once all its tasks are done", () => {
+    const statuses = new Map([
+      ['evaluate:1', 'done'],
+      ['evaluate:2', 'done'],
+    ]);
+    expect(flowLines(dagGraph(tasks.filter((t) => t.step === 'evaluate').map((t) => ({ ...t, parents: [] })), statuses))).toEqual(['● ✓ evaluate ×2']);
+  });
+
   it('draws an applied DAG that groups into a cycle one node a task, by ref', () => {
     const looped = [
       { ref: 'a', parents: [], step: 'x', item: null },

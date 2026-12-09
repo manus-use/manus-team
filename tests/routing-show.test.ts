@@ -240,8 +240,6 @@ describe('mt kanban workflow show of a routed instance', () => {
     const json = JSON.parse((await mt(id, '--json')).out) as { steps: object[] };
     // --json picks its fields one by one: the step lines' done and from are not among them.
     for (const s of json.steps) expect(Object.keys(s)).toEqual(['step', 'state', 'why', 'items', 'routes']);
-    // --json picks its fields one by one: the step lines' done and from are not among them.
-    for (const s of json.steps) expect(Object.keys(s)).toEqual(['step', 'state', 'why', 'items', 'routes']);
     expect(json.steps).toContainEqual({ step: 'escalate', state: 'routed', why: 'gave up', items: null, routes: 1 });
     expect(json.steps).toContainEqual({ step: 'exposure', state: 'running', why: null, items: 3, routes: 0 });
     expect(json.steps).toContainEqual({ step: 'verify', state: 'skipped', why: 'intake.verify is false', items: null, routes: 0 });
