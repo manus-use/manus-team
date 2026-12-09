@@ -134,14 +134,20 @@ export function flowLines(graph: FlowGraph, glyphs: FlowGlyphs = GLYPHS): string
     out.push(line.trimEnd());
   };
   // A fork or join line (§2.3): `left` at `from`, `right` at `to`, `mid` at a column of `mids` between them.
+  const glyphAt = (c: number, from: number, to: number, mids: ReadonlySet<number>, mid: string, right: string): string => {
+    const open = cols[c] !== null;
+    // Outside the line: a lane if open, a space if free.
+    if (c < from || c > to) return open ? g.lane : ' ';
+    // Its left end, then its right end.
+    if (c === from) return g.branch;
+    if (c === to) return right;
+    // Between them: a column it meets, a lane it crosses, or a free column.
+    if (mids.has(c)) return mid;
+    return open ? g.cross : g.dash;
+  };
   const across = (from: number, to: number, mids: ReadonlySet<number>, mid: string, right: string): string => {
     let text = '';
-    for (let c = 0; c <= highest(); c += 1) {
-      const open = cols[c] !== null;
-      const glyph =
-        c === from ? g.branch : c === to ? right : c < from || c > to ? (open ? g.lane : ' ') : mids.has(c) ? mid : open ? g.cross : g.dash;
-      text += `${glyph}${c >= from && c < to ? g.dash : ' '}`;
-    }
+    for (let c = 0; c <= highest(); c += 1) text += `${glyphAt(c, from, to, mids, mid, right)}${c >= from && c < to ? g.dash : ' '}`;
     return text;
   };
   const children = new Map<string, string[]>(graph.nodes.map((n) => [n.name, []]));
