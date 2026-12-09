@@ -1,5 +1,6 @@
 import { redactKnownSecrets } from '../secrets.js';
 import { stripControl } from '../text.js';
+import { fanOutMax, routedFrom, type Plan } from './routing.js';
 
 /**
  * A workflow drawn as a small text flow diagram (flow diagram spec), in the
@@ -189,4 +190,133 @@ export function flowLines(graph: FlowGraph, glyphs: FlowGlyphs = GLYPHS): string
     push(`${head}${rest}`);
   }
   return over || out.length > FLOW_LINES ? 'too-large' : out;
+}
+
+// ---------------------------------------------------------------------------
+// The adapters (§3.2)
+// ---------------------------------------------------------------------------
+
+/** A step's line in `show` as the diagram reads it (§3.2): `StepLine`'s fields it needs. */
+export interface FlowStepLine {
+  step: string;
+  mark: string;
+  state: string;
+  items: number | null;
+  done: number | null;
+  from: string | null;
+}
+
+/** A plain DAG's task as the diagram reads it (§3.2). */
+export interface FlowTask {
+  ref: string;
+  parents: readonly string[];
+  step: string;
+  item: string | null;
+}
+
+/**
+ * A routed workflow's graph (§3.2): its steps, not handlers, as nodes, in the
+ * plan's order, `?` for a `when`, `×≤N` for a fan-out over a step's list and
+ * `×N` for one over a list param; its handlers, with the steps that route to
+ * them. With `lines`, `show`'s: each step's state mark, a running fan-out's
+ * items done, and where each handler was last routed from.
+ */
+export function planGraph(plan: Plan, lines?: readonly FlowStepLine[]): FlowGraph {
+  const steps = plan.steps.filter((s) => s.handler !== true);
+  const names = new Set(steps.map((s) => s.step));
+  const lineOf = (step: string): FlowStepLine | undefined => lines?.find((l) => l.step === step);
+  const nodes = steps.map((s): FlowNode => {
+    const line = lineOf(s.step);
+    const f = s.for_each;
+    const max = fanOutMax(plan, s);
+    const fan = f === undefined ? [] : 'step' in f ? (max === undefined ? [] : [`×≤${max}`]) : [`×${s.templates?.length ?? 0}`];
+    const progress = fan.length > 0 && line?.state === 'running' && line.items !== null ? [`${line.done ?? 0}/${line.items}`] : [];
+    return {
+      name: s.step,
+      marks: [...(s.when === undefined ? [] : ['?']), ...fan, ...progress],
+      parents: s.parents.filter((p) => names.has(p)),
+      ...(lines === undefined ? {} : { state: line?.mark ?? '⏳' }),
+    };
+  });
+  const handlers = plan.steps
+    .filter((s) => s.handler === true)
+    .map((s): FlowHandler => ({ name: s.step, from: routedFrom(plan.steps, s.step), ...(lines === undefined ? {} : { routed: lineOf(s.step)?.from ?? null }) }));
+  return { nodes, handlers };
+}
+
+/** The board statuses a task is running or in review in (§2.4). */
+const WORKING = new Set(['running', 'review', 'reviewing']);
+
+/**
+ * The state mark of a plain step's tasks, by their board statuses (§2.4): `⛔`
+ * if any is blocked, else `⏭` if all are archived, else `✓` if all are done or
+ * archived, else `▶` if any is running or in review, else `⏳`. A task alone is
+ * a step of one: `done` `✓`, running or in review `▶`, `blocked` `⛔`, `todo`
+ * or `ready` `⏳`, `archived` `⏭`.
+ */
+export function statusMark(statuses: readonly string[]): string {
+  if (statuses.includes('blocked')) return '⛔';
+  if (statuses.every((s) => s === 'archived')) return '⏭';
+  if (statuses.every((s) => s === 'done' || s === 'archived')) return '✓';
+  if (statuses.some((s) => WORKING.has(s))) return '▶';
+  return '⏳';
+}
+
+/**
+ * A plain DAG's graph (§3.2): its tasks grouped by `step`, a step's parents the
+ * steps of its tasks' parents but itself, `×N` for a step of more than one task
+ * or of a task with an item, the steps in Kahn's order, each turn taking the
+ * ready step whose first task comes first. Should grouping leave a cycle, as
+ * only an applied DAG can, its tasks one node each, by ref. With `statuses`,
+ * each task's board status by ref, `show`'s marks and a running step's tasks done.
+ */
+export function dagGraph(tasks: readonly FlowTask[], statuses?: ReadonlyMap<string, string>): FlowGraph {
+  const stepOf = new Map(tasks.map((t) => [t.ref, t.step]));
+  // In the order of each step's first task.
+  const groups = new Map<string, FlowTask[]>();
+  for (const t of tasks) groups.set(t.step, [...(groups.get(t.step) ?? []), t]);
+  const parentsOf = (step: string, of: readonly FlowTask[]): string[] => [
+    ...new Set(of.flatMap((t) => t.parents.flatMap((p) => stepOf.get(p) ?? [])).filter((p) => p !== step)),
+  ];
+  const statusOf = (t: FlowTask): string => statuses?.get(t.ref) ?? 'todo';
+  const order: string[] = [];
+  const placed = new Set<string>();
+  for (;;) {
+    const next = [...groups].find(([step, of]) => !placed.has(step) && parentsOf(step, of).every((p) => placed.has(p)));
+    if (next === undefined) break;
+    order.push(next[0]);
+    placed.add(next[0]);
+  }
+  if (order.length < groups.size) {
+    const refs = new Set(stepOf.keys());
+    const nodes = tasks.map((t): FlowNode => ({
+      name: t.ref,
+      marks: [],
+      parents: t.parents.filter((p) => refs.has(p)),
+      ...(statuses === undefined ? {} : { state: statusMark([statusOf(t)]) }),
+    }));
+    return { nodes, handlers: [] };
+  }
+  const nodes = order.map((step): FlowNode => {
+    const of = groups.get(step) ?? [];
+    const fan = of.length > 1 || of.some((t) => t.item !== null) ? [`×${of.length}`] : [];
+    const mark = statusMark(of.map(statusOf));
+    const progress = statuses !== undefined && fan.length > 0 && mark === '▶' ? [`${of.filter((t) => statusOf(t) === 'done').length}/${of.length}`] : [];
+    return { name: step, marks: [...fan, ...progress], parents: parentsOf(step, of), ...(statuses === undefined ? {} : { state: mark }) };
+  });
+  return { nodes, handlers: [] };
+}
+
+/**
+ * The diagram of a workflow, as the four callers draw it (§3.3): from its plan,
+ * with `show`'s step lines, or else from its DAG's tasks, with `show`'s board
+ * statuses by ref.
+ */
+export function flowFor(
+  plan: Plan | null,
+  tasks: readonly FlowTask[],
+  lines?: readonly FlowStepLine[],
+  statuses?: ReadonlyMap<string, string>,
+): string[] | 'too-large' {
+  return flowLines(plan === null ? dagGraph(tasks, statuses) : planGraph(plan, lines));
 }
