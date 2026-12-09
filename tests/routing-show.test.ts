@@ -82,8 +82,25 @@ describe('workflow show of a routed instance', () => {
     const r = service.instance(id);
     if (!r.ok) throw new Error(r.message);
     const text = renderInstance(r.view, 'vi', (a) => (a === null ? 'nobody' : `role ${a.name}`), () => undefined);
+    // The flow diagram first, in a code block, unescaped (flow diagram spec §3.3).
+    expect(anon(text).split('\n').slice(0, 14)).toEqual([
+      '```',
+      '● ✓ intake',
+      '├─╮',
+      '● │ ✓ va ?',
+      '├─┼─┬─╮',
+      '● │ │ │ ⏭ verify ?',
+      '│ │ ● │ ▶ exposure ×≤100 1/3',
+      '│ ● │ │ ⏭ registry ?',
+      '├─┴─┴─╯',
+      '● ⏳ report',
+      '● ⏭ patch ?',
+      '↪ escalate ◀ from va',
+      '```',
+      '',
+    ]);
     // Chat's markdown escapes the parentheses, as every label does.
-    expect(anon(text).split('\n').slice(3)).toEqual([
+    expect(anon(text).split('\n').slice(17)).toEqual([
       'Params: case: CVE-1',
       '✓ intake: done \\(kind=cve, verify=false, patch=false, bnpm=false, 3 packages\\)',
       '- `k_…` done · role vi-coordinator',
@@ -100,7 +117,7 @@ describe('workflow show of a routed instance', () => {
       '⏳ report: waiting for exposure',
       '⏭ patch: skipped \\(intake.patch is false\\), waiting for report',
     ]);
-    expect(anon(text).split('\n')[0]).toBe('**vi-workflow** `w_…`: running, 6 of 10 done · board: **vi**');
+    expect(anon(text).split('\n')[14]).toBe('**vi-workflow** `w_…`: running, 6 of 10 done · board: **vi**');
   });
 
   it("gives a fan-out's items done and a routed handler's last step, and null on every other line", async () => {
@@ -221,6 +238,8 @@ describe('mt kanban workflow show of a routed instance', () => {
     ]);
     expect(anon(plain.out)).toContain('↪ escalate: routed from va (gave up), standing in\n  k_… escalate:1 done · role vi-coordinator');
     const json = JSON.parse((await mt(id, '--json')).out) as { steps: object[] };
+    // --json picks its fields one by one: the step lines' done and from are not among them.
+    for (const s of json.steps) expect(Object.keys(s)).toEqual(['step', 'state', 'why', 'items', 'routes']);
     // --json picks its fields one by one: the step lines' done and from are not among them.
     for (const s of json.steps) expect(Object.keys(s)).toEqual(['step', 'state', 'why', 'items', 'routes']);
     expect(json.steps).toContainEqual({ step: 'escalate', state: 'routed', why: 'gave up', items: null, routes: 1 });

@@ -258,6 +258,12 @@ describe('/kanban workflow preview', () => {
     const r = await chat.run('workflow preview vendor-eval topic=logs vendors=acme', message(TEAM, { sender: GUEST }), TEAM);
     expect(r).toEqual({
       text: [
+        '```',
+        '● shortlist',
+        '● evaluate ×1',
+        '● recommend',
+        '```',
+        '',
         'vendor-eval would make 3 tasks:',
         '- `shortlist` Shortlist vendors for logs, for role worker',
         '- `evaluate:1` Evaluate acme for logs, for role worker, after `shortlist`, 1 gate',
@@ -277,7 +283,7 @@ describe("show's params", () => {
   it('bounds the Params line as a whole, saying how many were left out, so the reply stays under its limit', () => {
     const params = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`param-${String(n).padStart(2, '0')}-${'p'.repeat(30)}`, 'v'.repeat(300)]));
     const view = {
-      instance: { instanceId: 'w_1', name: 'big', board: 'default', createdBy: 'operator:me', createdVia: { kind: 'operator' }, createdAt: NOW, dag: { params } },
+      instance: { instanceId: 'w_1', name: 'big', board: 'default', createdBy: 'operator:me', createdVia: { kind: 'operator' }, createdAt: NOW, plan: null, dag: { params, tasks: [] } },
       description: 'd'.repeat(400),
       members: [],
       related: [],
@@ -293,7 +299,7 @@ describe("show's params", () => {
     expect(line).toMatch(/ · … and \d+ more params$/);
     expect(line).toContain('param-00');
     expect(text.length).toBeLessThan(WORKFLOW_REPLY_MAX);
-    const few = renderInstance({ ...view, instance: { ...view.instance, dag: { params: { topic: 'logs' } } } }, 'default', () => 'nobody', () => undefined);
+    const few = renderInstance({ ...view, instance: { ...view.instance, dag: { params: { topic: 'logs' }, tasks: [] } } }, 'default', () => 'nobody', () => undefined);
     expect(few).toContain('Params: topic: logs');
     expect(few).not.toContain('more params');
   });
@@ -317,7 +323,7 @@ describe('/kanban workflow list, instances, show and archive', () => {
     const listed = (await chat.run('workflow instances', message(TEAM, { sender: GUEST }), TEAM)).text;
     expect(listed).toMatch(new RegExp(`^Workflow instances:\\n- \`${id}\` \\*\\*vendor-eval\\*\\* running, 0 of 4 done · by Owner, \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC$`));
     const shown = (await chat.run(`workflow show ${id}`, message(TEAM, { sender: GUEST }), TEAM)).text.split('\n');
-    expect(shown[0]).toBe(`**vendor-eval** \`${id}\`: running, 0 of 4 done`);
+    expect(shown.slice(0, 7)).toEqual(['```', '● ⏳ shortlist', '● ⏳ evaluate ×2', '● ⏳ recommend', '```', '', `**vendor-eval** \`${id}\`: running, 0 of 4 done`]);
     expect(shown).toContain('Params: reviewer: reviewer · topic: log storage · vendors: acme, globex');
     expect(shown).toContain('**evaluate**');
     expect(shown.filter((l) => l.startsWith('- ')).map((l) => l.replace(/`k_[0-9a-z]+`/, 'K'))).toEqual([
@@ -338,7 +344,15 @@ describe('/kanban workflow list, instances, show and archive', () => {
     );
     // An archived member counts as finished, not done: an archived instance says so.
     expect((await chat.run('workflow instances all', message(TEAM), TEAM)).text).toMatch(new RegExp(`\\*\\* archived, 4 of 4 finished · by Owner`));
-    expect((await chat.run(`workflow show ${id}`, message(TEAM), TEAM)).text.split('\n')[0]).toBe(`**vendor-eval** \`${id}\`: archived, 4 of 4 finished`);
+    expect((await chat.run(`workflow show ${id}`, message(TEAM), TEAM)).text.split('\n').slice(0, 7)).toEqual([
+      '```',
+      '● ⏭ shortlist',
+      '● ⏭ evaluate ×2',
+      '● ⏭ recommend',
+      '```',
+      '',
+      `**vendor-eval** \`${id}\`: archived, 4 of 4 finished`,
+    ]);
     expect((await chat.run('workflow show w_none', message(TEAM), TEAM)).text).toBe('Not done: no workflow instance w\\_none');
   });
 
@@ -368,7 +382,7 @@ describe('/kanban workflow list, instances, show and archive', () => {
     await chat.run('board use research', message(TEAM), TEAM);
     const id = instanceOf((await chat.run(START, message(TEAM), TEAM)).text);
     await chat.run('board use default', message(TEAM), TEAM);
-    expect((await chat.run(`workflow show ${id}`, message(TEAM), TEAM)).text.split('\n')[0]).toBe(
+    expect((await chat.run(`workflow show ${id}`, message(TEAM), TEAM)).text.split('\n')[6]).toBe(
       `**vendor-eval** \`${id}\`: running, 0 of 4 done · board: **research**`,
     );
   });

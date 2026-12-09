@@ -8,6 +8,7 @@ import { redactKnownSecrets, withholdSecretPrefix } from '../secrets.js';
 import { stripControl } from '../text.js';
 import { LIST_FILTERS, USAGE } from './chat-parse.js';
 import { describeReported } from './commit.js';
+import { FLOW_TOO_LARGE, flowFor, type FlowTask } from './flow.js';
 import { laterCount, laterLines, type Plan } from './routing.js';
 import type { DisplayStatus } from './status.js';
 import { DEFAULT_BOARD, REPORTED_OUTCOMES, type Assignee, type DeferredState, type DeferredWhy, type FailedGate, type GateRow, type KanbanEvent, type RunOutcome, type RunRow, type TaskRow, type TodoStatus, type Waiting } from './types.js';
@@ -1030,6 +1031,28 @@ export function previewLines(dag: { tasks: readonly { ref: string; title: string
   return dag.tasks.map((t) => ({ ref: t.ref, title: t.title, assignee: t.assignee, parents: t.parents, gates: t.gates.length }));
 }
 
+/**
+ * The flow diagram as a reply opens with it (flow diagram spec §3.3): in a code
+ * block, its lines masked as they were drawn and never escaped, since a code
+ * block takes none, then a blank line; for a graph too large to draw, the line
+ * said in its place, plain; nothing for an empty graph.
+ */
+function flowHead(flow: string[] | 'too-large'): string[] {
+  if (flow === 'too-large') return [FLOW_TOO_LARGE, ''];
+  return flow.length === 0 ? [] : ['```', ...flow, '```', ''];
+}
+
+/**
+ * The diagram's head, or the fallback line's when the reply with no list line
+ * kept, `bare` its render from a head, is already `WORKFLOW_REPLY_MAX` long or
+ * more: the head is kept whole, so a reply never ends inside an open code block
+ * (flow diagram spec §3.3).
+ */
+function flowFitted(flow: string[] | 'too-large', bare: (top: readonly string[]) => string): string[] {
+  const drawn = flowHead(flow);
+  return bare(drawn).length < WORKFLOW_REPLY_MAX ? drawn : flowHead('too-large');
+}
+
 /** A DAG's name as a reply says it: its workflow's, or "(no workflow)" for one with none (workflows spec §10). */
 export function workflowName(name: string | null): string {
   return name ?? '(no workflow)';
@@ -1037,11 +1060,12 @@ export function workflowName(name: string | null): string {
 
 /**
  * `/kanban workflow preview` (workflows spec §9): what a start would make, one line a task, and that nothing was made;
- * for a routed file (workflow routing spec §12.3), then each step made later, in the words of a check, and how many it could make.
+ * for a routed file (workflow routing spec §12.3), then each step made later, in the words of a check, and how many it could make;
+ * above them, the flow diagram of its plan, or of its DAG's tasks (flow diagram spec §3.3).
  */
 export function renderPreview(
   name: string,
-  dag: { board: string | null; tasks: readonly { ref: string; title: string; assignee: string | null; parents: readonly string[]; gates: readonly unknown[] }[] },
+  dag: { board: string | null; tasks: readonly (FlowTask & { title: string; assignee: string | null; gates: readonly unknown[] })[] },
   whom: (name: string) => string,
   nameOf?: NameOf,
   chatBoard?: string,
@@ -1058,12 +1082,12 @@ export function renderPreview(
   });
   const later = plan === undefined || plan === null ? [] : laterLines(plan).map((l) => `- ${label(l.step, 64)}: ${label(l.words, 300)}`);
   const counted = plan === undefined || plan === null ? `${n} task${n === 1 ? '' : 's'}` : laterCount(plan, n);
-  return fitted(
-    [`${label(name)} would make ${counted}${board}:`],
-    [...lines, ...later],
-    [`Nothing was made: \`/kanban workflow start ${label(name)}\`, with these params, makes it.`],
-    (more) => `… and ${more} more.`,
-  );
+  const head = [`${label(name)} would make ${counted}${board}:`];
+  const listed = [...lines, ...later];
+  const tail = [`Nothing was made: \`/kanban workflow start ${label(name)}\`, with these params, makes it.`];
+  const more = (left: number): string => `… and ${left} more.`;
+  const top = flowFitted(flowFor(plan ?? null, dag.tasks), (t) => fitted([...t, ...head], [], tail, more, listed.length));
+  return fitted([...top, ...head], listed, tail, more);
 }
 
 /** A member as a start's reply lists it: flat, as a task row keeps it, and as `workflow_started`'s payload holds it. */
@@ -1257,10 +1281,22 @@ function paramsLine(params: ReadonlyArray<readonly [string, string | readonly st
   return line;
 }
 
-/** `/kanban workflow show` (workflows spec §10): the instance, its steps' tasks in position order, its related tasks apart, cut to fit. */
+/**
+ * `/kanban workflow show` (workflows spec §10): the instance, its steps' tasks in position order, its related tasks apart, cut to fit;
+ * above them, the flow diagram of its stored plan and step lines, or of its stored DAG and its members' statuses (flow diagram spec §3.3).
+ */
 export function renderInstance(
   view: {
-    instance: { instanceId: string; name: string | null; board: string; createdBy: string; createdVia: { kind: string }; createdAt: number; dag: { params: Readonly<Record<string, string | readonly string[]>> } };
+    instance: {
+      instanceId: string;
+      name: string | null;
+      board: string;
+      createdBy: string;
+      createdVia: { kind: string };
+      createdAt: number;
+      plan: Plan | null;
+      dag: { params: Readonly<Record<string, string | readonly string[]>>; tasks: readonly FlowTask[] };
+    };
     description: string | undefined;
     members: readonly { step: string; item: string | null; ref?: string; task: TaskRow; status: DisplayStatus }[];
     related: readonly { task: TaskRow; status: DisplayStatus }[];
@@ -1270,7 +1306,7 @@ export function renderInstance(
     total: number;
     blocked: number;
     /** A routed instance's step lines (workflow routing spec §12.1). */
-    steps?: readonly { step: string; mark: string; text: string; state: string }[];
+    steps?: readonly { step: string; mark: string; text: string; state: string; items: number | null; done: number | null; from: string | null }[];
     routingFailed?: { at: number; error: string };
   },
   chatBoard: string,
@@ -1321,12 +1357,14 @@ export function renderInstance(
       lines.push(`- ${id(o.instanceId)} ${label(workflowName(o.name))}, ${o.tasks} task${o.tasks === 1 ? '' : 's'}: \`/kanban workflow show ${o.instanceId}\``);
     }
   }
-  // Every line counts here, not only the tasks': as many as fit, then what was cut.
+  // Every line counts here, not only the tasks': as many as fit, then what was cut, the diagram's head kept whole.
+  const draw = (top: readonly string[], n: number): string =>
+    [...top, ...head, ...lines.slice(0, n), ...(n < lines.length ? [`… and ${lines.length - n} more lines: \`mt kanban workflow show ${instance.instanceId}\` at the terminal gives every one.`] : [])].join('\n');
+  const statuses = new Map(view.members.flatMap((m) => (m.ref === undefined ? [] : [[m.ref, m.status] as const])));
+  const top = flowFitted(flowFor(instance.plan, instance.dag.tasks, view.steps ?? [], statuses), (t) => draw(t, 0));
   let kept = lines.length;
-  const render = (n: number): string =>
-    [...head, ...lines.slice(0, n), ...(n < lines.length ? [`… and ${lines.length - n} more lines: \`mt kanban workflow show ${instance.instanceId}\` at the terminal gives every one.`] : [])].join('\n');
-  while (kept > 0 && render(kept).length >= WORKFLOW_REPLY_MAX) kept -= 1;
-  return render(kept);
+  while (kept > 0 && draw(top, kept).length >= WORKFLOW_REPLY_MAX) kept -= 1;
+  return draw(top, kept);
 }
 
 // ---------------------------------------------------------------------------
