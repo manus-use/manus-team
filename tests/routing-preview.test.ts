@@ -44,6 +44,19 @@ function preview() {
 describe('the preview of a routed file', () => {
   it('lists the plain tasks, then each step made later, the first line counting both', () => {
     const r = preview();
+    const flow = [
+      '● intake',
+      '├─╮',
+      '● │ va ?',
+      '├─┼─┬─╮',
+      '● │ │ │ verify ?',
+      '│ │ ● │ exposure ×≤100',
+      '│ ● │ │ registry ?',
+      '├─┴─┴─╯',
+      '● report',
+      '● patch ?',
+      '↪ escalate ◀ va',
+    ];
     expect(renderPreview('vi-workflow', r.dag, (n) => n, undefined, 'default', r.plan).split('\n')).toEqual([
       'vi-workflow would make 1 task now, and up to 108 more as results come, on board **vi**:',
       '- `intake` CVE-1 · intake, for vi-coordinator',
@@ -56,7 +69,9 @@ describe('the preview of a routed file', () => {
       '- patch: when intake.patch is true',
       'Nothing was made: `/kanban workflow start vi-workflow`, with these params, makes it.',
     ]);
-    expect(previewText('vi-workflow', 'vi', previewLines(r.dag), r.plan)).toEqual([
+    expect(previewText('vi-workflow', 'vi', previewLines(r.dag), r.plan, r.dag.tasks)).toEqual([
+      ...flow,
+      '',
       'vi-workflow would make 1 task now, and up to 108 more as results come, on board vi:',
       '  intake  CVE-1 · intake  role vi-coordinator',
       '  va: when intake.kind is cve; on gave up, routed to escalate',

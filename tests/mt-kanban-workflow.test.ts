@@ -95,7 +95,12 @@ describe('mt kanban workflow preview', () => {
   it('prints the same summary as chat, and with --json the DAG file, byte for byte the same twice, every key written', async () => {
     const plain = await mt(['preview', 'vendor-eval', ...PARAMS]);
     expect(plain.code).toBe(0);
+    // The flow diagram, a blank line, then the summary as before (flow diagram spec §3.3).
     expect(plain.out.split('\n')).toEqual([
+      '● shortlist',
+      '● evaluate ×2',
+      '● recommend',
+      '',
       'vendor-eval would make 4 tasks, on board default:',
       '  shortlist   Shortlist vendors for log storage   role worker',
       '  evaluate:1  Evaluate acme for log storage       role worker  after shortlist               1 gate',
@@ -242,7 +247,7 @@ describe('mt kanban workflow list, instances, show and archive', () => {
     expect(listed[0]).toMatch(/^instance\s+workflow\s+status\s+members\s+by\s+when$/);
     expect(listed[1]).toMatch(new RegExp(`^${id}\\s+vendor-eval\\s+running\\s+0 of 3 done\\s+${ME}\\s+\\d{4}-`));
     const shown = (await mt(['show', id])).out.split('\n');
-    expect(shown[0]).toBe(`vendor-eval (${id}): running, 0 of 3 done, on board default`);
+    expect(shown.slice(0, 5)).toEqual(['● ⏳ shortlist', '● ⏳ evaluate ×1', '● ⏳ recommend', '', `vendor-eval (${id}): running, 0 of 3 done, on board default`]);
     expect(shown).toContain(`params: reviewer: reviewer · topic: logs ${MASK} · vendors: acme`);
     const json = JSON.parse((await mt(['show', id, '--json'])).out) as { tasks: Array<{ phase: string; status: string }> };
     expect(json.tasks.map((t) => [t.phase, t.status])).toEqual([
@@ -264,7 +269,7 @@ describe('mt kanban workflow list, instances, show and archive', () => {
     expect((await mt(['instances'])).out).toBe('no running or blocked workflow instances on board default; mt kanban workflow instances all shows done and archived ones too');
     // An archived member counts as finished, not done: an archived instance says so.
     expect((await mt(['instances', 'all'])).out.split('\n')[1]).toMatch(new RegExp(`^${id}\\s+vendor-eval\\s+archived\\s+3 of 3 finished\\s+`));
-    expect((await mt(['show', id])).out.split('\n')[0]).toBe(`vendor-eval (${id}): archived, 3 of 3 finished, on board default`);
+    expect((await mt(['show', id])).out.split('\n')[4]).toBe(`vendor-eval (${id}): archived, 3 of 3 finished, on board default`);
   });
 
   it("prints the DAG's hash in no --json answer: start, apply, its dry run, show and instances", async () => {
