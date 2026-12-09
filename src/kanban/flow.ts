@@ -18,8 +18,12 @@ export const FLOW_WIDTH = 40;
 export const FLOW_COLUMNS = 6;
 /** The most lines a diagram, its fork, join and handler lines counted (§2.5). */
 export const FLOW_LINES = 60;
+/** The fewest characters a line may leave its name; a graph with a line leaving fewer is not drawn (§2.5). */
+export const FLOW_NAME_MIN = 10;
 /** A handler's name on its line, at most (§2.2). */
 export const FLOW_HANDLER_NAME = 20;
+/** What is drawn in place of a graph past a limit (§2.5). */
+export const FLOW_TOO_LARGE = '(too large to draw; the steps are listed below)';
 
 /** One node (§2.1): a step, or a plain DAG's task drawn alone. */
 export interface FlowNode {
@@ -122,7 +126,10 @@ export function flowLines(graph: FlowGraph, glyphs: FlowGlyphs = GLYPHS): string
     for (let c = from; c < cols.length; c += 1) if (cols[c] === null) return c;
     return cols.length;
   };
+  // Measured as it is drawn: "the highest open column" is read at that moment (§2.3).
+  let over = false;
   const push = (line: string): void => {
+    if (highest() + 1 > FLOW_COLUMNS) over = true;
     out.push(line.trimEnd());
   };
   // A fork or join line (§2.3): `left` at `from`, `right` at `to`, `mid` at a column of `mids` between them.
@@ -156,6 +163,7 @@ export function flowLines(graph: FlowGraph, glyphs: FlowGlyphs = GLYPHS): string
     const marks = n.marks.map((m) => ` ${masked(m)}`).join('');
     // The name takes what the line leaves it, the state mark counting 2 (§2.5).
     const room = FLOW_WIDTH - width(lanes) - (n.state === undefined ? 0 : 3) - width(marks);
+    if (room < FLOW_NAME_MIN) return 'too-large';
     push(`${lanes}${state}${cut(masked(n.name), room)}${marks}`);
     // 3. Fork: the first child takes the node's column; each further one the leftmost free column to its right, or a new one.
     const kids = children.get(n.name) ?? [];
@@ -180,5 +188,5 @@ export function flowLines(graph: FlowGraph, glyphs: FlowGlyphs = GLYPHS): string
     const rest = typeof h.routed === 'string' ? `from ${cut(masked(h.routed), room - 5)}` : listCut(h.from.map(masked), room);
     push(`${head}${rest}`);
   }
-  return out;
+  return over || out.length > FLOW_LINES ? 'too-large' : out;
 }
