@@ -133,12 +133,16 @@ right of a wide mark would no longer line up.
 
 A routed instance's step lines (`stepLines`, `src/kanban/routing.ts`) give each step its mark:
 `✓` done or stood in for, `▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. (Every
-step that is not a handler has a line; `·` is for a handler never routed to, 2.2.)
+step that is not a handler has a line; `·` is for a handler never routed to, 2.2.) A step line
+calls a started step whose tasks have not run yet running, as `show`'s list already says, so it
+is `▶` from its start.
 
-A plain instance's steps take their mark from their tasks' board statuses: a task `done` is `✓`;
-`running`, `review` or `reviewing` is `▶`; `blocked` is `⛔`; `todo` or `ready` is `⏳`; `archived`
-is `⏭`. A grouped step (3.2) is `⛔` if any of its tasks is blocked, else `⏭` if all are archived,
-else `✓` if all are done or archived, else `▶` if any is running or in review, else `⏳`.
+A plain instance's steps take their mark from their tasks' board statuses, so a step is `⏳` until
+one of its tasks runs: a task `done` is `✓`; `running`, `review` or `reviewing` is `▶`; `blocked`
+is `⛔`; `todo` or `ready` is `⏳`; `archived` is `⏭`. A grouped step (3.2) is `⛔` if any of its
+tasks is blocked, else `⏭` if all are archived, else `✓` if all are done or archived, else `▶` if
+any is running or in review, or done (a step part done is in progress, so its `D/T` shows:
+`● ▶ evaluate ×5 3/5`), else `⏳`.
 
 ### 2.5 Limits and the fallback
 

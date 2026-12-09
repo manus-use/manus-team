@@ -1735,8 +1735,11 @@ it; in `show`, `↪ escalate ◀ from va` once it was routed to, from the step i
 from, and `· escalate ◀ va` while it has not been.
 
 In `show`, each step's state goes between its lanes and its name: `✓` done or stood in for,
-`▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A workflow that does not route on
-results takes them from its tasks' statuses.
+`▶` running, `⏳` waiting, `⏭` skipped or archived, `⛔` blocked. A workflow that routes on results
+takes them from its step lines, which call a started step whose tasks have not run yet running,
+`▶`, as the list below says. A workflow that does not takes them from its tasks' statuses, so a
+step is `⏳` until one of its tasks runs; a step of several tasks, none blocked, is `▶` once any
+of them is running, in review or done, until all are done or archived, as `● ▶ evaluate ×5 3/5`.
 
 A line is at most 40 characters, so it fits a phone, a long name cut with `…`. A workflow with
 more than 6 lanes open at once, more than 60 lines, or a line leaving a name fewer than 10

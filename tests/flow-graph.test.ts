@@ -179,12 +179,21 @@ describe("a step's state mark from its tasks' board statuses", () => {
     ]);
   });
 
-  it('maps a grouped step: blocked first, then all archived, all finished, any working, else waiting', () => {
+  it('maps a grouped step: blocked first, then all archived, all finished, any working or done, else waiting', () => {
     expect(statusMark(['running', 'blocked', 'archived'])).toBe('⛔');
     expect(statusMark(['archived', 'archived'])).toBe('⏭');
     expect(statusMark(['done', 'archived'])).toBe('✓');
     expect(statusMark(['done', 'review'])).toBe('▶');
-    expect(statusMark(['done', 'ready'])).toBe('⏳');
+    // Part done, none working: in progress, so its D/T shows.
+    expect(statusMark(['done', 'ready'])).toBe('▶');
+    expect(statusMark(['archived', 'ready'])).toBe('⏳');
+    expect(statusMark(['todo', 'ready'])).toBe('⏳');
+  });
+
+  it('draws a grouped step part done as in progress, with its tasks done', () => {
+    const five = ['acme', 'globex', 'initech', 'umbrella', 'hooli'].map((item, i) => ({ ref: `evaluate:${i + 1}`, parents: [], step: 'evaluate', item }));
+    const statuses = new Map(five.map((t, i) => [t.ref, i < 3 ? 'done' : 'ready']));
+    expect(flowLines(dagGraph(five, statuses))).toEqual(['● ▶ evaluate ×5 3/5']);
   });
 });
 

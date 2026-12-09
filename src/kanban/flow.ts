@@ -250,15 +250,15 @@ const WORKING = new Set(['running', 'review', 'reviewing']);
 /**
  * The state mark of a plain step's tasks, by their board statuses (§2.4): `⛔`
  * if any is blocked, else `⏭` if all are archived, else `✓` if all are done or
- * archived, else `▶` if any is running or in review, else `⏳`. A task alone is
- * a step of one: `done` `✓`, running or in review `▶`, `blocked` `⛔`, `todo`
- * or `ready` `⏳`, `archived` `⏭`.
+ * archived, else `▶` if any is running or in review, or done, so a step part
+ * done is in progress, else `⏳`. A task alone is a step of one: `done` `✓`,
+ * running or in review `▶`, `blocked` `⛔`, `todo` or `ready` `⏳`, `archived` `⏭`.
  */
 export function statusMark(statuses: readonly string[]): string {
   if (statuses.includes('blocked')) return '⛔';
   if (statuses.every((s) => s === 'archived')) return '⏭';
   if (statuses.every((s) => s === 'done' || s === 'archived')) return '✓';
-  if (statuses.some((s) => WORKING.has(s))) return '▶';
+  if (statuses.some((s) => WORKING.has(s) || s === 'done')) return '▶';
   return '⏳';
 }
 
