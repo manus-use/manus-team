@@ -516,8 +516,12 @@ describe('the aggregate step of docs/examples.md, workflow 7', () => {
     const b = (blocks.get('docs/examples.md') ?? []).find((x) => x.marker === 'show dependency-exposure started') as Block;
     const shown = await h.mt(['kanban', 'workflow', 'show', id]);
     expect(shown.code, shown.err).toBe(0);
-    // The step lines, without the tasks under them, whose ids are this start's.
-    expect(shown.out.split('\n').filter((l) => /^\S/.test(l) && /^[▶⏳✓⏭↪]/u.test(l)).map((l) => l.trimEnd())).toEqual(b.body.split('\n'));
+    // The flow diagram, as the code draws it, then a blank line and the step lines.
+    const [diagram = '', lines = ''] = b.body.split('\n\n');
+    expect(shown.out.split('\n\n')[0]).toEqual(diagram);
+    // The step lines, by their `<mark> <name>: ` shape, so neither the diagram's lines, a handler's
+    // `↪ <name> ◀ …` among them, nor the tasks under the steps, whose ids are this start's, are taken.
+    expect(shown.out.split('\n').filter((l) => /^[^\s\w] [a-z][a-z0-9-]*: /u.test(l)).map((l) => l.trimEnd())).toEqual(lines.split('\n'));
   });
 
   it("is linked to the guide's aggregate step, from the README and from the example, by an anchor that resolves", () => {

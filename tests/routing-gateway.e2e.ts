@@ -260,6 +260,23 @@ describe('workflow routing through createGateway', () => {
     expect(pendingOf(db(), id).find((p) => p.step === 'patch')).toMatchObject({ state: 'skipped', reason: { by: 'when', why: 'intake.patch is false' } });
     expect(members(id)).toBe(7);
     await say(`/kanban workflow show ${id}`);
-    expect(lark.texts.at(-1)?.text.split('\n')[0]).toBe(`**vi-workflow** \`${id}\`: done, 10 of 10 done`);
+    // The flow diagram reaches the chat whole, in its code block, above the reply's head (flow diagram spec §3.3).
+    expect(lark.texts.at(-1)?.text.split('\n').slice(0, 15)).toEqual([
+      '```',
+      '● ✓ intake',
+      '├─┬─╮',
+      '● │ │ ✓ va ?',
+      '├─┼─┼─╮',
+      '● │ │ │ ⏭ verify ?',
+      '│ ● │ │ ✓ exposure ×≤100',
+      '│ │ ● │ ⏭ registry ?',
+      '├─┴─┴─╯',
+      '● ✓ report',
+      '● ⏭ patch ?',
+      '↪ escalate ◀ from va',
+      '```',
+      '',
+      `**vi-workflow** \`${id}\`: done, 10 of 10 done`,
+    ]);
   });
 });

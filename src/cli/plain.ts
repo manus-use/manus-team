@@ -14,6 +14,7 @@ import {
   type PreviewLine,
   type WakeShow,
 } from '../kanban/chat-render.js';
+import { FLOW_TOO_LARGE, flowFor, type FlowTask } from '../kanban/flow.js';
 import { laterCount, laterLines, type Plan } from '../kanban/routing.js';
 import type { DisplayStatus } from '../kanban/status.js';
 import type { Assignee, GateRow, TaskRow, Waiting } from '../kanban/types.js';
@@ -290,11 +291,22 @@ function named(name: string | null): string {
 }
 
 /**
+ * A workflow's flow diagram as the terminal prints it (flow diagram spec §3.3):
+ * its lines, or the line said in place of a graph too large to draw, then a
+ * blank line; nothing for an empty graph. Masked as it was drawn, unescaped.
+ */
+function flowText(flow: string[] | 'too-large'): string[] {
+  if (flow === 'too-large') return [FLOW_TOO_LARGE, ''];
+  return flow.length === 0 ? [] : [...flow, ''];
+}
+
+/**
  * `mt kanban workflow preview` (workflows spec §6): what a start would make, as chat's
  * preview says it, a line a task with its ref, its title, its assignee, its
- * parents' refs and how many gates it has, and that nothing was made.
+ * parents' refs and how many gates it has, and that nothing was made; above
+ * them, the flow diagram of its plan, or of its DAG's tasks (flow diagram spec §3.3).
  */
-export function previewText(name: string, board: string, lines: readonly PreviewLine[], plan: Plan | null = null): string[] {
+export function previewText(name: string, board: string, lines: readonly PreviewLine[], plan: Plan | null, tasks: readonly FlowTask[]): string[] {
   const n = lines.length;
   const rows = lines.map((t) => [
     line(t.ref, 64),
@@ -306,6 +318,7 @@ export function previewText(name: string, board: string, lines: readonly Preview
   // A routed file's steps made later, in the words of a check, and how many it could make (workflow routing spec §12.3).
   const later = plan === null ? [] : laterLines(plan).map((l) => `  ${line(l.step, 64)}: ${line(l.words, 400)}`);
   return [
+    ...flowText(flowFor(plan, tasks)),
     `${line(name, 80)} would make ${plan === null ? `${n} task${n === 1 ? '' : 's'}` : laterCount(plan, n)}, on board ${line(board, 80)}:`,
     ...table(rows).map((r) => `  ${r}`),
     ...later,
@@ -402,9 +415,21 @@ export function instancesText(
   return [...table([['instance', 'workflow', 'status', 'members', 'by', 'when'], ...rows]), ...past];
 }
 
-/** `mt kanban workflow show` (workflows spec §10): the instance, every member by step, and its related tasks apart, uncut. */
+/**
+ * `mt kanban workflow show` (workflows spec §10): the instance, every member by step, and its related tasks apart, uncut;
+ * above them, the flow diagram of its stored plan and step lines, or of its stored DAG and its members' statuses (flow diagram spec §3.3).
+ */
 export function instanceText(view: {
-  instance: { instanceId: string; name: string | null; board: string; createdBy: string; createdVia: { kind: string }; createdAt: number; dag: { params: Readonly<Record<string, string | readonly string[]>> } };
+  instance: {
+    instanceId: string;
+    name: string | null;
+    board: string;
+    createdBy: string;
+    createdVia: { kind: string };
+    createdAt: number;
+    plan: Plan | null;
+    dag: { params: Readonly<Record<string, string | readonly string[]>>; tasks: readonly FlowTask[] };
+  };
   description: string | undefined;
   members: readonly { step: string; item: string | null; ref?: string; task: { taskId: string; phase: string; blockKind: string | null; blockReason: string | null; assignee: Assignee | null; createdFromTask: string | null }; status: string }[];
   related: readonly { task: { taskId: string; title: string }; status: string }[];
@@ -414,10 +439,11 @@ export function instanceText(view: {
   total: number;
   blocked: number;
   /** A routed instance's step lines (workflow routing spec §12.1). */
-  steps?: readonly { step: string; mark: string; text: string; state: string }[];
+  steps?: readonly { step: string; mark: string; text: string; state: string; items: number | null; done: number | null; from: string | null }[];
   routingFailed?: { at: number; error: string };
 }): string[] {
   const { instance } = view;
+  const statuses = new Map(view.members.flatMap((m) => (m.ref === undefined ? [] : [[m.ref, m.status] as const])));
   const how =
     instance.createdVia.kind === 'chat'
       ? 'in chat'
@@ -427,6 +453,7 @@ export function instanceText(view: {
           ? `by a wake of ${view.members[0]?.task.createdFromTask ?? 'a task'}`
           : `by a run of ${view.members[0]?.task.createdFromTask ?? 'a task'}`;
   const out = [
+    ...flowText(flowFor(instance.plan, instance.dag.tasks, view.steps ?? [], statuses)),
     `${line(instance.name ?? '(no workflow)', 80)} (${instance.instanceId}): ${view.status === 'blocked' ? `blocked (${view.blocked})` : view.status}, ${membersDone(view)}, on board ${line(instance.board, 80)}`,
     ...(view.description === undefined ? [] : [line(view.description, 400)]),
     `started by ${line(instance.createdBy, 80)}, ${how}, ${when(instance.createdAt)}`,

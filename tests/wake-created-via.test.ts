@@ -80,7 +80,7 @@ describe('the key namespace wake:', () => {
 
 describe('how a thing made by a wake is said', () => {
   const view = (kind: string) => ({
-    instance: { instanceId: 'wf_one', name: 'flow', board: 'default', createdBy: ALICE, createdVia: { kind }, createdAt: 0, dag: { params: {} } },
+    instance: { instanceId: 'wf_one', name: 'flow', board: 'default', createdBy: ALICE, createdVia: { kind }, createdAt: 0, plan: null, dag: { params: {}, tasks: [] } },
     description: undefined,
     members: [{ step: 'a', item: null, task: { ...newTask(h.db), createdFromTask: 'k_source' }, status: 'ready' as const }],
     related: [],

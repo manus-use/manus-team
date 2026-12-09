@@ -44,7 +44,24 @@ function preview() {
 describe('the preview of a routed file', () => {
   it('lists the plain tasks, then each step made later, the first line counting both', () => {
     const r = preview();
+    const flow = [
+      '● intake',
+      '├─╮',
+      '● │ va ?',
+      '├─┼─┬─╮',
+      '● │ │ │ verify ?',
+      '│ │ ● │ exposure ×≤100',
+      '│ ● │ │ registry ?',
+      '├─┴─┴─╯',
+      '● report',
+      '● patch ?',
+      '↪ escalate ◀ va',
+    ];
     expect(renderPreview('vi-workflow', r.dag, (n) => n, undefined, 'default', r.plan).split('\n')).toEqual([
+      '```',
+      ...flow,
+      '```',
+      '',
       'vi-workflow would make 1 task now, and up to 108 more as results come, on board **vi**:',
       '- `intake` CVE-1 · intake, for vi-coordinator',
       '- va: when intake.kind is cve; on gave up, routed to escalate',
@@ -56,7 +73,9 @@ describe('the preview of a routed file', () => {
       '- patch: when intake.patch is true',
       'Nothing was made: `/kanban workflow start vi-workflow`, with these params, makes it.',
     ]);
-    expect(previewText('vi-workflow', 'vi', previewLines(r.dag), r.plan)).toEqual([
+    expect(previewText('vi-workflow', 'vi', previewLines(r.dag), r.plan, r.dag.tasks)).toEqual([
+      ...flow,
+      '',
       'vi-workflow would make 1 task now, and up to 108 more as results come, on board vi:',
       '  intake  CVE-1 · intake  role vi-coordinator',
       '  va: when intake.kind is cve; on gave up, routed to escalate',
@@ -76,7 +95,12 @@ describe('the preview of a routed file', () => {
     const wide: Plan = { ...plan, steps: plan.steps.map((s) => (s.step === 'intake' ? { ...s, outputs: { ...s.outputs, packages: { list: 'string', max: 100 } } } : s)) };
     const more: Plan = { ...wide, steps: [...wide.steps, ...[1, 2, 3, 4].map((n) => ({ ...(wide.steps[4] as Plan['steps'][number]), step: `exposure${n}` }))] };
     expect(mostLater(more)).toBe(508);
-    expect(renderPreview('vi-workflow', r.dag, (n) => n, undefined, 'vi', more).split('\n')[0]).toBe('vi-workflow would make 1 task now, and up to 508 more as results come, at most 500 in all, on board **vi**:');
+    // va's seven children take more than 6 columns: the diagram's place says so, plainly, not in a code block (flow diagram spec §2.5).
+    expect(renderPreview('vi-workflow', r.dag, (n) => n, undefined, 'vi', more).split('\n').slice(0, 3)).toEqual([
+      '(too large to draw; the steps are listed below)',
+      '',
+      'vi-workflow would make 1 task now, and up to 508 more as results come, at most 500 in all, on board **vi**:',
+    ]);
   });
 });
 

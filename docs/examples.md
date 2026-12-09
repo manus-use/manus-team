@@ -556,10 +556,19 @@ instance's plan until the results they read are in:
 > 4 more steps are made as results come: `/kanban workflow show w_…` follows them.
 > This thread hears when each task is done, needs review, has changes requested, blocks, is retried after a failure, gives up or is stranded.
 
-`/kanban workflow show w_…` then lists every step, and what each waits for:
+`/kanban workflow show w_…` then draws the workflow as a text flow diagram, each step's state
+before its name, above its step lines, which say what each step waits for:
 
 <!-- example: show dependency-exposure started -->
 ```
+● ▶ inventory
+● ⏳ exposure ×≤50
+● ⏳ summarise
+├─╮
+● │ ⏳ patch ? ×≤50
+├─╯
+● ⏳ report
+
 ▶ inventory: running
 ⏳ exposure: waiting for inventory
 ⏳ summarise: waiting for exposure

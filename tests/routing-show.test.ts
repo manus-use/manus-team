@@ -82,8 +82,25 @@ describe('workflow show of a routed instance', () => {
     const r = service.instance(id);
     if (!r.ok) throw new Error(r.message);
     const text = renderInstance(r.view, 'vi', (a) => (a === null ? 'nobody' : `role ${a.name}`), () => undefined);
+    // The flow diagram first, in a code block, unescaped (flow diagram spec §3.3).
+    expect(anon(text).split('\n').slice(0, 14)).toEqual([
+      '```',
+      '● ✓ intake',
+      '├─╮',
+      '● │ ✓ va ?',
+      '├─┼─┬─╮',
+      '● │ │ │ ⏭ verify ?',
+      '│ │ ● │ ▶ exposure ×≤100 1/3',
+      '│ ● │ │ ⏭ registry ?',
+      '├─┴─┴─╯',
+      '● ⏳ report',
+      '● ⏭ patch ?',
+      '↪ escalate ◀ from va',
+      '```',
+      '',
+    ]);
     // Chat's markdown escapes the parentheses, as every label does.
-    expect(anon(text).split('\n').slice(3)).toEqual([
+    expect(anon(text).split('\n').slice(17)).toEqual([
       'Params: case: CVE-1',
       '✓ intake: done \\(kind=cve, verify=false, patch=false, bnpm=false, 3 packages\\)',
       '- `k_…` done · role vi-coordinator',
@@ -100,7 +117,23 @@ describe('workflow show of a routed instance', () => {
       '⏳ report: waiting for exposure',
       '⏭ patch: skipped \\(intake.patch is false\\), waiting for report',
     ]);
-    expect(anon(text).split('\n')[0]).toBe('**vi-workflow** `w_…`: running, 6 of 10 done · board: **vi**');
+    expect(anon(text).split('\n')[14]).toBe('**vi-workflow** `w_…`: running, 6 of 10 done · board: **vi**');
+  });
+
+  it("gives a fan-out's items done and a routed handler's last step, and null on every other line", async () => {
+    const id = await staged();
+    const r = service.instance(id);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.view.steps?.map((l) => [l.step, l.items, l.done, l.from])).toEqual([
+      ['intake', null, null, null],
+      ['va', null, null, null],
+      ['escalate', null, null, 'va'],
+      ['verify', null, null, null],
+      ['exposure', 3, 1, null],
+      ['registry', null, null, null],
+      ['report', null, null, null],
+      ['patch', null, null, null],
+    ]);
   });
 
   it('names the stand-in that won by its task, not a helper routed from the step before it', async () => {
@@ -166,8 +199,8 @@ describe('workflow show of a routed instance', () => {
       ],
     };
     expect(stepLines(plan, [{ step: 'a', ref: 'a', taskId: 'k_a', phase: 'open' }], [{ step: 'b', state: 'waiting', reason: null }], [], [], new Map())).toEqual([
-      { step: 'a', mark: '▶', text: 'a: running', state: 'running', why: null, items: null, routes: 0 },
-      { step: 'b', mark: '⏳', text: 'b: waiting for a', state: 'waiting', why: null, items: null, routes: 0 },
+      { step: 'a', mark: '▶', text: 'a: running', state: 'running', why: null, items: null, done: null, from: null, routes: 0 },
+      { step: 'b', mark: '⏳', text: 'b: waiting for a', state: 'waiting', why: null, items: null, done: null, from: null, routes: 0 },
     ]);
     expect(stepLines(plan, [{ step: 'a', ref: 'a', taskId: 'k_a', phase: 'blocked' }], [{ step: 'b', state: 'waiting', reason: null }], [], [], new Map())[0]).toMatchObject({
       mark: '⛔',
@@ -188,8 +221,25 @@ describe('mt kanban workflow show of a routed instance', () => {
     const id = await staged();
     const plain = await mt(id);
     expect(plain.code).toBe(0);
+    expect(anon(plain.out).split('\n').slice(0, 13)).toEqual([
+      '● ✓ intake',
+      '├─╮',
+      '● │ ✓ va ?',
+      '├─┼─┬─╮',
+      '● │ │ │ ⏭ verify ?',
+      '│ │ ● │ ▶ exposure ×≤100 1/3',
+      '│ ● │ │ ⏭ registry ?',
+      '├─┴─┴─╯',
+      '● ⏳ report',
+      '● ⏭ patch ?',
+      '↪ escalate ◀ from va',
+      '',
+      'vi-workflow (w_…): running, 6 of 10 done, on board vi',
+    ]);
     expect(anon(plain.out)).toContain('↪ escalate: routed from va (gave up), standing in\n  k_… escalate:1 done · role vi-coordinator');
-    const json = JSON.parse((await mt(id, '--json')).out) as { steps: unknown[] };
+    const json = JSON.parse((await mt(id, '--json')).out) as { steps: object[] };
+    // --json picks its fields one by one: the step lines' done and from are not among them.
+    for (const s of json.steps) expect(Object.keys(s)).toEqual(['step', 'state', 'why', 'items', 'routes']);
     expect(json.steps).toContainEqual({ step: 'escalate', state: 'routed', why: 'gave up', items: null, routes: 1 });
     expect(json.steps).toContainEqual({ step: 'exposure', state: 'running', why: null, items: 3, routes: 0 });
     expect(json.steps).toContainEqual({ step: 'verify', state: 'skipped', why: 'intake.verify is false', items: null, routes: 0 });
@@ -198,5 +248,6 @@ describe('mt kanban workflow show of a routed instance', () => {
     const dag = await mt(id, '--dag');
     expect(dag.err).toBe(`mt: instance ${id} has a plan: its DAG holds only the steps made at the start, and mt kanban workflow show ${id} --plan prints the rest`);
     expect(JSON.parse(dag.out)).toMatchObject({ workflow: 'vi-workflow', tasks: [{ ref: 'intake' }] });
+    expect(`${dag.out}${plan.out}`).not.toContain('●');
   });
 });

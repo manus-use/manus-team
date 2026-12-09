@@ -321,8 +321,9 @@ describe('chat', () => {
   });
 
   it("names the board in a preview as the reply does, and in the workflow list", async () => {
-    expect((await say('workflow preview vi-sync')).split('\n')[0]).toBe('vi-sync would make 1 task, on board **vi**:');
-    expect((await say('workflow preview plain')).split('\n')[0]).toBe('plain would make 1 task:');
+    // Below the flow diagram's code block and its blank line (flow diagram spec §3.3).
+    expect((await say('workflow preview vi-sync')).split('\n')[4]).toBe('vi-sync would make 1 task, on board **vi**:');
+    expect((await say('workflow preview plain')).split('\n')[4]).toBe('plain would make 1 task:');
     const list = await say('workflow list');
     expect(list).toContain('- **vi-sync** · params: none · board **vi**');
     expect(list).toContain('- **plain** · params: none');
