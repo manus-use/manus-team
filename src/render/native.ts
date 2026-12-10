@@ -419,6 +419,46 @@ export function removeCopies(cwd: string, paths: readonly string[], deps: Pick<C
   return notes;
 }
 
+/**
+ * A note for each of a role's imported skills a project skill shadows: a
+ * folder, or a SKILL.md front matter `name:`, equal to an imported skill's
+ * name, in `cwd`'s `.trae/skills/` or the git root's. TRAE CLI gives the run
+ * the project's, so it is said; it is not a failure.
+ */
+export function shadowNotes(cwd: string, role: Role): string[] {
+  const imported = new Set(role.skills.filter((s) => !isOwnSkill(role, s)).map((s) => s.name));
+  if (imported.size === 0) return [];
+  const notes: string[] = [];
+  try {
+    const root = gitRootOf(cwd);
+    for (const dir of new Set([cwd, ...(root === undefined ? [] : [root])])) {
+      const skillsDir = traeSkillsDir(dir, false);
+      if (skillsDir === undefined) continue;
+      for (const entry of entries(skillsDir)) {
+        const path = join(skillsDir, entry);
+        const named = imported.has(entry) ? entry : frontMatterNameAt(path);
+        if (named !== undefined && imported.has(named)) {
+          notes.push(`the project's skill ${path} shadows role ${role.name}'s imported skill ${named}, so the run gets the project's`);
+        }
+      }
+    }
+  } catch {
+    // A directory that cannot be read shadows nothing traex could read either.
+  }
+  return notes;
+}
+
+/** The front matter name of the SKILL.md in a real directory, read at most 64 KiB; undefined for any other. */
+function frontMatterNameAt(dir: string): string | undefined {
+  if (!realDir(dir)) return undefined;
+  try {
+    const bytes = readRegular(join(dir, 'SKILL.md'), { role: '', files: 0, bytes: MAX_PACKAGE_BYTES - 64 * 1024 });
+    return bytes === undefined ? undefined : skillMdName(bytes.toString('utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
 /** The directory where a `.git`, a directory or a file, is found: in `cwd` or the nearest parent; undefined outside git. */
 export function gitRootOf(cwd: string): string | undefined {
   for (let dir = cwd; ; dir = dirname(dir)) {
