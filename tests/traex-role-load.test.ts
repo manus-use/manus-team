@@ -94,6 +94,24 @@ describe('Role.traexSkillDirs', () => {
     });
   });
 
+  it('refuses a skill when its traex folder cannot be read, and the role still loads', () => {
+    if (process.getuid?.() === 0) return;
+    userSkill('.agents/skills', 'lark-im');
+    const blocked = join(base, 'home', '.trae', 'skills');
+    mkdirSync(blocked, { recursive: true });
+    try {
+      // mode 000: traex would look here first, but lstat fails with EACCES.
+      require('fs').chmodSync(blocked, 0o000);
+      const r = load(`${TRAEX}  skills: [lark-im]\n`);
+      expect(r.traexSkillDirs?.get('lark-im')).toEqual({
+        kind: 'refused',
+        reason: `${blocked}/lark-im cannot be read: EACCES: permission denied, lstat '${blocked}/lark-im'`,
+      });
+    } finally {
+      require('fs').chmodSync(blocked, 0o755);
+    }
+  });
+
   it('is absent for a role that imports no skill', () => {
     expect(load(TRAEX)).not.toHaveProperty('traexSkillDirs');
   });

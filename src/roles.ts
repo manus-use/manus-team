@@ -454,18 +454,24 @@ function importSkills(role: string, configPath: string, names: readonly string[]
     }
     const dir = roots
       .map((root) => join(root, name))
-      .find(
-        (d) =>
-          lstatSync(d, { throwIfNoEntry: false })?.isDirectory() === true &&
-          lstatSync(join(d, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() === true,
-      );
+      .find((d) => {
+        try {
+          return (
+            lstatSync(d, { throwIfNoEntry: false })?.isDirectory() === true &&
+            lstatSync(join(d, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() === true
+          );
+        } catch {
+          return false;
+        }
+      });
     if (dir === undefined) {
       throw new ConfigError(
         `role ${role}: agent.skills names ${name}, which is in none of ${roots.join(', ')} ` +
           '(a symlinked skill directory or SKILL.md is not followed)',
       );
     }
-    out.push(readSkillDir(dir, name));
+    const { text, ...skill } = readSkillDir(dir, name);
+    out.push(skill);
   }
   return out;
 }
@@ -497,16 +503,25 @@ function traexSkillDirsOf(imported: readonly Skill[], env: Env): Map<string, Tra
 function traexLookup(roots: readonly string[], name: string): TraexSkillDir {
   for (const root of roots) {
     const dir = join(root, name);
-    const stat = lstatOrNone(dir);
+    let stat: ReturnType<typeof lstatSync> | undefined;
+    try {
+      stat = lstatOrNone(dir);
+    } catch (err) {
+      return { kind: 'refused', reason: `${dir} cannot be read: ${(err as Error).message}` };
+    }
     if (stat === undefined) continue;
     if (!stat.isDirectory()) {
       return { kind: 'refused', reason: `${dir} is not a real directory, and TRAE CLI would follow a link there and read it` };
     }
-    if (lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
-      return {
-        kind: 'refused',
-        reason: `${dir} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
-      };
+    try {
+      if (lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
+        return {
+          kind: 'refused',
+          reason: `${dir} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
+        };
+      }
+    } catch (err) {
+      return { kind: 'refused', reason: `${join(dir, 'SKILL.md')} cannot be read: ${(err as Error).message}` };
     }
     try {
       readSkillDir(dir, name);
@@ -595,16 +610,15 @@ function readSkills(dir: string): { skills: Skill[]; notes: string[] } {
       notes.push(`ignoring ${dir}: a skill is a directory holding a SKILL.md`);
       continue;
     }
-    const skill = readSkillDir(dir, entry.name);
+    const { text, ...skill } = readSkillDir(dir, entry.name);
     // Whether a copy's name can replace its name: line, the line rewritten to its own name parsing back to it.
-    const text = readFileSync(skill.path, 'utf8');
     skills.push({ ...skill, plainName: skillMdName(withSkillName(text, skill.name) ?? '') === skill.name });
   }
   return { skills, notes };
 }
 
 /** One skill directory: its SKILL.md's front matter, whose name must be the directory's. */
-function readSkillDir(dir: string, dirName: string): Skill {
+function readSkillDir(dir: string, dirName: string): Skill & { text: string } {
   const path = join(dir, 'SKILL.md');
   let text: string;
   try {
@@ -636,5 +650,5 @@ function readSkillDir(dir: string, dirName: string): Skill {
       `${path}: its name ${JSON.stringify(name)} does not match its directory ${JSON.stringify(dirName)}`,
     );
   }
-  return { name, description, dir, path };
+  return { name, description, dir, path, text };
 }
