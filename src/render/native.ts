@@ -390,9 +390,17 @@ export function placeSkills(cwd: string, rendered: Rendered, role: Role, deps: C
 export function removeCopies(cwd: string, paths: readonly string[], deps: Pick<CopyDeps, 'home' | 'git'>): string[] {
   if (paths.length === 0) return [];
   const notes: string[] = [];
-  const repo = gitRootOf(cwd) !== undefined;
-  const skillsDir = traeSkillsDir(cwd, false);
-  const inner = innerRepoOf(cwd);
+  let repo: boolean;
+  let skillsDir: string | undefined;
+  let inner: string | undefined;
+  try {
+    repo = gitRootOf(cwd) !== undefined;
+    skillsDir = traeSkillsDir(cwd, false);
+    inner = innerRepoOf(cwd);
+  } catch (err) {
+    // cwd itself could not be read (gone, a file, no access): nothing is removed.
+    return paths.map((path) => `kept ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
   for (const path of paths) {
     try {
       if (skillsDir === undefined || dirname(path) !== skillsDir) {

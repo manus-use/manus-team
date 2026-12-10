@@ -108,6 +108,30 @@ describe('Dispatcher: a traex role', () => {
     expect(readdirSync(join(mt, 'rendered', 'implementer'))).toHaveLength(1);
   });
 
+  it('falls back to the prompt, noted, when placing throws, and the run is not stranded', async () => {
+    writeFileSync(join(web, '.trae'), 'in the way');
+    // A placing failure releases what it placed; a release that throws makes the placing throw.
+    class Throwing extends PackagesInUse {
+      override releaseCopies(): string[] {
+        throw new Error('the in-use set broke');
+      }
+    }
+    const h = harness([traexRole(base)], { packages: new Throwing() });
+    const task = h.create({ workspace: 'web' });
+    completes(h, h.driver('implementer'));
+    h.dispatcher.pass();
+    await h.dispatcher.idle();
+    const [run] = runsOf(h.t.db, task.taskId);
+    expect(run?.outcome).toBe('completed');
+    expect(run?.agentConfig).toMatchObject({ native: false });
+    expect(h.driver('implementer').starts[0]?.session).toBeUndefined();
+    expect(promptOf(h)).toContain('# Your role\n\nYou change code in this repository.');
+    expect(h.notes).toContain(
+      `kanban: run ${run?.runId}: copying role implementer's own skills into its working directory failed, so its role.md and skills go in the prompt: ` +
+        'the in-use set broke',
+    );
+  });
+
   it('falls back to the prompt with no home to mark copies with, and renders a role with no own skills all the same', async () => {
     const h = harness([traexRole(base), traexRole(base, { name: 'reviewer', own: {} })], {}, false);
     const a = h.create({ workspace: 'web' });

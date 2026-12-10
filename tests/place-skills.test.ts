@@ -360,4 +360,13 @@ describe('removeCopies', () => {
     symlinkSync(moved, join(cwd, '.trae'));
     expect(removeCopies(cwd, [copy], { home, git: undefined })).toEqual([`kept ${copy}: ${skills()} is not a real directory`]);
   });
+
+  it('keeps every folder, noted, and throws nothing when the working directory has become a file', () => {
+    const { copy } = placed();
+    rmSync(cwd, { recursive: true });
+    writeFileSync(cwd, 'no longer a directory');
+    const other = join(skills(), 'mt-implementer-lint-01234567');
+    const notes = removeCopies(cwd, [copy, other], { home, git: standIn().run });
+    expect(notes).toEqual([expect.stringMatching(new RegExp(`^kept ${copy}: ENOTDIR`)), expect.stringMatching(new RegExp(`^kept ${other}: ENOTDIR`))]);
+  });
 });

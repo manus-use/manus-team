@@ -839,6 +839,19 @@ export class CronScheduler {
    * with its role in the prompt.
    */
   #place(entry: Entry, role: Role, renderer: Renderer, rendered: Rendered, job: JobRow): boolean {
+    try {
+      return this.#placeCopies(entry, role, renderer, rendered, job);
+    } catch (err) {
+      // A throw falls back to the prompt, as any placing failure does.
+      this.#note(
+        `cron: fire ${entry.fireId}: copying role ${role.name}'s own skills into its working directory failed, ` +
+          `so its role.md and skills go in the prompt: ${message(err)}`,
+      );
+      return false;
+    }
+  }
+
+  #placeCopies(entry: Entry, role: Role, renderer: Renderer, rendered: Rendered, job: JobRow): boolean {
     if (renderer.workspaceSkills !== true) return true;
     const cwd = this.#deps.workspaceDirs.get(job.workspace);
     if (cwd !== undefined) for (const line of shadowNotes(cwd, role)) this.#note(`cron: fire ${entry.fireId}: ${line}`);

@@ -1141,6 +1141,19 @@ export class Dispatcher {
    * then goes with its role in the prompt, never half native.
    */
   #place(claimed: Claimed, role: Role, renderer: Renderer, rendered: Rendered, handle: RunHandle): boolean {
+    try {
+      return this.#placeCopies(claimed, role, renderer, rendered, handle);
+    } catch (err) {
+      // Never thrown on: #drive's caller drops a rejection, and the run would hold its slot unended.
+      this.#note(
+        `kanban: run ${claimed.run.runId}: copying role ${role.name}'s own skills into its working directory failed, ` +
+          `so its role.md and skills go in the prompt: ${message(err)}`,
+      );
+      return false;
+    }
+  }
+
+  #placeCopies(claimed: Claimed, role: Role, renderer: Renderer, rendered: Rendered, handle: RunHandle): boolean {
     if (renderer.workspaceSkills !== true) return true;
     const runId = claimed.run.runId;
     const workspace = claimed.run.workspace;
