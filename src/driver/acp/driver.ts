@@ -58,10 +58,21 @@ async function refusal(method: string, request: Promise<unknown>): Promise<strin
     return undefined;
   } catch (error) {
     if (!(error instanceof RequestError)) throw error;
-    const data = typeof error.data === 'string' ? `: ${error.data}` : '';
+    // An object's reason is kept too, as JSON: the cut below bounds it.
+    const data =
+      typeof error.data === 'string' ? `: ${error.data}` : error.data === undefined ? '' : `: ${safeJson(error.data)}`;
     // The agent's words, bound for the log and an event: masked, on one line.
     const line = `${method} refused (${error.code}): ${error.message}${data}`;
     return redactKnownSecrets(line).replace(/\s+/g, ' ').trim().slice(0, 500);
+  }
+}
+
+/** JSON for a value that may not serialize (a cycle, a BigInt): none then. */
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return '';
   }
 }
 
@@ -293,6 +304,10 @@ class AcpRuntime implements AgentRuntime {
         }
         refused.push(answer);
       }
+    }
+
+    if (opts.providerSessionId !== undefined && !canResume && !canLoad) {
+      refused.push('the agent offers neither session/resume nor session/load');
     }
 
     const created: NewSessionResponse = await conn.agent.request('session/new', {

@@ -62,8 +62,8 @@ function result(id, value) {
   send({ jsonrpc: '2.0', id, result: value });
 }
 
-function failure(id, message) {
-  send({ jsonrpc: '2.0', id, error: { code: -32603, message } });
+function failure(id, message, data) {
+  send({ jsonrpc: '2.0', id, error: { code: -32603, message, ...(data === undefined ? {} : { data }) } });
 }
 
 function notify(method, params) {
@@ -274,7 +274,7 @@ async function handle(message) {
     case 'session/load':
       record({ method, sessionId: params.sessionId });
       if (MODE === 'refuse-resume') {
-        failure(id, 'Resource not found');
+        failure(id, 'Resource not found', { details: 'no thread ses_from_another_agent' });
         return;
       }
       current = params.sessionId;

@@ -103,6 +103,48 @@ describe("an ACP agent's plan", () => {
     expect(todos[2]).toEqual({ content: 'step 0', status: 'pending' });
   });
 
+  it('leaves the list as it is for a plan with no entries list, or one with only control characters', async () => {
+    const h = harness();
+    h.create({ workspace: 'web' });
+    let runId = '';
+    h.driver('implementer').scripts.push(async (ctl) => {
+      runId = runIn(h, ctl).runId;
+      plan(ctl, [{ content: 'Read the code', status: 'in_progress' }]);
+      await drain();
+      ctl.emit({ kind: 'plan', raw: { sessionUpdate: 'plan' } });
+      ctl.emit({ kind: 'plan', raw: { sessionUpdate: 'plan', entries: 'nope' } });
+      plan(ctl, [{ content: 'Fix it', status: 'pending' }, { content: '\u0007\u0000', status: 'pending' }]);
+      await drain();
+      await reportComplete(h, runId, 'done');
+      ctl.end('completed');
+    });
+
+    h.dispatcher.pass();
+    await h.dispatcher.idle();
+    expect(getRun(h.t.db, runId)?.todos).toEqual([{ content: 'Fix it', status: 'pending' }]);
+  });
+
+  it('is let go once its run has ended', async () => {
+    const h = harness();
+    h.create({ workspace: 'web' });
+    let runId = '';
+    let sessionId = '';
+    h.driver('implementer').scripts.push(async (ctl) => {
+      const run = runIn(h, ctl);
+      runId = run.runId;
+      sessionId = run.sessionId ?? '';
+      plan(ctl, [{ content: 'Read the code', status: 'completed' }]);
+      await drain();
+      await reportComplete(h, runId, 'done');
+      ctl.end('completed');
+    });
+
+    h.dispatcher.pass();
+    await h.dispatcher.idle();
+    h.dispatcher.plan(sessionId, { sessionUpdate: 'plan', entries: [{ content: 'late', status: 'pending' }] });
+    expect(getRun(h.t.db, runId)?.todos).toEqual([{ content: 'Read the code', status: 'completed' }]);
+  });
+
   it('is let go in a session that is no open run’s', () => {
     const h = harness();
     expect(() => h.dispatcher.plan('s_chat', { sessionUpdate: 'plan', entries: [{ content: 'x', status: 'pending' }] })).not.toThrow();

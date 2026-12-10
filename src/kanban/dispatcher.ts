@@ -33,6 +33,7 @@ import { SUPERSEDING_OUTCOMES, type CommentRow, type RunKind, type RunRow } from
 import { limitsReached } from './waiting.js';
 import { WORKER_LIMITS } from './limits.js';
 import { isRecord } from './task-checks.js';
+import { stripControl } from '../text.js';
 import type { Prepared, Workdirs } from './worktree.js';
 
 /**
@@ -910,13 +911,19 @@ export class Dispatcher {
     if (open === undefined || !isRecord(raw) || !Array.isArray(raw['entries'])) return;
     const todos = raw['entries']
       .flatMap((entry: unknown) =>
-        isRecord(entry) && typeof entry['content'] === 'string' && entry['content'].trim() !== '' && typeof entry['status'] === 'string'
+        isRecord(entry) &&
+        typeof entry['content'] === 'string' &&
+        stripControl(entry['content']).trim() !== '' &&
+        typeof entry['status'] === 'string'
           ? [{ content: entry['content'], status: entry['status'] }]
           : [],
       )
       .slice(0, WORKER_LIMITS.todos);
     // A run closing as this arrives is refused `already_closed`: nothing to draw.
-    this.#deps.service.recordTodos(open.runId, todos);
+    const recorded = this.#deps.service.recordTodos(open.runId, todos);
+    if (!recorded.ok && recorded.code !== 'already_closed') {
+      this.#note(`kanban: run ${open.runId}: its agent's plan was not recorded: ${recorded.code}`);
+    }
   }
 
   /**

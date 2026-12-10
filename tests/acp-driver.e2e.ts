@@ -124,6 +124,9 @@ describe('ACP driver: establishing a session', () => {
     expect(methods).toEqual(['initialize', 'session/resume']);
     // No fresh session: creating one would abandon the state we just resumed.
     expect(methods).not.toContain('session/new');
+    // The resumed session's own output reaches the turn.
+    const events = await collect(s.runtime.prompt({ text: 'next', paths: [] }));
+    expect(texts(events)).toBe('hello world (next)');
   });
 
   it('falls back to session/load when resume is unavailable', async () => {
@@ -151,7 +154,11 @@ describe('ACP driver: establishing a session', () => {
 
     // The degrade is reported, not hidden: `replayed` is a worse outcome than
     // `resumed` and the difference is the user's to know about.
-    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'replayed' });
+    expect(s.result).toEqual({
+      providerSessionId: 'sess_fake_1',
+      mode: 'replayed',
+      detail: 'the agent offers neither session/resume nor session/load',
+    });
     const prompts = s.log().filter((e) => e['method'] === 'session/prompt');
     expect(prompts.map((e) => e['text'])).toEqual(['p1', 'p2']);
   });
@@ -167,7 +174,8 @@ describe('ACP driver: establishing a session', () => {
       providerSessionId: 'sess_fake_1',
       mode: 'replayed',
       detail:
-        'session/resume refused (-32603): Internal error; session/load refused (-32603): Resource not found',
+        'session/resume refused (-32603): Internal error; ' +
+        'session/load refused (-32603): Resource not found: {"details":"no thread ses_from_another_agent"}',
     });
     expect(s.log().map((e) => e['method'])).toEqual([
       'initialize',
