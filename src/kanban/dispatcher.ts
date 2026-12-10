@@ -14,10 +14,24 @@ import {
   runBySession,
 } from '../db/kanban-read.js';
 import { getSession } from '../db/sessions.js';
-import { isWorktreeId } from '../db/workspaces.js';
+import { isWorktreeId, taskDirectories } from '../db/workspaces.js';
 import { BYTESEC_DEFAULT_STEPS } from '../render/bytesec.js';
-import { nativeFor, PackagesInUse, renderNative, stepsDropped, sweepRole, sweepRoles, type Rendered } from '../render/native.js';
-import { roleLimit, type Role } from '../roles.js';
+import type { PlaceGit } from '../render/git.js';
+import {
+  nativeFor,
+  PackagesInUse,
+  placeSkills,
+  removeCopies,
+  renderNative,
+  shadowNotes,
+  stepsDropped,
+  sweepCopies,
+  sweepRole,
+  sweepRoles,
+  type Rendered,
+} from '../render/native.js';
+import type { LaunchSession, Renderer } from '../render/types.js';
+import { isOwnSkill, roleLimit, type Role } from '../roles.js';
 import { addSecrets, removeSecrets } from '../secrets.js';
 import { systemClock, type Clock } from '../time.js';
 import type { BindingKey, Principal, TurnTerminal } from '../types.js';
@@ -114,6 +128,19 @@ export interface DispatcherDeps {
    * its first run. Absent, a run that needs one blocks its task.
    */
   workdirs?: Workdirs;
+  /**
+   * A run's working directory, by the workspace id it records: a named
+   * workspace's real path, else its task's own directory's, the path its
+   * session is given. Where a rendered role's own skills are copied (traex
+   * renderer spec §4); absent, they are not, and such a role goes in the prompt.
+   */
+  cwdOf?: (workspaceId: string) => string | undefined;
+  /** The configured workspaces, name to real path: with the tasks' own directories, where the startup sweep looks for copies. */
+  workspaceDirs?: ReadonlyMap<string, string>;
+  /** This gateway's home, as a real path: the one line of each copy's marker. Absent, no copy is placed. */
+  home?: string;
+  /** The git that placing, removal and the startup sweep run. Absent, no copy is placed in a repository. */
+  placeGit?: PlaceGit;
 }
 
 export interface WorkerAccess {
@@ -140,6 +167,8 @@ interface RunHandle {
   sessionId?: string;
   /** Set by the first close, whoever asks: a run is closed at most once, and a later ask waits for that one. */
   closing: Promise<void> | undefined;
+  /** The copies of its role's own skills placed for it, held until the run is over (traex renderer spec §4). */
+  copies?: { cwd: string; paths: readonly string[] };
 }
 
 /** An agent run this process started, by its session. */
@@ -149,6 +178,8 @@ interface OpenRun extends RunHandle {
   env: Readonly<Record<string, string>>;
   /** Its agent's own arguments: `--agent <role>` for a native run (plan R), else none. */
   args: readonly string[];
+  /** Its session's fields: a rendered traex run's system prompt and skills, else none. */
+  session: LaunchSession | undefined;
   /** The native package it runs, kept from the sweep while the run is open. */
   packageDir: string | undefined;
   /** Its turn has been cancelled for running past its limit: once is enough. */
@@ -288,6 +319,7 @@ export class Dispatcher {
     }
     await this.#archiveLeftovers();
     this.#sweepRenders();
+    this.#sweepCopies();
   }
 
   /**
@@ -301,6 +333,23 @@ export class Dispatcher {
       sweepRoles(root, new Set(this.#deps.roles.keys()));
     } catch (err) {
       this.#note(`kanban: sweeping the rendered packages after a restart failed: ${message(err)}`);
+    }
+  }
+
+  /**
+   * After a restart nothing is open, so no copy of a role's skill is a run's:
+   * every folder of this gateway's in a configured workspace's or a recorded
+   * task directory's `.trae/skills/` that no cron fire holds is removed (traex
+   * renderer spec §4).
+   */
+  #sweepCopies(): void {
+    const home = this.#deps.home;
+    if (home === undefined) return;
+    try {
+      const dirs = [...(this.#deps.workspaceDirs?.values() ?? []), ...taskDirectories(this.#deps.db).map((d) => d.rootPath)];
+      for (const line of sweepCopies(dirs, { home, git: this.#deps.placeGit, inUse: this.#packages })) this.#note(`kanban: ${line}`);
+    } catch (err) {
+      this.#note(`kanban: sweeping the copies of roles' skills after a restart failed: ${message(err)}`);
     }
   }
 
@@ -390,6 +439,11 @@ export class Dispatcher {
   argsFor(sessionId: string): readonly string[] | undefined {
     const args = this.#open.get(sessionId)?.args;
     return args === undefined || args.length === 0 ? undefined : args;
+  }
+
+  /** An open rendered traex run's session fields, for the registry to give its agent (traex renderer spec §5). */
+  sessionFor(sessionId: string): LaunchSession | undefined {
+    return this.#open.get(sessionId)?.session;
   }
 
   /** An open run's actor is never retired to make room (spec §2.4 item 3). */
@@ -737,6 +791,8 @@ export class Dispatcher {
       // deliberate: its agent dies with the gateway, so nothing is left to report
       // with the token, and the next boot ends the run (spec §8.4).
       await handle.closing?.catch(() => undefined);
+      // Whatever ended the run, a failure before its session included.
+      if (handle.copies !== undefined) this.#dropCopies(handle.copies);
       if (handle.sessionId !== undefined) {
         const packageDir = this.#open.get(handle.sessionId)?.packageDir;
         if (packageDir !== undefined) this.#packages.release(packageDir);
@@ -758,7 +814,7 @@ export class Dispatcher {
     }
     // Before the session, and synchronously up to the run's entry in #open, so
     // the sweep of another run's render sees this one's package as in use.
-    const rendered = this.#render(claimed);
+    const rendered = this.#render(claimed, handle);
     // On the run, once decided; it also drops a rework's seed from a work run
     // given its role another way (spec §5.3). A refusal is noted, and the run
     // starts fresh: the claim's seed was never checked against how the role is given.
@@ -795,6 +851,7 @@ export class Dispatcher {
       sessionId,
       env: { ...rendered?.env, ...this.#workerEnv(claimed.role), MT_KANBAN_RUN: run.runId, MT_KANBAN_TOKEN: token },
       args: rendered?.args ?? [],
+      session: rendered?.session,
       packageDir: rendered?.dir,
       cancelling: false,
       cancelSent: false,
@@ -1045,9 +1102,11 @@ export class Dispatcher {
    * when it is not rendered: no render root, a person's run, a role with no
    * renderer or one that opted out -- or a render that failed, which is noted.
    * Then the role's packages that neither this run nor an open one uses are
-   * removed, so a role keeps its newest package and those still running.
+   * removed, so a role keeps its newest package and those still running; and,
+   * for a renderer that needs them, the role's own skills are copied into the
+   * run's working directory, or it is not rendered.
    */
-  #render(claimed: Claimed): Rendered | undefined {
+  #render(claimed: Claimed, handle: RunHandle): Rendered | undefined {
     const root = this.#deps.renderRoot;
     const role = claimed.role;
     if (root === undefined || role === undefined) return undefined;
@@ -1069,8 +1128,53 @@ export class Dispatcher {
     } catch (err) {
       this.#note(`kanban: sweeping the old packages of role ${role.name} failed: ${message(err)}`);
     }
+    if (!this.#place(claimed, role, native.renderer, rendered, handle)) return undefined;
     this.#note(`kanban: run ${runId} runs role ${role.name} as a native ${native.renderer.id} agent`);
     return rendered;
+  }
+
+  /**
+   * For a renderer whose agent finds skills in the working directory (traex
+   * renderer spec §4): note each imported skill a project skill shadows, then
+   * copy the role's own skills there, recorded and held on the run's handle
+   * before anything else can run. False, noted, when they cannot be: the run
+   * then goes with its role in the prompt, never half native.
+   */
+  #place(claimed: Claimed, role: Role, renderer: Renderer, rendered: Rendered, handle: RunHandle): boolean {
+    if (renderer.workspaceSkills !== true) return true;
+    const runId = claimed.run.runId;
+    const workspace = claimed.run.workspace;
+    const cwd = workspace === null ? undefined : this.#deps.cwdOf?.(workspace);
+    if (cwd !== undefined) for (const line of shadowNotes(cwd, role)) this.#note(`kanban: run ${runId}: ${line}`);
+    if (!role.skills.some((s) => isOwnSkill(role, s))) return true;
+    const home = this.#deps.home;
+    let reason = cwd === undefined ? 'the run has no working directory to copy them into' : 'this gateway places no copies';
+    if (cwd !== undefined && home !== undefined) {
+      const placed = placeSkills(cwd, rendered, role, { home, git: this.#deps.placeGit, inUse: this.#packages });
+      for (const line of placed.notes) this.#note(`kanban: run ${runId}: ${line}`);
+      if (placed.ok) {
+        handle.copies = { cwd, paths: placed.copies };
+        return true;
+      }
+      reason = placed.reason;
+    }
+    this.#note(
+      `kanban: run ${runId}: copying role ${role.name}'s own skills into its working directory failed, ` +
+        `so its role.md and skills go in the prompt: ${reason}`,
+    );
+    return false;
+  }
+
+  /** Release a run's copies, and remove those no other run or fire holds. */
+  #dropCopies(copies: { cwd: string; paths: readonly string[] }): void {
+    const home = this.#deps.home;
+    if (home === undefined) return;
+    try {
+      const free = this.#packages.releaseCopies(copies.paths);
+      for (const line of removeCopies(copies.cwd, free, { home, git: this.#deps.placeGit })) this.#note(`kanban: ${line}`);
+    } catch (err) {
+      this.#note(`kanban: removing the copies of a role's skills failed: ${message(err)}`);
+    }
   }
 
   /**
