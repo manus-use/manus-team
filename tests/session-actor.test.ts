@@ -48,7 +48,7 @@ afterEach(() => {
   while (open.length > 0) open.pop()?.close();
 });
 
-function harness(): Harness {
+function harness(opts: { plan?: (raw: unknown) => void } = {}): Harness {
   const db = testDb();
   open.push(db);
   const clock = new ManualClock(NOW);
@@ -73,6 +73,7 @@ function harness(): Harness {
     cwd: '/tmp/workspace',
     clock,
     note: (line) => notes.push(line),
+    ...(opts.plan === undefined ? {} : { plan: opts.plan }),
   });
 
   return {
@@ -183,6 +184,28 @@ describe('a turn that goes well', () => {
     const live = h.events().find((e) => e.type === 'session_state_changed' && (e.payload as { state?: string }).state === 'live');
     expect(live?.payload).toEqual({ state: 'live', mode: 'replayed', driver: 'fake', detail });
     expect(h.notes).toContain(`runtime replayed (fake): ${detail}`);
+  });
+
+  it('hands each plan on once it is in the log, and a hook that throws does not touch the turn', async () => {
+    const seen: unknown[] = [];
+    const h = harness({
+      plan: (raw) => {
+        seen.push(raw);
+        throw new Error('board is gone');
+      },
+    });
+    const raw = { sessionUpdate: 'plan', entries: [{ content: 'a', status: 'pending' }] };
+    h.driver.scripts = [
+      (ctl) => {
+        ctl.emit({ kind: 'plan', raw });
+        ctl.end('completed');
+      },
+    ];
+    await h.submit();
+    expect(seen).toEqual([raw]);
+    expect(h.eventTypes()).toContain('plan');
+    expect(h.eventTypes()).toContain('turn_ended');
+    expect(h.notes).toContain('plan hook threw: board is gone');
   });
 
   it('renders the turn into a card and advances the persisted cursor', async () => {

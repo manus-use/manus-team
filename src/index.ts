@@ -387,6 +387,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         dispatcher?.envFor(sessionId) ?? scheduler?.envFor(sessionId) ?? chatEnv(tokens?.envFor(sessionId, key), wakeTokens?.envFor(sessionId, key)),
       ),
     argsFor: (sessionId) => dispatcher?.argsFor(sessionId) ?? scheduler?.argsFor(sessionId),
+    onPlan: (sessionId, raw) => dispatcher?.plan(sessionId, raw),
     pinned: (sessionId) => (dispatcher?.pinned(sessionId) ?? false) || (scheduler?.pinned(sessionId) ?? false),
     // A kanban run in a task's own directory works there, as recorded when it was made (spec §18).
     workspaces: new NamedWorkspaces(team.workspaces, (id) => worktreeOf(db, id)),

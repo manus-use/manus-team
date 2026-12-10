@@ -162,6 +162,12 @@ export interface SessionActorDeps {
   clock?: Clock;
   /** Metadata-only progress hook. Never given agent text or user content. */
   note?: (line: string) => void;
+  /**
+   * The agent's plan, as each `plan` update gave it, once it is in the log: how
+   * a board run's todo list reaches its card from an ACP agent. A throw is noted
+   * and does not touch the turn.
+   */
+  plan?: (raw: unknown) => void;
 }
 
 interface PendingPermission {
@@ -183,6 +189,7 @@ export class SessionActor {
   readonly #args: readonly string[] | undefined;
   readonly #clock: Clock;
   readonly #note: (line: string) => void;
+  readonly #plan: ((raw: unknown) => void) | undefined;
   readonly #cardWriter: CardWriter;
 
   #tail: Promise<void> = Promise.resolve();
@@ -203,6 +210,7 @@ export class SessionActor {
     this.#args = deps.args;
     this.#clock = deps.clock ?? systemClock;
     this.#note = deps.note ?? (() => undefined);
+    this.#plan = deps.plan;
 
     const db = this.#db;
     const sessionId = this.sessionId;
@@ -517,6 +525,11 @@ export class SessionActor {
 
       case 'plan':
         this.#append({ type: 'plan', actor: 'agent', turnId, generation, payload: event.raw });
+        try {
+          this.#plan?.(event.raw);
+        } catch (err) {
+          this.#note(`plan hook threw: ${err instanceof Error ? err.message : String(err)}`);
+        }
         return undefined;
 
       case 'usage':
