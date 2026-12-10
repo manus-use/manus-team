@@ -28,13 +28,16 @@ had to repeat:
 - **Where skills are found.** `$TRAE_HOME/skills` (by default `~/.trae/skills`),
   `~/.agents/skills`, installed plugins, and the project: the working directory's
   `.trae/skills/` and the git root's. `~/.claude/skills` and `~/.config/bytesec/skills` are not
-  read. A project skill shadows a user skill of the same name. A skill in a `.trae/skills/` folder
+  read. Of a name in both user folders, `$TRAE_HOME/skills`'s wins over `~/.agents/skills`'s. A
+  project skill shadows a user skill of the same name. A skill in a `.trae/skills/` folder
   that git ignores is still loaded. Nothing else loads a skill for the model: not a
   `[[skills.config]]` path entry, not ACP `additionalDirectories` (which lists the skill as a
   command but does not load it), and not a `TRAE_HOME` of the gateway's own, which holds no login.
 - **Skill names.** Capitals and underscores load. A name longer than 64 characters does not: the
   skill is skipped, and traex says so in the agent's own message, so the warning would reach the
   chat.
+- **Its names.** `traecli`, `trae-cli`, `trae-agent`, `ta` and `coco` are links to `traex`, as
+  installed on both machines measured.
 - **No step limit.** TRAE CLI has no setting that bounds the steps of a turn.
 - **Agent definitions** (`.trae/agents/<name>.md`, `[agents.<name>]`) describe subagents the
   main agent may spawn; nothing makes a session run as one. Not used here.
@@ -47,30 +50,39 @@ had to repeat:
 `traexRenderer`, in `src/render/traex.ts`, after `bytesecRenderer` in `RENDERERS`
 (`src/render/native.ts`).
 
-- **Which roles.** A role on the `acp` driver whose command's basename is `traex`, `traecli` or
-  `trae-cli` (the names TRAE CLI installs). `nativeFor` decides the rest, as now: a role with
-  `agent.native: false`, or with no `role.md` and no skills, is not rendered. `native` defaults to
+- **Which roles.** A role on the `acp` driver whose command's basename is `traex`, `traecli`,
+  `trae-cli` or `trae-agent`. (`ta` and `coco` are links to it too, but too general to claim.)
+  `nativeFor` decides the rest, as now: a role with `agent.native: false`, or with no `role.md` and no skills, is not rendered. `native` defaults to
   `true`, so an existing traex role with either is rendered after an upgrade with no setting; the
   docs and the release note say so, and that `native: false` keeps it as it was.
 - **Own and imported skills.** `Role.skills` lists the role's own skills (`roles/<role>/skills/`)
   first, then those it imports by name (`agent.skills`). A skill is its own when its directory's
   parent is `join(role.dir, 'skills')`, the test `mt role check` already uses; a shared
   `isOwnSkill(role, skill)` helper replaces that test in both places.
-- **What it refuses** (`refuses`, so the role is not rendered and goes in the prompt, with the
-  reason in the startup note and in `mt role check`):
-  - an imported skill that traex would not find: one not under the role's traex skill roots,
-    `$TRAE_HOME/skills` (the role's own `TRAE_HOME`, from its `.env` or `passEnv`, else
-    `~/.trae/skills`) and `~/.agents/skills`. `agent.skills` finds a name in more folders than
-    these (`userSkillDirs`, which bytesec's lookup needs); a name found only in another is
-    refused here, naming the folder it was found in;
+- **What it refuses** (`refuses`, so the role is not rendered and goes in the prompt). `loadTeam`
+  notes, once at startup, each role a renderer handles but refuses, with the reason, as a new
+  line beside its other role notes; `mt role check` shows it too. A run of such a role gets no
+  note of its own, as a bytesec role's today. It refuses:
+  - a role whose environment (its `.env` or `passEnv`) sets `TRAE_HOME`: its skills would be
+    looked up where traex would not read them;
+  - an imported skill traex would not read. The renderer looks each name up in traex's own
+    folders, `~/.trae/skills` then `~/.agents/skills` (section 2's order), `HOME` from the
+    gateway's environment as `userSkillDirs` takes it. `agent.skills` finds a name in more folders
+    (`userSkillDirs`, bytesec's order), so a name found only in another passes startup and is
+    refused here, naming the folder it was found in. The folder this lookup finds is the one `mt
+    role check` names;
+  - an own skill whose name is not made of `A-Z`, `a-z`, `0-9`, `_` and `-`, or whose `SKILL.md`
+    front matter has a `name:` that is not one plain line (a folded or quoted multi-line value);
   - an own skill whose copy name (section 4) would be longer than 64 characters.
 - **`maxSteps`.** The renderer has no `maxSteps`, so a traex role that sets `agent.maxSteps` is
   refused at startup by the existing rule (`team.ts`), with its existing message.
 - **The package.** Written as every package is, to `$MT_HOME/rendered/<role>/<hash>/`, by
   `renderNative`, with its hashing, bounds, regular-file rule, check of an existing package and
   sweep unchanged. Its files: `role.md`, if the role has one, and `skills/<name>/…` for each own
-  skill. Imported skills are not in it, since traex reads them where `agent.skills` found them; so
-  unlike a bytesec package's, its hash does not change when an imported skill is edited, and a
+  skill. Imported skills are not read into it: a renderer gains `packagedSkills(role)`, the
+  skills `renderNative` reads (every skill for bytesec, as now; the own skills for traex), so an
+  imported skill's size or files cannot fail a traex render. traex reads them from the user's
+  folders; so unlike a bytesec package's, its hash does not change when an imported skill is edited, and a
   rework's same-package check (`recordRendering`) does not see such an edit. That is acceptable:
   the imported skill traex reads is always the current one.
 - **The launch.** `Launch` gains an optional `session`:
@@ -80,9 +92,12 @@ had to repeat:
   ```
 
   The traex renderer's `launch(role, dir)` returns no `args`, no `env`, and a `session` whose
-  `systemPrompt` is `role.md`'s text (absent for a role with none) and whose `skills` are, in
+  `systemPrompt` is the package's `role.md`, the bytes the claim read and hashed, as UTF-8 text
+  (absent for a role with no `role.md`, or an empty one), and whose `skills` are, in
   `Role.skills` order, each own skill's copy name, `copyName(role, skill, basename(dir))`, and
   each imported skill's name.
+- **Placing.** The renderer declares `workspaceSkills: true`; only a renderer that does has its
+  own skills placed (section 4). bytesec's does not.
 
 ## 4. A role's own skills, in the workspace
 
@@ -90,10 +105,12 @@ TRAE CLI loads a skill from the project, so a role's own skills are copied into 
 working directory.
 
 - **Names.** `copyName(role, skill, hash)` is `mt-<role>-<skill>-<hash8>`, `<hash8>` the first 8
-  characters of the package's hash: a folder the gateway owns matches
-  `^mt-<role>-<skill>-[0-9a-f]{8}$` for a role and skill of this gateway, and holds a marker file,
-  `.mt-owner`, whose one line is this gateway's home (`MT_HOME`, realpath). The hash is in the name
-  so that two open runs of one role, claimed either side of an edit to its skills, keep their own
+  characters of the package's hash. A folder in `.trae/skills/` is the gateway's, and may be
+  replaced or removed, only if its name matches `^mt-.+-[0-9a-f]{8}$` (a copy) or
+  `^\.mt-stage-[0-9a-f]{8}-.+$` (a staging folder), it holds a marker file, `.mt-owner`, whose one
+  line is this gateway's home (`MT_HOME`, realpath), and git tracks none of its files. The marker,
+  not the name, proves it: role and skill names are not escaped into a pattern anywhere. The hash
+  is in the name so that two open runs of one role, claimed either side of an edit to its skills, keep their own
   copies.
 - **The copy.** The package's `skills/<skill>/`, its files byte for byte, except `SKILL.md`,
   whose front matter's top-level `name:` line (the first line starting `name:` between the
@@ -108,37 +125,57 @@ working directory.
   workspace's real path from `team.workspaces`, else a task's own directory's `rootPath` from
   `worktreeOf`, else undefined; it is the path `NamedWorkspaces.acquire` gives the session. It is
   asked in `#render`, which `#drive` calls after `#prepare` has made a task's own directory. The
-  scheduler already has `workspaceDirs`.
+  scheduler already has `workspaceDirs`. With no `cwdOf` (a dispatcher built without it, in
+  tests), or no path for the workspace, a role with own skills is not placed and goes in the
+  prompt (section 6).
 - **How.** `.trae` and `.trae/skills` are made (0700) if missing, and must be real directories: a
-  link or a file in their place fails the placing. Each copy is staged in a dot-directory in
-  `.trae/skills/` and renamed into place. A copy already there with the same files is used; one
-  whose files differ is replaced, as `renderNative` replaces a package. A folder that does not
-  match the owned pattern, or whose `.mt-owner` names another home, is never written, replaced or
-  removed.
+  link or a file in their place fails the placing. Each copy is staged in
+  `.trae/skills/.mt-stage-<hash8>-<random>/`, its `.mt-owner` written first, and renamed into
+  place. A copy already there whose files are the same, by `holds()` as a package is checked
+  (bytecode caches dropped), is used; an owned one whose files differ is replaced, as
+  `renderNative` replaces a package. A folder of the copy's name that is not the gateway's (no
+  marker, another home's, or tracked) fails the placing.
+- **Git, hardened.** Every git command placing and removal run is run as the worktree code runs
+  its own (`src/kanban/worktree.ts`): with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`
+  and `--literal-pathspecs`, in the environment an agent gets, not the gateway's, and stopped
+  after 10 s. A repository's configuration can name programs git runs (an fsmonitor, hooks); an
+  agent can write that configuration, and the gateway's environment holds its secrets. The calls
+  are synchronous (`execFileSync`, with its timeout), through a runner `placeSkills` is given, so
+  tests can stand in for git; a failed, refused or timed-out call is a failure, never an empty
+  answer.
 - **Kept out of commits.** Placing first finds whether `cwd` is in a git repository, by looking
-  for a `.git` (a directory or a file) in `cwd` and each parent. In one, the repository's local
-  exclude file is found with `git -C <cwd> rev-parse --git-path info/exclude`, the output
-  resolved against `cwd` (it is relative in a subdirectory, and in a linked worktree it is the
-  main repository's shared file); its `info/` directory is made if missing; and the line
-  `**/.trae/skills/mt-*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/` is
-  appended if the file does not already hold it. The pattern matches copies in any subdirectory.
-  `.gitignore` is never touched, and the exclude file is never committed. In a repository, if the
-  line cannot be confirmed (git missing, `git` failing, as for a repository git refuses as of
-  dubious ownership, or the file not writable), the placing fails (section 6): a copy git would
-  offer to commit is not left. Outside a repository nothing is added.
+  for a `.git` (a directory or a file) in `cwd` and each parent. In one:
+  - the local exclude file is found with `git -C <cwd> rev-parse --git-path info/exclude`, the
+    output resolved against `cwd` (it is relative in a subdirectory; in a linked worktree it is
+    the main repository's shared file, so one line serves every worktree);
+  - its `info/` directory is made if missing, and two lines are appended, after a newline if the
+    file does not end with one, unless it already holds them:
+    `**/.trae/skills/mt-*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/` and
+    `**/.trae/skills/.mt-stage-*/`. They match copies and staging folders in any subdirectory;
+  - a `.gitignore` negation outranks the exclude file, so what is written is checked with `git -C
+    <cwd> check-ignore -q <path>/SKILL.md`: the staging folder once its files are written and
+    before its rename, then the copy after it. A copy that fails the check is removed at once.
+  The order of a placing is therefore: the exclude lines; the staging folder, marker first; its
+  check; the rename; the copy's check. `.gitignore` is never touched, and the exclude file is never committed. If any of this fails,
+  so the copies could not be confirmed ignored, the placing fails (section 6). Outside a
+  repository nothing is added.
 - **In use.** `PackagesInUse` counts copies too, in a second key space, by the copy's real path:
   `holdCopies(paths)` and `releaseCopies(paths)`, beside `hold` and `release`. The paths placed
   are recorded on the run's handle (`RunHandle`) or the fire's `Entry` inside `#render`, as the
   scheduler records `entry.packageDir`, and held there, before anything else can run.
 - **Removed.** Copies are released, and removed if no longer held, where packages are released
   now: the dispatcher's `#run` `finally`, which every path out of a run reaches, a failure before
-  the session included; and the scheduler's `leave()`. A copy is removed only if it is owned
-  (above) and git tracks none of its files (`git -C <cwd> ls-files -- <copy>` empty). At startup,
-  after the sweep of old packages, and in cron-only mode too as `sweepRendersAtBoot` does, every
-  owned copy that no open run or fire holds is removed, under each configured workspace's
-  `.trae/skills/` and that of each task's own directory still recorded (`worktreeOf`, not
-  removed). Empty `.trae/skills/` and `.trae/` directories are left: git tracks no empty
-  directory. A task's own directory is removed with its task, copies and all.
+  the session included; and the scheduler's `leave()`. Removal removes only a folder that is the
+  gateway's (above); whether git tracks its files is asked with `git -C <cwd> ls-files -- <copy>`,
+  and a folder is removed only when that exits 0 with nothing printed. Any failure keeps the
+  folder, with a note. At startup, after the sweep of old packages, and in cron-only mode too as
+  `sweepRendersAtBoot` does, every folder of the gateway's that no open run or fire holds is
+  removed, copies and staging folders alike, whatever role or skill its name names (so those of a
+  role since removed go too), under the `.trae/skills/` of each configured workspace and of each
+  task's own directory still recorded, listed by a new `taskDirectories(db)` in
+  `src/db/workspaces.ts`. A workspace no longer configured is not visited. Empty `.trae/skills/`
+  and `.trae/` directories are left: git tracks no empty directory. The board never removes a
+  task's own directory, so its copies go only by these removals.
 - **Who sees them.** A board run or fire sees only the skills in its session's list. A chat
   session in the same working directory is not narrowed, so while copies exist it can see them,
   under their `mt-` names.
@@ -161,8 +198,10 @@ working directory.
   `session/resume` and `session/load`, and on the fresh session a refused resume falls back to,
   since the selection does not survive a resume or load (section 2). `systemPrompt: {mode:
   "append", content: [{type: "text", text: systemPrompt}]}` on `session/new` only, when given: a
-  resumed or loaded session keeps it, so it is never sent twice. The driver's refusal of
-  per-session `args` is unchanged: a rendered traex run has none.
+  resumed or loaded session keeps it, so it is never sent twice; and on the fresh `session/new` a
+  refused resume falls back to, which is a new session. The ACP driver's refusal of per-session
+  `args` is unchanged: a rendered traex run has none. The structured-cli driver refuses a
+  `session` it is given, as the ACP driver refuses `args`: it could not apply one.
 - **The prompt.** A rendered run's prompt omits `role.md` and its skills, as a rendered bytesec
   run's does: `briefFor` with `native` for a board run, and no role sections for a fire whose
   render succeeded. `recordRendering` records `native: true` and the package's hash, as for
@@ -192,9 +231,10 @@ prompt. A traex role with `agent.maxSteps` is refused, as now.
 
 ## 8. Testing
 
-- **The renderer:** the commands it takes and one it does not; `isOwnSkill`; the refusals, an
-  imported skill found only in `~/.claude/skills` and a copy name over 64 characters; the role's
-  own `TRAE_HOME`; the `maxSteps` refusal; the package's files (role.md and own skills, no
+- **The renderer:** the commands it takes and one it does not; `isOwnSkill`; the refusals: a role
+  setting `TRAE_HOME`, an imported skill found only in `~/.claude/skills`, an own skill name with
+  another character or a multi-line `name:`, a copy name over 64 characters; the startup note;
+  `packagedSkills`, an oversized imported skill not failing the render; the `maxSteps` refusal; the package's files (role.md and own skills, no
   imported ones); the launch's `session`, in `Role.skills` order.
 - **Placing:** the copy's files, `name:` rewritten or added, `.mt-owner`; one already there
   reused, one changed replaced; no staging folder left after a failure part way; `.trae` or
@@ -202,8 +242,12 @@ prompt. A traex role with `agent.maxSteps` is refused, as now.
   another home, and a tracked `mt-kanban` left alone by placing, by removal and by the startup
   sweep; the exclude line added once, at the root, in a subdirectory of a repository and in a
   linked worktree, matching copies there (`git status` shows none), and none outside git; git
-  missing and a refused repository failing the placing; a copy in use kept at a close and at the
-  startup sweep, one not in use removed; the shadowing note.
+  missing and a refused repository failing the placing, through the injected git runner; the
+  hardening, a repository whose `core.fsmonitor` names a script that must not run; a `.gitignore`
+  negation failing the placing; a copy in use kept at a close and at the startup sweep, one not in
+  use removed; a staging folder left by a crash, and a copy of a role since removed, swept at
+  startup; an `ls-files` failure keeping the folder; the shadowing note; a bytesec role's own
+  skills not placed.
 - **The driver,** against the fake agent: `skills` on `session/new`, `session/resume`,
   `session/load` and the fresh session after a refused resume; `systemPrompt` on `session/new`
   only; nothing when `session` is absent.
