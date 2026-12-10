@@ -778,10 +778,16 @@ agent:
   skills: [mt-kanban]
 ```
 
-Its board runs and cron fires then get the skill: in its bytesec agent package, or listed in the
-prompt when the role is not rendered as one. A role that does not list it gets nothing new from
+Its board runs and cron fires then get the skill: in its bytesec agent package, in its TRAE CLI
+session's skills, or listed in the prompt when the role is not rendered. A role that does not list it gets nothing new from
 the gateway. `mt role check` names each role's skills, `mt-kanban (from /Users/you/.agents/skills/mt-kanban)`
 among them, and refuses a role that lists it when it is not installed.
+
+A role on TRAE CLI is rendered too (see [Roles](configuration.md#roles)): its imported skills,
+`mt-kanban` among them, are read from `~/.trae/skills` or `~/.agents/skills`, and its own skills,
+those in its `skills/`, appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/`
+while it runs: copies the gateway makes for the run, removes once it is over, and keeps out of the
+repository's commits. Leave them be; a chat session in the same checkout may see them while they are there.
 
 A chat session is different: the gateway gives it no role.md and no skills, the `default` role's
 included. Its agent loads whatever skills its own command loads from the user's folders, so a

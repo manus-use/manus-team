@@ -561,6 +561,15 @@ already hold `--agent`; one whose environment sets `BYTESEC_LOCAL_APM_PATH` itse
 with a skill whose name bytesec will not load. `mt role check` says which, and why. Chat
 sessions are not affected.
 
+A role whose agent is TRAE CLI (driver `acp`, command `traex`, `traecli`, `trae-cli` or
+`trae-agent`) and which has a `role.md` or skills is rendered too, with no package for the agent
+to load: each board run's session is given `role.md` as its system prompt and exactly the role's
+skills, over ACP, and its prompt leaves both out. TRAE CLI finds skills only in the user's folders
+and the project, so the role's own skills are copied into the run's working directory, under
+`.trae/skills/`, while it runs, kept out of git by the repository's local exclude file; a skill it
+imports by name must be in `~/.trae/skills` or `~/.agents/skills`. `agent.native: false` turns it
+off. [Roles](docs/configuration.md#roles) has the details.
+
 **Workspaces** are named directories in the config file:
 
 ```yaml
