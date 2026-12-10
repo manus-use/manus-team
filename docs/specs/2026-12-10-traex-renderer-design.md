@@ -70,9 +70,12 @@ had to repeat:
     renderer looks;
   - an imported skill traex would not read. Each name is looked up in traex's own folders,
     `~/.trae/skills` then `~/.agents/skills` (section 2's order), when the role is loaded:
-    `loadRoleDir` (and the `agent:` block's loading) does it beside `importSkills`, with the same
+    `loadRoleDir` does it beside `importSkills`, with the same
     `env` and `HOME`, and records the result on the role, `Role.traexSkillDirs`, the folder each
-    imported name was found in or none. `refuses` reads only that record, so it stays a function
+    imported name was found in or none. The folder found must pass `readSkillDir`'s checks too,
+    its `SKILL.md` front matter `name` equal to the folder's, since traex names a skill by its
+    front matter; and a name whose entry in an earlier traex folder is not a real directory (a
+    link, which traex would follow and prefer) is refused, naming it. `refuses` reads only that record, so it stays a function
     of the role, reads no file at a run, and agrees with the startup note and `mt role check`. `agent.skills` finds a name in more folders
     (`userSkillDirs`, bytesec's order), so a name found only in another passes startup and is
     refused here, naming the folder it was found in. "Found" is `importSkills`' test: a real
@@ -117,7 +120,8 @@ working directory.
   replaced or removed, only if its name matches `^mt-.+-[0-9a-f]{8}$` (a copy) or
   `^\.mt-stage-[0-9a-f]{8}-.+$` (a staging folder), it holds a marker file, `.mt-owner`, whose one
   line is this gateway's home (`MT_HOME`, realpath; the dispatcher and the scheduler are given it
-  as a new `home` dependency, from `config.home`), and git tracks none of its files. The marker,
+  as a new `home` dependency, the realpath of `config.home`; with none, as in tests, nothing is
+  placed and a role with own skills goes in the prompt), and git tracks none of its files. The marker,
   not the name, proves it: role and skill names are not escaped into a pattern anywhere. The hash
   is in the name so that two open runs of one role, claimed either side of an edit to its skills, keep their own
   copies.
@@ -154,7 +158,9 @@ working directory.
 - **Git, only in a repository.** Every git call below is made only when the `.git` search (under
   "Kept out of commits") found a repository. Outside one no git runs: a folder there is
   untracked, nothing is excluded or checked, and a copy is placed, reused and removed by the
-  ownership and file tests alone.
+  ownership and file tests alone. Placing, each removal and the startup sweep make the `.git`
+  search afresh, each time: an agent may run `git init` in a working directory during its run,
+  and its copies are then tracked files that removal must not delete.
 - **Git, hardened.** Every git command placing, removal and the startup sweep run takes the
   worktree code's whole `OVERRIDES` (`src/kanban/worktree.ts`, exported for it), which turn off
   fsmonitor, hooks, automatic gc and maintenance and the rest; `ls-files` takes `--literal-pathspecs` as well
@@ -206,7 +212,8 @@ working directory.
   removed, copies and staging folders alike, whatever role or skill its name names (so those of a
   role since removed go too), under the `.trae/skills/` of each configured workspace and of each
   task's own directory still recorded, listed by a new `taskDirectories(db)` in
-  `src/db/workspaces.ts`. A named workspace no longer configured is not visited; a task's own
+  `src/db/workspaces.ts`. The configured workspaces come from `team.workspaces`, given to the
+  dispatcher as a new `workspaceDirs` dependency, as the scheduler already has it. A named workspace no longer configured is not visited; a task's own
   directory is visited while it is recorded, whatever workspace it was made from. Empty `.trae/skills/`
   and `.trae/` directories are left: git tracks no empty directory. The board never removes a
   task's own directory, so its copies go only by these removals.
