@@ -11,7 +11,7 @@
 - **Phase 3, the session fields** (Tasks 5, 6): `StartOptions.session`; the ACP driver sending the skills on `session/new`, `session/resume`, `session/load` and a refused resume's fresh session, and the system prompt on `session/new` only; the structured-CLI driver refusing them (Task 5); the registry's `sessionFor` and the actor's `session` (Task 6).
 - **Phase 4, placing** (Tasks 7 to 10): the copies' key space in `PackagesInUse`, and `PlaceGit`, the synchronous hardened git runner, with `OVERRIDES` exported (Task 7); `placeSkills` and `removeCopies` in `src/render/native.ts`, tested outside git and through a stand-in git (Task 8); the same against the real git, and `shadowNotes` (Task 9); `sweepCopies`, the startup sweep (Task 10).
 - **Phase 5, wiring** (Tasks 11, 12): the dispatcher's `cwdOf`, `workspaceDirs`, `home` and `placeGit`, its `#render` placing and holding the copies on the run's handle, `#run`'s `finally` releasing them, `sessionFor` and the boot sweep, wired in `src/index.ts` (Task 11); the scheduler the same, its `Entry`, `leave()`, the fallback that releases its package, and its boot sweep in cron-only mode (Task 12).
-- **Phase 6, the docs and the checks** (Tasks 13, 14): `docs/configuration.md`, the README and `docs/kanban-guide.md` (Task 13); the full checks, the real TRAE CLI check for the controller, and what the final review looks at (Task 14).
+- **Phase 6, the docs and the checks** (Tasks 13, 14): `docs/configuration.md`, the README and `docs/kanban-guide.md` (Task 13); the full checks, the real TRAE CLI check for the controller, the release note, and what the final review looks at (Task 14).
 
 **Tech Stack:** TypeScript (Node 22, ESM/NodeNext, strict, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`), vitest, better-sqlite3 11, `@agentclientprotocol/sdk`, git. No new dependency, no migration.
 
@@ -45,13 +45,13 @@ Each tied to the spec.
 
 ## Where the spec was read, or the code forced a reading
 
-- **Task 2.** §3's lookup "found" is `importSkills`' test, and a name whose entry in an earlier traex folder is not a real directory is refused. An entry there that is a real directory but whose `SKILL.md` is missing or a link is refused too, naming it: traex would follow the link, and the plan does not guess what traex does with a directory it cannot load. A folder found must pass `readSkillDir`; its error is the refusal's reason. `Role.traexSkillDirs` is set only for a role that imports a skill, so a role loaded with none compares as before; a role built by hand with an imported skill and no record is refused ("was not looked up").
+- **Task 2.** §3's lookup "found" is `importSkills`' test, and a name whose entry in an earlier traex folder is not a real directory is refused. An entry there that is a real directory but whose `SKILL.md` is missing or a link is refused too, naming it, with a message of its own ("holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder"): the plan does not guess what traex does with a directory it cannot load. A link is refused as "not a real directory, and TRAE CLI would follow a link there and read it". A folder found must pass `readSkillDir`; its error is the refusal's reason. `Role.traexSkillDirs` is set only for a role that imports a skill, so a role loaded with none compares as before; a role built by hand with an imported skill and no record is refused ("was not looked up").
 - **Task 2.** §3 does not say where an own skill's multi-line `name:` is found. It is found at load, as `Skill.plainName`, for own skills only (an imported skill is never copied), so `refuses` reads no file. A role built by hand without it is refused for that skill.
 - **Task 3.** The copy-name length check uses the copy's real length, `mt-<role>-<skill>-` and 8 characters; its message writes the hash as `<hash>`. The own-skill name check refuses before the `name:` check, which refuses before the length check.
 - **Task 4.** §3's startup note is made by `loadTeam` for every renderer, so a bytesec role a renderer refuses now gets the note too; its runs are unchanged. `mt role check`'s `native:` line for such a role ends `; its role.md and skills go in the task prompt`. A rendered traex role's skills line names an own skill `(own, copied into the run's working directory as mt-<role>-<skill>-<hash>)`, the hash written as `<hash>`, and an imported one `(imported, from <folder>)`, the folder of its `traexSkillDirs` record; a role not rendered keeps today's line.
 - **Task 5.** The ACP SDK passes `_meta` and `systemPrompt` through as given: the fake agent logs them as sent. The fake agent's log line gains `_meta` and `systemPrompt` only when they are sent, so every existing log comparison holds.
 - **Task 7.** `placeGitRunner` takes the time limit as a second argument, 10 s by default, so a test can stop a slow call (a git alias running `sleep`) in 200 ms. A refused call gives its exit; only a call that never ran, or was stopped, is `{failed}`.
-- **Task 8.** The marker's content is the home and one newline. A folder whose name is a copy's but which is not the gateway's, a link, a file, or a marker that is a link, fails the placing, untouched. `removeCopies` notes every folder it keeps, but passes over one already gone. In a repository with no runner, placing fails with "there is no git to keep the copies out of its commits", and removal keeps the folder with a note.
+- **Task 8.** The marker's content is the home and one newline. A folder whose name is a copy's but which is not the gateway's, a link, a file, or a marker that is a link, fails the placing, untouched. `removeCopies` notes every folder it keeps, but passes over one already gone. In a repository with no runner, placing fails with "there is no git to keep the copies out of its commits", and removal keeps the folder with a note. The exclude file is never written through a link, since an agent may point it, or its `info/`, at any file of the user's: `info/` is made only if missing (not recursively) and must be a real directory, the file must be missing or a regular file, read through `readRegular` and appended to through `openSync` with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`; anything else fails the placing.
 - **Task 9.** The `.gitignore` negation the test writes is `!.trae/skills/*/`; git's check-ignore then answers 1 for the staging folder, which fails the placing before any rename. The fsmonitor test also shows that git itself, run plainly with the repository's configuration, does run the script, so the test proves the overrides.
 - **Task 10.** §4 says the sweep "skips repositories" with no runner: it does, with one note naming the folder and how many it left.
 - **Task 11.** `cwdOf` is built where the workspaces and the database are, in `src/index.ts` (and in the test harness), as `team.workspaces.get(id) ?? worktreeOf(db, id)?.rootPath`. A run whose role has no own skills is rendered with no home or working directory at all; only one with own skills needs them. The harness gains `home`, `placeGit` and `supervisedRoles` (a traex agent is supervised, which the board allows only with it, as the gateway runs it).
@@ -439,7 +439,19 @@ describe('Role.traexSkillDirs', () => {
     expect(r.skills.map((s) => s.dir)).toEqual([real]);
     expect(r.traexSkillDirs?.get('lark-sheets')).toEqual({
       kind: 'refused',
-      reason: `${link} is not a real directory holding a regular SKILL.md, and TRAE CLI would follow a link there and read it`,
+      reason: `${link} is not a real directory, and TRAE CLI would follow a link there and read it`,
+    });
+  });
+
+  it('refuses a name whose entry in an earlier traex folder is a real directory with no regular SKILL.md, naming it', () => {
+    const real = userSkill('.agents/skills', 'lark-wiki');
+    const empty = join(base, 'home', '.trae', 'skills', 'lark-wiki');
+    mkdirSync(empty, { recursive: true });
+    const r = load(`${TRAEX}  skills: [lark-wiki]\n`);
+    expect(r.skills.map((s) => s.dir)).toEqual([real]);
+    expect(r.traexSkillDirs?.get('lark-wiki')).toEqual({
+      kind: 'refused',
+      reason: `${empty} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
     });
   });
 
@@ -506,7 +518,7 @@ describe('withSkillName and skillMdName', () => {
 npx vitest run tests/traex-role-load.test.ts tests/roles.test.ts
 ```
 
-Expected: `Test Files  2 failed (2)`, `Tests  8 failed | 37 passed (45)`: the four `Role.traexSkillDirs` tests, `expected undefined to deeply equal …`; the plain-name test, `expected [ [ 'folded', undefined ], …(3) ] to deeply equal [ [ 'folded', false ], …(3) ]`; `TypeError: (0 , withSkillName) is not a function` and `(0 , skillMdName)`; and `roles.test.ts`'s own skill, `expected [ { name: 'testing', …(3) } ] to deeply equal [ { name: 'testing', …(4) } ]`. The test that an imported skill records no `plainName` passes already.
+Expected: `Test Files  2 failed (2)`, `Tests  9 failed | 37 passed (46)`: the five `Role.traexSkillDirs` tests, `expected undefined to deeply equal …`; the plain-name test, `expected [ [ 'folded', undefined ], …(3) ] to deeply equal [ [ 'folded', false ], …(3) ]`; `TypeError: (0 , withSkillName) is not a function` and `(0 , skillMdName)`; and `roles.test.ts`'s own skill, `expected [ { name: 'testing', …(3) } ] to deeply equal [ { name: 'testing', …(4) } ]`. The test that an imported skill records no `plainName` passes already.
 
 - [ ] **Step 2.3: Record them at load.**
 
@@ -631,10 +643,13 @@ function traexLookup(roots: readonly string[], name: string): TraexSkillDir {
     const dir = join(root, name);
     const stat = lstatOrNone(dir);
     if (stat === undefined) continue;
-    if (!stat.isDirectory() || lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
+    if (!stat.isDirectory()) {
+      return { kind: 'refused', reason: `${dir} is not a real directory, and TRAE CLI would follow a link there and read it` };
+    }
+    if (lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
       return {
         kind: 'refused',
-        reason: `${dir} is not a real directory holding a regular SKILL.md, and TRAE CLI would follow a link there and read it`,
+        reason: `${dir} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
       };
     }
     try {
@@ -737,7 +752,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Tests  45 passed (45)`; the typecheck is clean; unit `Tests  3904 passed (3904)`, nine new.
+Expected: `Tests  46 passed (46)`; the typecheck is clean; unit `Tests  3905 passed (3905)`, ten new.
 
 - [ ] **Step 2.5: Commit.**
 
@@ -1284,7 +1299,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Test Files  3 passed (3)`, `Tests  47 passed (47)`; the typecheck is clean; unit `Tests  3917 passed (3917)`, thirteen new.
+Expected: `Test Files  3 passed (3)`, `Tests  47 passed (47)`; the typecheck is clean; unit `Tests  3918 passed (3918)`, thirteen new.
 
 - [ ] **Step 3.5: Commit.**
 
@@ -1596,7 +1611,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Test Files  3 passed (3)`, `Tests  70 passed (70)`; the typecheck is clean; unit `Tests  3921 passed (3921)`, four new.
+Expected: `Test Files  3 passed (3)`, `Tests  70 passed (70)`; the typecheck is clean; unit `Tests  3922 passed (3922)`, four new.
 
 - [ ] **Step 4.5: Commit.**
 
@@ -1924,7 +1939,7 @@ npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: `Test Files  2 passed (2)`, `Tests  39 passed (39)`; the typecheck is clean; unit `Tests  3921 passed (3921)`, as many as before; e2e `Tests  251 passed (251)`, six new.
+Expected: `Test Files  2 passed (2)`, `Tests  39 passed (39)`; the typecheck is clean; unit `Tests  3922 passed (3922)`, as many as before; e2e `Tests  251 passed (251)`, six new.
 
 - [ ] **Step 5.5: Commit.**
 
@@ -2152,7 +2167,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Tests  64 passed (64)`; the typecheck is clean; unit `Tests  3922 passed (3922)`, one new.
+Expected: `Tests  64 passed (64)`; the typecheck is clean; unit `Tests  3923 passed (3923)`, one new.
 
 - [ ] **Step 6.5: Commit.**
 
@@ -2396,7 +2411,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Tests  4 passed (4)`; the typecheck is clean; unit `Tests  3926 passed (3926)`, four new.
+Expected: `Tests  4 passed (4)`; the typecheck is clean; unit `Tests  3927 passed (3927)`, four new.
 
 - [ ] **Step 7.5: Commit.**
 
@@ -2412,7 +2427,7 @@ git commit -m "Count the copies of roles' skills in use beside the packages, and
 - Create: `tests/place-skills.test.ts`
 - Modify: `src/render/native.ts`
 
-§4 and §6. `Rendered.files`, the package's files, which copies are made from. `placeSkills(cwd, rendered, role, deps)`: in a repository (`gitRootOf`, a `.git` in `cwd` or a parent), the exclude lines first, in every placing; `.trae` and `.trae/skills` made 0700 and real directories; per own skill, the copy's files (the marker first, `SKILL.md` renamed and parsed again); a folder of its name owned (`ownedFolder`: the pattern, a real directory, a regular marker opened without following a link, holding the home), untracked (`ls-files`), and reused if `holds()` and ignored; else staged as `.mt-stage-<hash8>-…` by the shared `stage()`, checked ignored, renamed in, checked again. Any failure releases what it held and removes what nobody else holds. `removeCopies(cwd, paths, deps)` asks `gitRootOf` afresh, and removes only a folder of the gateway's that `ls-files` says is untracked, noting each it keeps. Outside git no git call is made. Tested with a stand-in git that records every call.
+§4 and §6. `Rendered.files`, the package's files, which copies are made from. `placeSkills(cwd, rendered, role, deps)`: in a repository (`gitRootOf`, a `.git` in `cwd` or a parent), the exclude lines first, in every placing; `.trae` and `.trae/skills` made 0700 and real directories; per own skill, the copy's files (the marker first, `SKILL.md` renamed and parsed again); the exclude file never written through a link, its `info/` a real directory made only if missing, the file a regular one opened with `O_NOFOLLOW`; a folder of its name owned (`ownedFolder`: the pattern, a real directory, a regular marker opened without following a link, holding the home), untracked (`ls-files`), and reused if `holds()` and ignored; else staged as `.mt-stage-<hash8>-…` by the shared `stage()`, checked ignored, renamed in, checked again. Any failure releases what it held and removes what nobody else holds. `removeCopies(cwd, paths, deps)` asks `gitRootOf` afresh, and removes only a folder of the gateway's that `ls-files` says is untracked, noting each it keeps. Outside git no git call is made. Tested with a stand-in git that records every call.
 
 - [ ] **Step 8.1: Write the failing test.**
 
@@ -2644,6 +2659,35 @@ describe('placeSkills, in a git repository, through a stand-in git', () => {
     expect(readFileSync(join(cwd, '.git', 'info', 'exclude'), 'utf8')).toBe(`*.log\n${EXCLUDE_LINES[1]}\n${EXCLUDE_LINES[0]}\n`);
   });
 
+  it('fails, writing nothing, when the exclude file or its info/ is a link, or the exclude file is not a regular file', () => {
+    const r = traexRole(base);
+    const rendered = render(r);
+    const target = join(base, 'target.txt');
+    writeFileSync(target, 'mine\n');
+    mkdirSync(join(cwd, '.git', 'info'));
+    symlinkSync(target, join(cwd, '.git', 'info', 'exclude'));
+    expect(placeSkills(cwd, rendered, r, deps(standIn().run))).toEqual({
+      ok: false,
+      reason: `${join(cwd, '.git', 'info', 'exclude')} is not a regular file, so the gateway does not write to it`,
+      notes: [],
+    });
+    rmSync(join(cwd, '.git', 'info'), { recursive: true });
+    mkdirSync(join(cwd, '.git', 'info', 'exclude'), { recursive: true });
+    expect(placeSkills(cwd, rendered, r, deps(standIn().run))).toMatchObject({ ok: false, reason: expect.stringMatching(/exclude is not a regular file/) });
+    rmSync(join(cwd, '.git', 'info'), { recursive: true });
+    const elsewhere = join(base, 'elsewhere-info');
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(cwd, '.git', 'info'));
+    expect(placeSkills(cwd, rendered, r, deps(standIn().run))).toEqual({
+      ok: false,
+      reason: `${join(cwd, '.git', 'info')} is not a real directory, so the exclude file is not written through it`,
+      notes: [],
+    });
+    expect(readFileSync(target, 'utf8')).toBe('mine\n');
+    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(lstatSync(join(cwd, '.trae'), { throwIfNoEntry: false })).toBeUndefined();
+  });
+
   it('fails when git is missing, refuses the repository, or there is no git at all, and places nothing', () => {
     const r = traexRole(base);
     const rendered = render(r);
@@ -2761,26 +2805,13 @@ describe('removeCopies', () => {
 npx vitest run tests/place-skills.test.ts
 ```
 
-Expected: `Tests  18 failed (18)`, each `TypeError: (0 , placeSkills) is not a function`.
+Expected: `Tests  19 failed (19)`, each `TypeError: (0 , placeSkills) is not a function`.
 
 - [ ] **Step 8.3: Place and remove.**
 
 In `src/render/native.ts`, replace:
 
 ```ts
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { NAME_PATTERN } from '../names.js';
@@ -2792,21 +2823,7 @@ import { traexRenderer } from './traex.js';
 with:
 
 ```ts
-  appendFileSync,
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { NAME_PATTERN } from '../names.js';
@@ -3068,18 +3085,36 @@ function copyFiles(rendered: Rendered, skill: string, name: string, home: string
   return [{ path: MARKER, bytes: Buffer.from(`${home}\n`, 'utf8') }, ...files];
 }
 
-/** Give the repository's local exclude file the lines for copies and staging folders, unless it holds them. */
+/**
+ * Give the repository's local exclude file the lines for copies and staging
+ * folders, unless it holds them. Never through a link: an agent may point the
+ * file, or its `info/`, at any file of the user's, so `info/` must be a real
+ * directory, made only if missing, and the file missing or a regular one,
+ * read and appended to without following a link. Anything else fails the
+ * placing.
+ */
 function keepOutOfCommits(cwd: string, git: PlaceGit | undefined): void {
   const found = runGit(git, ['rev-parse', '--git-path', 'info/exclude'], cwd);
   if (found.code !== 0) throw gitRefused('rev-parse', found);
   // Relative in a subdirectory; in a linked worktree, the main repository's shared file.
   const path = resolve(cwd, found.stdout.trim());
-  mkdirSync(dirname(path), { recursive: true });
-  const text = lstatSync(path, { throwIfNoEntry: false }) === undefined ? '' : readFileSync(path, 'utf8');
+  const info = dirname(path);
+  if (lstatSync(info, { throwIfNoEntry: false }) === undefined) mkdirSync(info, { mode: 0o755 });
+  if (!realDir(info)) throw new Error(`${info} is not a real directory, so the exclude file is not written through it`);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat !== undefined && !stat.isFile()) throw new Error(`${path} is not a regular file, so the gateway does not write to it`);
+  const bytes = stat === undefined ? Buffer.alloc(0) : readRegular(path, { role: '', files: 0, bytes: 0 });
+  if (bytes === undefined) throw new Error(`${path} is not a regular file, so the gateway does not write to it`);
+  const text = bytes.toString('utf8');
   const have = new Set(text.split(/\r?\n/));
   const missing = EXCLUDE_LINES.filter((line) => !have.has(line));
   if (missing.length === 0) return;
-  appendFileSync(path, `${text === '' || text.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`);
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
+  try {
+    writeSync(fd, `${text === '' || text.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Whether git ignores `rel`, relative to `cwd`: exit 0 yes, 1 no, anything else a failure. */
@@ -3125,7 +3160,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Test Files  3 passed (3)`, `Tests  57 passed (57)`; the typecheck is clean; unit `Tests  3944 passed (3944)`, eighteen new.
+Expected: `Test Files  3 passed (3)`, `Tests  58 passed (58)`; the typecheck is clean; unit `Tests  3946 passed (3946)`, nineteen new.
 
 - [ ] **Step 8.5: Commit.**
 
@@ -3134,7 +3169,7 @@ git add tests/place-skills.test.ts src/render/native.ts
 git commit -m "Copy a rendered role's own skills into a working directory, marked as the gateway's and kept out of git, and remove only those it owns and git does not track"
 ```
 
-- [ ] **Step 8.6: Check a copy already there is reused, not staged afresh.** With `if (holds(path, files)) {` in `src/render/native.ts` replaced by `if (false) {`, so every placing stages a copy, `npx vitest run tests/place-skills.test.ts` gives `Tests  3 failed | 15 passed (18)`: the reused copy staged afresh (its directory's inode differs), the stand-in's second placing making four calls, not three, and the reused copy failing its check no longer removed. Undo it with `git checkout src/render/native.ts`.
+- [ ] **Step 8.6: Check a copy already there is reused, not staged afresh.** With `if (holds(path, files)) {` in `src/render/native.ts` replaced by `if (false) {`, so every placing stages a copy, `npx vitest run tests/place-skills.test.ts` gives `Tests  3 failed | 16 passed (19)`: the reused copy staged afresh (its directory's inode differs), the stand-in's second placing making four calls, not three, and the reused copy failing its check no longer removed. Undo it with `git checkout src/render/native.ts`.
 
 ### Task 9: The real git, and shadowing
 
@@ -3391,7 +3426,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Tests  9 passed (9)`; the typecheck is clean; unit `Tests  3953 passed (3953)`, nine new.
+Expected: `Tests  9 passed (9)`; the typecheck is clean; unit `Tests  3955 passed (3955)`, nine new.
 
 - [ ] **Step 9.5: Commit.**
 
@@ -3600,7 +3635,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Tests  5 passed (5)`; the typecheck is clean; unit `Tests  3958 passed (3958)`, five new.
+Expected: `Tests  5 passed (5)`; the typecheck is clean; unit `Tests  3960 passed (3960)`, five new.
 
 - [ ] **Step 10.5: Commit.**
 
@@ -4341,7 +4376,7 @@ npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: `Test Files  2 passed (2)`, `Tests  17 passed (17)`; the typecheck is clean; unit `Tests  3966 passed (3966)`, eight new; e2e `Tests  251 passed (251)`.
+Expected: `Test Files  2 passed (2)`, `Tests  17 passed (17)`; the typecheck is clean; unit `Tests  3968 passed (3968)`, eight new; e2e `Tests  251 passed (251)`.
 
 - [ ] **Step 11.5: Commit.**
 
@@ -4359,18 +4394,19 @@ git commit -m "Place a TRAE CLI run's own skills while it runs, give its session
 - Create: `tests/cron-fire-traex.test.ts`
 - Modify: `tests/helpers/cron.ts`, `src/cron/scheduler.ts`, `src/index.ts`
 
-§4 to §6, as for the dispatcher. The scheduler's deps `home` and `placeGit`; `Entry.copies` and `Entry.session`; `#render`'s `#place`, the fire's working directory its job's workspace's, a failure releasing `entry.packageDir` and clearing it before it returns undefined; `leave()` releasing the copies; `sessionFor`; the boot's sweep of copies beside `sweepRendersAtBoot`'s, so in cron-only mode too. `src/index.ts` gives it `home` and `placeGit`, and the registry's `sessionFor` asks it after the dispatcher. The test's traex role is marked unsupervised in memory (Task 12's reading above).
+§4 to §6, as for the dispatcher. The scheduler's deps `home` and `placeGit`; `Entry.copies` and `Entry.session`; `#render`'s `#place`, the fire's working directory its job's workspace's, a failure releasing `entry.packageDir` and clearing it before it returns undefined; `leave()` releasing the copies; `sessionFor`; the boot's sweep of copies beside `sweepRendersAtBoot`'s, so in cron-only mode too. `src/index.ts` gives it `home` and `placeGit`, and the registry's `sessionFor` asks it after the dispatcher. The test's traex role is marked unsupervised in memory (Task 12's reading above). The fallback test holds the package the fire will render beforehand, as another run would, and checks that hold still stands after the fire leaves: `release` on a count already at zero is silent, so only that shows a second release.
 
 - [ ] **Step 12.1: Write the failing test.**
 
 Create `tests/cron-fire-traex.test.ts`:
 
 ```ts
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PackagesInUse } from '../src/render/native.js';
+import { PackagesInUse, renderNative } from '../src/render/native.js';
+import { traexRenderer } from '../src/render/traex.js';
 import type { Role } from '../src/roles.js';
 import { answers, cronHarness, holdsTurn, type CronHarness, type CronHarnessOptions } from './helpers/cron.js';
 import { traexRole } from './helpers/traex.js';
@@ -4441,8 +4477,12 @@ describe('a traex fire', () => {
 
   it('goes with its role in the prompt when its copies cannot be placed, noted, its package released once and nothing placed', async () => {
     writeFileSync(join(ws, '.trae'), 'in the way');
+    const r = worker();
+    // The package the fire will render, held by someone else too: a second release would take that hold away.
+    const expected = renderNative(join(mt, 'rendered'), r, traexRenderer, readFileSync(r.roleMdPath ?? '')).dir;
     const packages = new PackagesInUse();
-    const h = harness(worker(), { packages });
+    packages.hold(expected);
+    const h = harness(r, { packages });
     h.add();
     answers(h.driver, 'Done.');
     h.clock.advance(HOUR);
@@ -4453,8 +4493,11 @@ describe('a traex fire', () => {
     expect(h.notes).toContain(
       `cron: fire 1: copying role worker's own skills into its working directory failed, so its role.md and skills go in the prompt: ${join(ws, '.trae')} is in the way: it is not a directory`,
     );
-    const [pkg] = readdirSync(join(mt, 'rendered', 'worker'));
-    expect(packages.keeping('none').has(join(mt, 'rendered', 'worker', pkg ?? ''))).toBe(false);
+    expect(readdirSync(join(mt, 'rendered', 'worker'))).toEqual([expected.split('/').at(-1)]);
+    // Released once by the fallback, and not again when the fire left: the other hold stands.
+    expect(packages.keeping('none').has(expected)).toBe(true);
+    packages.release(expected);
+    expect(packages.keeping('none').has(expected)).toBe(false);
   });
 });
 
@@ -4799,7 +4842,7 @@ npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: `Test Files  2 passed (2)`, `Tests  20 passed (20)`; the typecheck is clean; unit `Tests  3969 passed (3969)`, three new; e2e `Tests  251 passed (251)`.
+Expected: `Test Files  2 passed (2)`, `Tests  20 passed (20)`; the typecheck is clean; unit `Tests  3971 passed (3971)`, three new; e2e `Tests  251 passed (251)`.
 
 - [ ] **Step 12.5: Commit.**
 
@@ -4807,6 +4850,8 @@ Expected: `Test Files  2 passed (2)`, `Tests  20 passed (20)`; the typecheck is 
 git add tests/cron-fire-traex.test.ts tests/helpers/cron.ts src/cron/scheduler.ts src/index.ts
 git commit -m "Place a TRAE CLI fire's own skills while it runs and give its session its fields, as for a board run, and sweep the copies at startup in cron-only mode"
 ```
+
+- [ ] **Step 12.6: Check the fallback releases the package once.** With `delete entry.packageDir;` in `src/cron/scheduler.ts` replaced by `void 0;`, so `leave()` releases the package a second time, `npx vitest run tests/cron-fire-traex.test.ts` gives `Tests  1 failed | 2 passed (3)`: the fallback test, `expected false to be true`, the other hold taken away by the second release. Undo it with `git checkout src/cron/scheduler.ts`.
 
 ---
 
@@ -4868,6 +4913,7 @@ describe('docs/configuration.md', () => {
       '`~/.trae/skills` or `~/.agents/skills`',
       '`.trae/skills/mt-<role>-<skill>-<hash>/`',
       '`.git/info/exclude`',
+      'gives its `name:` on more than one line',
       '`.gitignore` is never touched',
       'shadows',
       '`agent.maxSteps`',
@@ -4895,9 +4941,9 @@ describe('the README and the guide', () => {
   });
 
   it("says in the guide that a traex run's own skills appear in its working directory while it runs", () => {
-    expect(section('docs/kanban-guide.md', '## 7. Follow-ups an agent creates')).toContain(
-      "appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/` while it runs",
-    );
+    const guide = section('docs/kanban-guide.md', '## 7. Follow-ups an agent creates');
+    expect(guide).toContain('are read from `~/.trae/skills` or `~/.agents/skills`');
+    expect(guide).toContain("appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/`\nwhile it runs");
   });
 
   it('writes no long dash in what it adds', () => {
@@ -4915,7 +4961,7 @@ describe('the README and the guide', () => {
 npx vitest run tests/docs-traex.test.ts
 ```
 
-Expected: `Tests  4 failed | 1 passed (5)`: `**TRAE CLI roles.**: expected '### Roles\n\nA role is a directory un…' to contain '**TRAE CLI roles.**'`, the `agent.native` row as it is, the README with no TRAE CLI paragraph, and the guide with no word of the copies. The long-dash check passes.
+Expected: `Tests  4 failed | 1 passed (5)`: `**TRAE CLI roles.**: expected '### Roles\n\nA role is a directory un…' to contain '**TRAE CLI roles.**'`, the `agent.native` row as it is, the README with no TRAE CLI paragraph, and the guide with no word of the folders TRAE CLI reads or of the copies. The long-dash check passes.
 
 - [ ] **Step 13.3: Write the docs.**
 
@@ -4979,7 +5025,8 @@ with:
   link: one found only elsewhere, `~/.claude/skills` say, passes startup, but the role is not
   rendered, and the startup log and `mt role check` say why. Nor is a role whose environment sets
   `TRAE_HOME` or `HOME`, one with an own skill named with anything but letters, digits, `_` and
-  `-`, or one whose skill's copy would have a name longer than 64 characters.
+  `-`, one with an own skill whose SKILL.md gives its `name:` on more than one line, or one whose
+  skill's copy would have a name longer than 64 characters.
 
   The role's own skills are copied into the run's working directory as
   `.trae/skills/mt-<role>-<skill>-<hash>/`, `<hash>` the first 8 characters of its package's hash,
@@ -5032,10 +5079,10 @@ the gateway. `mt role check` names each role's skills, `mt-kanban (from /Users/y
 among them, and refuses a role that lists it when it is not installed.
 
 A role on TRAE CLI is rendered too (see [Roles](configuration.md#roles)): its imported skills,
-`mt-kanban` among them, are read from `~/.agents/skills`, and its own skills, those in its
-`skills/`, appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/` while it runs:
-copies the gateway makes for the run, removes once it is over, and keeps out of the repository's
-commits. Leave them be; a chat session in the same checkout may see them while they are there.
+`mt-kanban` among them, are read from `~/.trae/skills` or `~/.agents/skills`, and its own skills,
+those in its `skills/`, appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/`
+while it runs: copies the gateway makes for the run, removes once it is over, and keeps out of the
+repository's commits. Leave them be; a chat session in the same checkout may see them while they are there.
 
 A chat session is different: the gateway gives it no role.md and no skills, the `default` role's
 ````
@@ -5048,7 +5095,7 @@ npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 ```
 
-Expected: `Test Files  2 passed (2)`, `Tests  15 passed (15)`; the typecheck is clean; unit `Tests  3974 passed (3974)`, five new.
+Expected: `Test Files  2 passed (2)`, `Tests  15 passed (15)`; the typecheck is clean; unit `Tests  3976 passed (3976)`, five new.
 
 - [ ] **Step 13.5: Commit.**
 
@@ -5057,7 +5104,7 @@ git add tests/docs-traex.test.ts docs/configuration.md README.md docs/kanban-gui
 git commit -m "Say in the docs how a TRAE CLI role is rendered, where its copies go, and what they mean for a repository"
 ```
 
-### Task 14: The full checks, the real TRAE CLI check, and the final review
+### Task 14: The full checks, the real TRAE CLI check, the release note, and the final review
 
 **Files:** none changed.
 
@@ -5071,7 +5118,7 @@ npx vitest run --project e2e --maxWorkers=2
 git status --short
 ```
 
-Expected: the typecheck is clean; unit `Tests  3974 passed (3974)`, 82 more than the baseline; e2e `Tests  251 passed (251)`, six more; `git status` shows only `?? node_modules`. Check the branch's text too: `git diff 12b71eb | grep '^+' | grep -c "$(printf '\342\200\224')"` (the long dash) and `git diff 12b71eb | grep '^+' | grep -ic 'p''gw'` both print `0`.
+Expected: the typecheck is clean; unit `Tests  3976 passed (3976)`, 84 more than the baseline; e2e `Tests  251 passed (251)`, six more; `git status` shows only `?? node_modules`. Check the branch's text too: `git diff 12b71eb | grep '^+' | grep -c "$(printf '\342\200\224')"` (the long dash) and `git diff 12b71eb | grep '^+' | grep -ic 'p''gw'` both print `0`.
 
 - [ ] **Step 14.2: The real TRAE CLI check (for the controller, by hand; not in a throwaway copy, and not by an agent working this plan).**
 
@@ -5085,13 +5132,23 @@ The spec asks (§8, last bullet) for one real check with TRAE CLI before merging
 6. A role with only `role.md`: remove `skills/` and `agent.skills` from `checker`, run once more, and confirm the agent reports no skills at all and still begins `PELICAN-7`.
 7. If any of these fails, stop and report what was seen; nothing is merged. Clean up: delete the scratch test and `/tmp/traex-check` (`git status --short` shows only `?? node_modules`).
 
-- [ ] **Step 14.3: What the final review looks at.**
+- [ ] **Step 14.3: The release note for the merge.**
+
+Put this in the merge's release note (the commit or the announcement that ships it), in these words or close to them:
+
+> **TRAE CLI roles are rendered natively.** A role whose agent is TRAE CLI (driver `acp`, command `traex`, `traecli`, `trae-cli` or `trae-agent`) and which has a `role.md` or skills now has them delivered natively on its board runs: `role.md` as the session's system prompt, and the session's skills narrowed to exactly the role's, its own skills copied into the run's working directory under `.trae/skills/mt-…` while it runs and kept out of git by the repository's local exclude file. This is on by default, with no setting: set `agent.native: false` in a role's `config.yaml` to keep the old delivery, `role.md` and the skills in the task prompt.
+>
+> **TRAE CLI roles cannot have cron jobs yet.** A cron job needs an unsupervised role, and an `acp` role cannot be marked unsupervised, so the docs cover board runs only.
+>
+> **A refused render is noted at startup.** A role a renderer handles but refuses, with its reason, now gets a startup note (also shown by `mt role check`), bytesec roles included; such a role's runs get its `role.md` and skills in the prompt, as before.
+
+- [ ] **Step 14.4: What the final review looks at.**
 
 - **The renderer** (`src/render/traex.ts`): the four commands, by basename, on `acp` only, and not `ta` or `coco`; the refusals in §3's order, each with a reason a person can act on; `refuses` reading only the role, `traexSkillDirs` and `plainName` among it, never the disk; no `maxSteps`; `packagedSkills` the own skills only; `launch`'s session in `Role.skills` order, the system prompt the package's `role.md`, absent when empty.
 - **Loading** (`src/roles.ts`): the lookup in `~/.trae/skills` then `~/.agents/skills`, links not followed, an earlier entry that is not found refused and named, a folder found passed through `readSkillDir`; `plainName` from the same rewrite and parse placing uses; `isOwnSkill` the only own-skill test.
-- **Placing** (`src/render/native.ts`): the order of §4 in a repository, exclude lines first in every placing; the marker first in staging; every ownership test without following a link; `ls-files` with `--literal-pathspecs`, `check-ignore` without; no git call outside a repository; the `.git` search afresh at placing, at each removal and at the sweep; a failure part way leaving nothing of its own and nothing another run holds removed; `.gitignore` never written.
+- **Placing** (`src/render/native.ts`): the order of §4 in a repository, exclude lines first in every placing; the marker first in staging; every ownership test without following a link; `ls-files` with `--literal-pathspecs`, `check-ignore` without; no git call outside a repository; the `.git` search afresh at placing, at each removal and at the sweep; a failure part way leaving nothing of its own and nothing another run holds removed; `.gitignore` never written; the exclude file and its `info/` never written through a link.
 - **Git** (`src/render/git.ts`): the overrides on every call, `-C <cwd>`, the agents' environment in `src/index.ts`, `SIGKILL` at 10 s, a refusal never an empty answer.
 - **The runs and fires** (`src/kanban/dispatcher.ts`, `src/cron/scheduler.ts`): everything from `#render` to the run's entry in `#open` synchronous; the copies recorded on the handle inside `#render`; their release in `#run`'s `finally` and in `leave()`; a fallback recording `native: false`, and the scheduler's releasing its package once; `sessionFor` answering only for open runs and fires; both boots sweeping the copies after the packages, the scheduler's only when it sweeps the packages.
 - **The drivers** (`src/driver/acp/driver.ts`, `src/driver/cli/driver.ts`): skills on all four ways a session is established, the system prompt on a new session only, nothing without `session`; the structured-CLI driver refusing it.
-- **The tests**: the mutation checks of Steps 3.6, 5.6, 8.6, 9.6 and 11.6 still fail as stated; every test of §8 present, and the real git used where §8 says.
+- **The tests**: the mutation checks of Steps 3.6, 5.6, 8.6, 9.6, 11.6 and 12.6 still fail as stated; every test of §8 present, and the real git used where §8 says.
 - **The docs**: no long dash, no plan letter, the exclude lines the code's own, and nothing said of a traex cron fire.
