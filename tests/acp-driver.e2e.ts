@@ -124,6 +124,9 @@ describe('ACP driver: establishing a session', () => {
     expect(methods).toEqual(['initialize', 'session/resume']);
     // No fresh session: creating one would abandon the state we just resumed.
     expect(methods).not.toContain('session/new');
+    // The resumed session's own output reaches the turn.
+    const events = await collect(s.runtime.prompt({ text: 'next', paths: [] }));
+    expect(texts(events)).toBe('hello world (next)');
   });
 
   it('falls back to session/load when resume is unavailable', async () => {
@@ -151,7 +154,11 @@ describe('ACP driver: establishing a session', () => {
 
     // The degrade is reported, not hidden: `replayed` is a worse outcome than
     // `resumed` and the difference is the user's to know about.
-    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'replayed' });
+    expect(s.result).toEqual({
+      providerSessionId: 'sess_fake_1',
+      mode: 'replayed',
+      detail: 'the agent offers neither session/resume nor session/load',
+    });
     const prompts = s.log().filter((e) => e['method'] === 'session/prompt');
     expect(prompts.map((e) => e['text'])).toEqual(['p1', 'p2']);
   });
@@ -163,7 +170,13 @@ describe('ACP driver: establishing a session', () => {
       providerSessionId: 'ses_from_another_agent',
       replay: [{ text: 'p1', paths: [] }],
     });
-    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'replayed' });
+    expect(s.result).toEqual({
+      providerSessionId: 'sess_fake_1',
+      mode: 'replayed',
+      detail:
+        'session/resume refused (-32603): Internal error; ' +
+        'session/load refused (-32603): Resource not found: {"details":"no thread ses_from_another_agent"}',
+    });
     expect(s.log().map((e) => e['method'])).toEqual([
       'initialize',
       'session/resume',
@@ -177,7 +190,8 @@ describe('ACP driver: establishing a session', () => {
 
   it('starts fresh with nothing to replay when the refused session has no history', async () => {
     const s = await start('refuse-resume', { providerSessionId: 'ses_from_another_agent' });
-    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'fresh' });
+    expect(s.result).toMatchObject({ providerSessionId: 'sess_fake_1', mode: 'fresh' });
+    expect(s.result.detail).toContain('session/resume refused');
   });
 
   it('refuses what a replayed prompt asks permission for, rather than wait for an answer', async () => {
@@ -218,6 +232,14 @@ describe('ACP driver: establishing a session', () => {
     const s = await start('refuse-resume-only', { providerSessionId: 'sess_prior' });
     expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed' });
     expect(s.log().map((e) => e['method'])).toEqual(['initialize', 'session/resume', 'session/load']);
+  });
+
+  it('credits nothing sent for another session to the turn, and cancels its permission request', async () => {
+    const s = await start('stray');
+    const events = await collect(s.runtime.prompt({ text: 'x', paths: [] }));
+    expect(texts(events)).toBe('hello world (x)');
+    expect(events.some((e) => e.kind === 'permission-request')).toBe(false);
+    expect(s.log().find((e) => e['method'] === 'stray-permission-outcome')).toMatchObject({ outcome: 'cancelled' });
   });
 
   it('does not start fresh when the agent dies during resume', async () => {

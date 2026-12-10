@@ -130,6 +130,7 @@ export function dispatchHarness(opts: HarnessOptions = {}): DispatchHarness {
     ]),
     envFor: (sessionId) => dispatcher?.envFor(sessionId),
     argsFor: (sessionId) => dispatcher?.argsFor(sessionId),
+    onPlan: (sessionId, raw) => dispatcher?.plan(sessionId, raw),
     pinned: (sessionId) => dispatcher?.pinned(sessionId) ?? false,
     workspaces: new NamedWorkspaces(workspaces, (id) => worktreeOf(t.db, id)),
     appId: APP,

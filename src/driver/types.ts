@@ -131,6 +131,12 @@ export interface StartResult {
    */
   providerSessionId: string;
   mode: StartMode;
+  /**
+   * Why the start did not continue the conversation it was asked to, as on
+   * `session-observed`: for the ACP driver, each request the agent refused, with
+   * its error code and message.
+   */
+  detail?: string;
 }
 
 /**

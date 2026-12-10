@@ -930,8 +930,9 @@ A run that ends sooner than `min_seconds` gets no card, a person's task none, an
 at a group's chat scope none, its notices going to the group as before.
 
 A run of a role rendered as a bytesec agent (one with a `role.md` or skills, whose command is
-`bytesec`, and not `agent.native: false`) also shows its agent's todo list under the tool line,
-redrawn as the agent changes it:
+`bytesec`, and not `agent.native: false`), or of a role on the `acp` driver whose agent sends its
+plan (TRAE CLI does, from its todo tool), also shows its agent's todo list under the tool line,
+redrawn as the agent changes it; an ACP plan's first 20 entries are kept:
 
 > ☑ Read the failing test
 > ▶ Fix the parser

@@ -104,6 +104,11 @@ export interface SessionRegistryDeps {
    */
   argsFor?: (sessionId: string, key: BindingKey) => readonly string[] | undefined;
   /**
+   * A session's agent's plan, each time an ACP agent sends one: a kanban run's
+   * todo list, which the dispatcher records for an open run's session.
+   */
+  onPlan?: (sessionId: string, raw: unknown) => void;
+  /**
    * Sessions never retired as idle to make room: an open kanban run's (spec §2.4
    * item 3), so it cannot be rebuilt between one turn and the next. The registry
    * goes over its cap instead, as it does for busy actors.
@@ -214,6 +219,7 @@ export class SessionRegistry {
       ...(args === undefined ? {} : { args }),
       clock: this.#clock,
       note: (line) => this.#note(`[${sessionId}] ${line}`),
+      ...(this.#deps.onPlan === undefined ? {} : { plan: (raw: unknown) => this.#deps.onPlan?.(sessionId, raw) }),
     });
 
     this.#actors.set(sessionId, { actor, lastUsed: this.#clock.now() });

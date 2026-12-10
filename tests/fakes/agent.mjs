@@ -26,6 +26,8 @@
  *               error, as TRAE CLI refuses a session id it cannot read
  *   die-on-resume  advertise resume, and exit instead of answering it
  *   refuse-resume-only  advertise both, refuse resume, accept load
+ *   stray       before a basic turn, send an update and a permission request
+ *               for another session
  *   bad-init    reject `initialize`, having written to stderr first
  *
  * Every method it handles is appended to `FAKE_AGENT_LOG` as one JSON line, which
@@ -39,6 +41,8 @@ import { createInterface } from 'node:readline';
 const MODE = process.env['FAKE_AGENT_MODE'] ?? 'basic';
 const LOG = process.env['FAKE_AGENT_LOG'];
 const SESSION_ID = process.env['FAKE_AGENT_SESSION_ID'] ?? 'sess_fake_1';
+/** The session being served: a new one's, or the one resumed or loaded. */
+let current = SESSION_ID;
 
 /** Set while a prompt is in flight, so `session/cancel` has something to answer. */
 let pendingPrompt = null;
@@ -58,8 +62,8 @@ function result(id, value) {
   send({ jsonrpc: '2.0', id, result: value });
 }
 
-function failure(id, message) {
-  send({ jsonrpc: '2.0', id, error: { code: -32603, message } });
+function failure(id, message, data) {
+  send({ jsonrpc: '2.0', id, error: { code: -32603, message, ...(data === undefined ? {} : { data }) } });
 }
 
 function notify(method, params) {
@@ -76,7 +80,7 @@ function request(method, params) {
 }
 
 function update(update) {
-  notify('session/update', { sessionId: SESSION_ID, update });
+  notify('session/update', { sessionId: current, update });
 }
 
 function capabilities() {
@@ -107,6 +111,19 @@ async function runPrompt(id, params) {
   record({ method: 'session/prompt', text, links });
 
   pendingPrompt = id;
+
+  if (MODE === 'stray') {
+    notify('session/update', {
+      sessionId: 'sess_other',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'stray ' } },
+    });
+    const response = await request('session/request_permission', {
+      sessionId: 'sess_other',
+      toolCall: { toolCallId: 'tc_stray', title: 'touch /tmp/stray', status: 'pending' },
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+    });
+    record({ method: 'stray-permission-outcome', outcome: response?.outcome?.outcome });
+  }
 
   switch (MODE) {
     case 'crash':
@@ -164,7 +181,7 @@ async function runPrompt(id, params) {
         'permission-allow-only': [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
       }[MODE];
       const response = await request('session/request_permission', {
-        sessionId: SESSION_ID,
+        sessionId: current,
         toolCall: { toolCallId: 'tc_1', title: 'rm -rf /tmp/scratch', status: 'pending' },
         options,
       });
@@ -239,6 +256,7 @@ async function handle(message) {
 
     case 'session/new':
       record({ method, cwd: params.cwd });
+      current = SESSION_ID;
       result(id, { sessionId: SESSION_ID });
       return;
 
@@ -249,15 +267,17 @@ async function handle(message) {
         failure(id, 'Internal error');
         return;
       }
+      current = params.sessionId;
       result(id, {});
       return;
 
     case 'session/load':
       record({ method, sessionId: params.sessionId });
       if (MODE === 'refuse-resume') {
-        failure(id, 'Resource not found');
+        failure(id, 'Resource not found', { details: 'no thread ses_from_another_agent' });
         return;
       }
+      current = params.sessionId;
       result(id, {});
       return;
 

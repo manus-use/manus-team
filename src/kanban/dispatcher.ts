@@ -31,6 +31,9 @@ import { KANBAN_CHANNEL } from './sink.js';
 import { hashToken, mintToken } from './token.js';
 import { SUPERSEDING_OUTCOMES, type CommentRow, type RunKind, type RunRow } from './types.js';
 import { limitsReached } from './waiting.js';
+import { WORKER_LIMITS } from './limits.js';
+import { isRecord } from './task-checks.js';
+import { stripControl } from '../text.js';
 import type { Prepared, Workdirs } from './worktree.js';
 
 /**
@@ -891,6 +894,35 @@ export class Dispatcher {
       });
     } finally {
       open.inTurn = false;
+    }
+  }
+
+  /**
+   * An ACP agent's plan, sent in an open run's session: the run's todo list, as
+   * the todo hook records one (hook nudges spec §3.3), so the run's card and
+   * `task show` draw it. ACP plan entries are `{content, priority, status}`,
+   * with statuses the board's own; an entry with no text is left out, and the
+   * first `WORKER_LIMITS.todos` are kept. A plan in any other session, a chat's
+   * or a closed run's, is let go.
+   */
+  plan(sessionId: string, raw: unknown): void {
+    if (this.#stopped) return;
+    const open = this.#open.get(sessionId);
+    if (open === undefined || !isRecord(raw) || !Array.isArray(raw['entries'])) return;
+    const todos = raw['entries']
+      .flatMap((entry: unknown) =>
+        isRecord(entry) &&
+        typeof entry['content'] === 'string' &&
+        stripControl(entry['content']).trim() !== '' &&
+        typeof entry['status'] === 'string'
+          ? [{ content: entry['content'], status: entry['status'] }]
+          : [],
+      )
+      .slice(0, WORKER_LIMITS.todos);
+    // A run closing as this arrives is refused `already_closed`: nothing to draw.
+    const recorded = this.#deps.service.recordTodos(open.runId, todos);
+    if (!recorded.ok && recorded.code !== 'already_closed') {
+      this.#note(`kanban: run ${open.runId}: its agent's plan was not recorded: ${recorded.code}`);
     }
   }
 
