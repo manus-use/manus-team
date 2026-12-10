@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadConfig, type GatewayConfig } from '../src/config.js';
 import { migrate, openDb } from '../src/db/open.js';
-import { createGateway, findingUuid, findingsOn, grantLines, registerConfiguredSecrets } from '../src/index.js';
+import { createGateway, findingUuid, findingsOn, grantLines, realHome, registerConfiguredSecrets } from '../src/index.js';
 import { grantTier } from '../src/db/grants.js';
 import { LarkAdapter } from '../src/channel/lark/adapter.js';
 import { LarkInbound } from '../src/channel/lark/inbound.js';
@@ -348,5 +348,18 @@ describe('the board, at startup', () => {
       { sessionId: 's_chat', message: 'chat', held: false, bindings: [lark] },
       { sessionId: 's_both', message: 'both', held: false, bindings: [lark] },
     ]);
+  });
+});
+
+describe('realHome', () => {
+  it('gives the home as a real path, or the startup note saying why no copy of a role\'s own skills is placed', () => {
+    expect(realHome(root)).toEqual({ home: realpathSync(root) });
+    const missing = join(root, 'missing');
+    const said = realHome(missing);
+    const note = 'note' in said ? said.note : '';
+    expect(note.startsWith(
+      `the home ${missing} cannot be resolved, so no copy of a role's own skills is placed in a run's working directory, ` +
+        `and a TRAE CLI run of a role with skills of its own gets its role.md and skills in the task prompt: ENOENT: `,
+    )).toBe(true);
   });
 });

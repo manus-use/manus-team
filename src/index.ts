@@ -227,12 +227,20 @@ export function loadStartup(env: Env = process.env): { config: GatewayConfig; te
   return { config, team, gatewayEnv: loaded.file, workflows: startupWorkflows(config, team) };
 }
 
-/** The home as a real path, the one line of each copy's marker; undefined when it cannot be resolved, and then no copy is placed. */
-function realHome(home: string): string | undefined {
+/**
+ * The home as a real path, the one line of each copy's marker; or, when it
+ * cannot be resolved, the startup note saying no copy is placed, and why.
+ */
+export function realHome(home: string): { home: string } | { note: string } {
   try {
-    return realpathSync(home);
-  } catch {
-    return undefined;
+    return { home: realpathSync(home) };
+  } catch (err) {
+    return {
+      note:
+        `the home ${home} cannot be resolved, so no copy of a role's own skills is placed in a run's working directory, ` +
+        `and a TRAE CLI run of a role with skills of its own gets its role.md and skills in the task prompt: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
@@ -435,7 +443,9 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   const packages = new PackagesInUse();
   // What marks, and finds, the copies of a role's own skills in a working directory (traex renderer spec §4):
   // the home as a real path, and a git run in the environment agents get, never the gateway's own.
-  const ownerHome = realHome(home);
+  const owner = realHome(home);
+  if ('note' in owner) note(owner.note);
+  const ownerHome = 'home' in owner ? owner.home : undefined;
   const placeGit = placeGitRunner(buildEnv(process.env));
   let boardApi: WorkerApi | undefined;
   // Who the gateway has seen in Lark: how a person named by principal is checked for talk tier (spec §4.2),
