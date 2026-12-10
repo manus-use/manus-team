@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { type AgentConfig, ConfigError, type Env, type LoadOptions, type TeamSettings, maxRunningText } from './config.js';
-import { nativeFor, rendererFor } from './render/native.js';
+import { nativeFor, refusalOf, rendererFor } from './render/native.js';
 import { discoverRoles, loadRoleDir, secretValuesOf, type Role } from './roles.js';
 import { resolveWorkspaces } from './workspaces.js';
 
@@ -52,6 +52,13 @@ export function loadTeam(config: TeamSettings, env: Env, opts: LoadOptions = {})
     if (steps !== undefined) throw new ConfigError(`${join(rolesDir, name, 'config.yaml')}: agent.maxSteps: ${steps}`);
     roles.set(name, loaded.role);
     notes.push(...loaded.notes);
+    // Once, here: a run of a refused role gets no note of its own (traex renderer spec §3).
+    const refused = refusalOf(loaded.role);
+    if (refused !== undefined) {
+      notes.push(
+        `role ${name} is not rendered for ${refused.renderer.id}, so its role.md and skills go in the task prompt: ${refused.reason}`,
+      );
+    }
   }
 
   // Exactly one source for the role default (spec §2.1).

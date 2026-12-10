@@ -101,6 +101,19 @@ export function nativeFor(role: Role): Native {
   return refused === undefined ? { ok: true, renderer } : { ok: false, reason: refused };
 }
 
+/**
+ * The renderer that handles a role but refuses it, with its reason; undefined
+ * for a role no renderer handles, one that opts out or has nothing to render,
+ * and one that is rendered. What startup notes, once, and `mt role check`
+ * shows (traex renderer spec §3, §7).
+ */
+export function refusalOf(role: Role): { renderer: Renderer; reason: string } | undefined {
+  if (role.agent.native === false || (role.roleMdPath === undefined && role.skills.length === 0)) return undefined;
+  const renderer = rendererFor(role);
+  const reason = renderer?.refuses(role);
+  return renderer === undefined || reason === undefined ? undefined : { renderer, reason };
+}
+
 /** What a failed render's note adds for a role whose agent.maxSteps it was to carry: the run goes without it. */
 export function stepsDropped(role: Role): string {
   return role.agent.maxSteps === undefined ? '' : `, and its agent.maxSteps (${role.agent.maxSteps}) does not apply`;

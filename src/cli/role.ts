@@ -28,7 +28,8 @@ import { inAgentRun } from './gate.js';
 import { RESUME_MIN_VERSION } from '../driver/cli/driver.js';
 import { isReservedRoleName, nameProblem } from '../names.js';
 import { BYTESEC_DEFAULT_STEPS, bytesecRenderer } from '../render/bytesec.js';
-import { nativeFor } from '../render/native.js';
+import { nativeFor, refusalOf } from '../render/native.js';
+import { copyName, traexRenderer } from '../render/traex.js';
 import { discoverRoles, gatewayOwnsVariable, isOwnSkill, roleLimit, type Role } from '../roles.js';
 import { loadTeam } from '../team.js';
 import { refuse, table } from './args.js';
@@ -476,18 +477,11 @@ export function roleCheck(only: string | undefined, io: MtIo): number {
   report('files', files, io);
   report("this shell's environment", environment, io);
   // One line a role: whether its runs get role.md and skills natively (plan R).
-  for (const role of real.roles ?? []) {
-    const native = nativeFor(role);
-    io.out(
-      native.ok
-        ? `native: role ${role.name} runs as a ${native.renderer.id} agent package`
-        : `native: role ${role.name} does not: ${native.reason}`,
-    );
-  }
+  for (const role of real.roles ?? []) io.out(nativeLine(role));
   // One line a role with skills: each by name, its own or imported by agent.skills, and from where.
   for (const role of real.roles ?? []) {
     if (role.skills.length === 0) continue;
-    const named = role.skills.map((s) => (isOwnSkill(role, s) ? `${s.name} (its own)` : `${s.name} (from ${s.dir})`));
+    const named = role.skills.map((s) => skillCell(role, s));
     io.out(`skills: role ${role.name} loads ${named.join(', ')}`);
   }
   // One line a role: how many of its runs may be open at once, and why (spec §6.3).
@@ -536,6 +530,31 @@ function servicePassEnv(roles: readonly Role[], io: MtIo): string[] {
     }
   }
   return out;
+}
+
+/** `mt role check`'s line for whether a role's runs are rendered, and as what, or why not (traex renderer spec §7). */
+function nativeLine(role: Role): string {
+  const native = nativeFor(role);
+  if (native.ok && native.renderer === traexRenderer) {
+    return `native: role ${role.name} runs as a traex session, with role.md as its system prompt and only its skills`;
+  }
+  if (native.ok) return `native: role ${role.name} runs as a ${native.renderer.id} agent package`;
+  const refused = refusalOf(role) === undefined ? '' : '; its role.md and skills go in the task prompt';
+  return `native: role ${role.name} does not: ${native.reason}${refused}`;
+}
+
+/**
+ * A skill in `mt role check`'s line: its own or imported, and from where. A
+ * rendered traex role's own skill is copied into the run's working directory,
+ * and an imported one is read from the folder traex reads it from.
+ */
+function skillCell(role: Role, skill: Role['skills'][number]): string {
+  const own = isOwnSkill(role, skill);
+  const native = nativeFor(role);
+  if (!native.ok || native.renderer !== traexRenderer) return own ? `${skill.name} (its own)` : `${skill.name} (from ${skill.dir})`;
+  if (own) return `${skill.name} (own, copied into the run's working directory as ${copyName(role, skill, '')}<hash>)`;
+  const found = role.traexSkillDirs?.get(skill.name);
+  return `${skill.name} (imported, from ${found?.kind === 'found' ? found.dir : skill.dir})`;
 }
 
 /** `mt role check`'s line for a role's max_running, and where it comes from. */
