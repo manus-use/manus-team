@@ -430,6 +430,13 @@ describe('loadConfig: the agent process', () => {
     expect(cfg.agent?.command).toBe('/Applications/My App/bin/agent');
   });
 
+  it('keeps a repeated argument, in order', () => {
+    // `-c key=value` twice is how TRAE CLI takes two overrides; dropping the
+    // second `-c` made it read its value as a stray argument and exit.
+    const args = ['acp', 'serve', '-c', 'model="GPT-5.6-Sol"', '-c', 'model_reasoning_effort="xhigh"'];
+    expect(load({}, yamlFile({ agent: { args } })).agent?.args).toEqual(args);
+  });
+
   it('accepts arguments as a list or as one string', () => {
     expect(load({}, yamlFile({ agent: { args: ['--acp', '--debug'] } })).agent?.args).toEqual([
       '--acp',

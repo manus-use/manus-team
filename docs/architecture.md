@@ -668,7 +668,9 @@ interface AgentRuntime {
    `loadSession` and `resumeSession?` collapse into one `start` that reports which of the three
    happened. The caller almost never wants to choose — it wants the session usable and wants to
    know what it got, because "resumed" and "replayed" differ in what the agent remembers. The
-   automatic `native → replay` degrade of §6.5 lives inside `start` — for the ACP driver. The
+   automatic `native → replay` degrade of §6.5 lives inside `start` — for the ACP driver, which
+   takes it when the agent lacks resume and load, or answers them with an error (an id another
+   agent made, before the role changed agents); a process that dies there still fails. The
    CLI driver starts no process until a turn, so it learns that an id is refused only then: its
    degrade lives inside that turn, and every turn reports what it did as a `session-observed`
    event (§6.3).

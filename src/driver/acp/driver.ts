@@ -1,6 +1,7 @@
 import {
   client,
   PROTOCOL_VERSION,
+  RequestError,
   type ClientCapabilities,
   type ClientConnection,
   type ContentBlock,
@@ -43,6 +44,20 @@ export interface AcpDriverConfig {
   /** Injected at spawn. Where credentials go; never a file in the workspace. */
   env?: Readonly<Record<string, string>>;
   clientName?: string;
+}
+
+/**
+ * True once `request` succeeds, false when the agent answers it with an error.
+ * Anything else, such as the connection closing, is rethrown.
+ */
+async function accepted(request: Promise<unknown>): Promise<boolean> {
+  try {
+    await request;
+    return true;
+  } catch (error) {
+    if (error instanceof RequestError) return false;
+    throw error;
+  }
 }
 
 /**
@@ -233,27 +248,40 @@ class AcpRuntime implements AgentRuntime {
     const canResume = caps.sessionCapabilities?.resume != null;
     const canLoad = caps.loadSession === true;
 
+    // An agent may refuse the id: one another agent made, before the role changed
+    // agents, or one its own store no longer has. A refusal is an error response,
+    // so the next way is tried, ending in a fresh session and replay. A dead
+    // process is not a refusal (its request rejects with a plain Error) and
+    // still fails the start: a fresh session would hide the crash.
     if (opts.providerSessionId !== undefined) {
       if (canResume) {
-        await conn.agent.request('session/resume', {
-          sessionId: opts.providerSessionId,
-          cwd: opts.cwd,
-        });
-        this.#sessionId = opts.providerSessionId;
-        return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
+        const resumed = await accepted(
+          conn.agent.request('session/resume', {
+            sessionId: opts.providerSessionId,
+            cwd: opts.cwd,
+          }),
+        );
+        if (resumed) {
+          this.#sessionId = opts.providerSessionId;
+          return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
+        }
       }
       if (canLoad) {
         // `session/load` replays the agent's own history back at us as
         // notifications. We deliberately do not forward them: the log is the
         // system of record, and re-emitting history as if it were new output
         // would duplicate everything the user has already read.
-        await conn.agent.request('session/load', {
-          sessionId: opts.providerSessionId,
-          cwd: opts.cwd,
-          mcpServers: [],
-        });
-        this.#sessionId = opts.providerSessionId;
-        return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
+        const loaded = await accepted(
+          conn.agent.request('session/load', {
+            sessionId: opts.providerSessionId,
+            cwd: opts.cwd,
+            mcpServers: [],
+          }),
+        );
+        if (loaded) {
+          this.#sessionId = opts.providerSessionId;
+          return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
+        }
       }
     }
 
@@ -279,9 +307,21 @@ class AcpRuntime implements AgentRuntime {
     const replay = opts.replay ?? [];
     if (replay.length === 0) return false;
     for (const input of replay) {
-      for await (const _ of this.prompt(input)) {
-        // Intentionally drained without forwarding.
+      for await (const event of this.prompt(input)) {
+        // Intentionally drained without forwarding. A permission request is
+        // refused: the prompt already did its work when it was first sent, and
+        // nobody is shown a card while a session starts, so an unanswered
+        // request would block the start forever.
+        // Once, never `reject_always`: that would leave a rule in the new session
+        // refusing the tool in later, live turns without a card.
+        if (event.kind === 'permission-request') {
+          const once = event.options.find((o) => o.kind === 'reject_once');
+          event.resolve(once === undefined ? { kind: 'cancelled' } : { kind: 'selected', optionId: once.optionId });
+        }
       }
+      // Replay is part of the start: a process that died during it leaves no
+      // runtime to hand back, so the start fails as it would during resume.
+      if (this.#exit !== undefined) throw new Error(this.#exitError(this.#exit.code).message);
     }
     return true;
   }

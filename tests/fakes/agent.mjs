@@ -12,6 +12,8 @@
  *
  *   basic       stream two message chunks and a tool call, then end_turn
  *   permission  ask for permission, report the option that came back
+ *   permission-always  the same, offering reject_always before reject_once
+ *   permission-allow-only  the same, offering no reject option at all
  *   refusal     end the turn with stopReason `refusal`
  *   silent      write to stderr, send no updates, and report end_turn anyway
  *   banner-only write to stderr at start-up only, then an empty end_turn
@@ -20,6 +22,10 @@
  *   crash       exit mid-turn without answering
  *   resume      advertise `sessionCapabilities.resume`
  *   load        advertise `loadSession` only
+ *   refuse-resume  advertise both, as TRAE CLI does, and refuse both with an
+ *               error, as TRAE CLI refuses a session id it cannot read
+ *   die-on-resume  advertise resume, and exit instead of answering it
+ *   refuse-resume-only  advertise both, refuse resume, accept load
  *   bad-init    reject `initialize`, having written to stderr first
  *
  * Every method it handles is appended to `FAKE_AGENT_LOG` as one JSON line, which
@@ -80,6 +86,11 @@ function capabilities() {
       return { sessionCapabilities: { resume: {} } };
     case 'load':
       return { loadSession: true };
+    case 'refuse-resume':
+    case 'refuse-resume-only':
+      return { loadSession: true, sessionCapabilities: { resume: {} } };
+    case 'die-on-resume':
+      return { sessionCapabilities: { resume: {} } };
     default:
       return {};
   }
@@ -137,14 +148,25 @@ async function runPrompt(id, params) {
       result(id, { stopReason: 'end_turn' });
       return;
 
-    case 'permission': {
-      const response = await request('session/request_permission', {
-        sessionId: SESSION_ID,
-        toolCall: { toolCallId: 'tc_1', title: 'rm -rf /tmp/scratch', status: 'pending' },
-        options: [
+    case 'permission':
+    case 'permission-always':
+    case 'permission-allow-only': {
+      const options = {
+        permission: [
           { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
           { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
         ],
+        'permission-always': [
+          { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'deny-always', name: 'Always deny', kind: 'reject_always' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+        'permission-allow-only': [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      }[MODE];
+      const response = await request('session/request_permission', {
+        sessionId: SESSION_ID,
+        toolCall: { toolCallId: 'tc_1', title: 'rm -rf /tmp/scratch', status: 'pending' },
+        options,
       });
       const outcome = response?.outcome?.outcome;
       record({ method: 'permission-outcome', outcome, optionId: response?.outcome?.optionId });
@@ -222,11 +244,20 @@ async function handle(message) {
 
     case 'session/resume':
       record({ method, sessionId: params.sessionId });
+      if (MODE === 'die-on-resume') process.exit(3);
+      if (MODE === 'refuse-resume' || MODE === 'refuse-resume-only') {
+        failure(id, 'Internal error');
+        return;
+      }
       result(id, {});
       return;
 
     case 'session/load':
       record({ method, sessionId: params.sessionId });
+      if (MODE === 'refuse-resume') {
+        failure(id, 'Resource not found');
+        return;
+      }
       result(id, {});
       return;
 

@@ -1338,9 +1338,20 @@ function fail(message: string): never {
   throw new ConfigError(message);
 }
 
-/** `agent.args`: a list, or one string split like a shell would, because `args: --acp --debug` is what people write. */
+/**
+ * `agent.args`: a list, or one string split like a shell would, because `args: --acp --debug` is what people write.
+ *
+ * In order and with repeats, unlike `strings`: a command line is not a set, and
+ * `-c a=1 -c b=2` loses its meaning when the second `-c` goes.
+ */
 export function agentArgs(path: string, raw: unknown): readonly string[] {
-  return Array.isArray(raw) ? strings(path, 'agent.args', raw) : shellWords(str(path, 'agent.args', raw) ?? '');
+  if (!Array.isArray(raw)) return shellWords(str(path, 'agent.args', raw) ?? '');
+  return raw.map((entry, i) => {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      throw new ConfigError(`${path}: agent.args[${i}] must be a non-empty string`);
+    }
+    return entry.trim();
+  });
 }
 
 /**

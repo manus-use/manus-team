@@ -72,6 +72,11 @@ describe('loadRoleDir: config.yaml', () => {
     expect(r.source).toBe('directory');
   });
 
+  it('keeps a repeated argument in a role', () => {
+    role('trae', 'agent:\n  driver: acp\n  command: traex\n  args: [acp, serve, -c, a=1, -c, b=2]\n');
+    expect(load('trae').role.agent.args).toEqual(['acp', 'serve', '-c', 'a=1', '-c', 'b=2']);
+  });
+
   it('requires a config.yaml', () => {
     mkdirSync(join(rolesDir, 'empty'));
     expect(() => load('empty')).toThrow(/cannot read .*config\.yaml/);

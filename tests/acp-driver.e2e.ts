@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAcpDriver } from '../src/driver/acp/driver.js';
 import type { AgentRuntime, DriverEvent, StartResult } from '../src/driver/types.js';
@@ -34,6 +34,33 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()?.();
 });
 
+/** The methods the fake agent logged, in order; none if it logged nothing. */
+function readLog(logPath: string): Array<Record<string, unknown>> {
+  let raw: string;
+  try {
+    raw = readFileSync(logPath, 'utf8');
+  } catch {
+    return [];
+  }
+  return raw
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** A driver on the fake agent, for a start that is expected to fail. */
+function bare(mode: string): { driver: ReturnType<typeof createAcpDriver>; logPath: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'prime-acp-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const logPath = join(dir, 'agent.log');
+  const driver = createAcpDriver({
+    command: process.execPath,
+    args: [AGENT],
+    env: { FAKE_AGENT_MODE: mode, FAKE_AGENT_LOG: logPath },
+  });
+  return { driver, logPath };
+}
+
 async function start(
   mode: string,
   opts: { providerSessionId?: string; replay?: Array<{ text: string; paths: string[] }> } = {},
@@ -60,18 +87,7 @@ async function start(
   return {
     runtime: started.runtime,
     result: started.result,
-    log: () => {
-      let raw: string;
-      try {
-        raw = readFileSync(logPath, 'utf8');
-      } catch {
-        return [];
-      }
-      return raw
-        .split('\n')
-        .filter((line) => line.trim() !== '')
-        .map((line) => JSON.parse(line) as Record<string, unknown>);
-    },
+    log: () => readLog(logPath),
   };
 }
 
@@ -138,6 +154,86 @@ describe('ACP driver: establishing a session', () => {
     expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'replayed' });
     const prompts = s.log().filter((e) => e['method'] === 'session/prompt');
     expect(prompts.map((e) => e['text'])).toEqual(['p1', 'p2']);
+  });
+
+  it('starts fresh and replays when the agent refuses the session it is asked to resume', async () => {
+    // TRAE CLI answers a session id it cannot read (one ByteSec made, from before
+    // the role changed agents) with an error. The log still has the conversation.
+    const s = await start('refuse-resume', {
+      providerSessionId: 'ses_from_another_agent',
+      replay: [{ text: 'p1', paths: [] }],
+    });
+    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'replayed' });
+    expect(s.log().map((e) => e['method'])).toEqual([
+      'initialize',
+      'session/resume',
+      'session/load',
+      'session/new',
+      'session/prompt',
+    ]);
+    const events = await collect(s.runtime.prompt({ text: 'new work', paths: [] }));
+    expect(texts(events)).toBe('hello world (new work)');
+  });
+
+  it('starts fresh with nothing to replay when the refused session has no history', async () => {
+    const s = await start('refuse-resume', { providerSessionId: 'ses_from_another_agent' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'fresh' });
+  });
+
+  it('refuses what a replayed prompt asks permission for, rather than wait for an answer', async () => {
+    // A replayed prompt already did its work; nobody is there to answer a card
+    // while a session starts, and an unanswered request blocks the start forever.
+    const s = await start('permission', {
+      providerSessionId: 'sess_prior',
+      replay: [{ text: 'old work', paths: [] }],
+    });
+    expect(s.result.mode).toBe('replayed');
+    expect(s.log().find((e) => e['method'] === 'permission-outcome')).toMatchObject({
+      outcome: 'selected',
+      optionId: 'deny',
+    });
+  });
+
+  it('refuses once, never always, so replay leaves no lasting rule', async () => {
+    const s = await start('permission-always', {
+      providerSessionId: 'sess_prior',
+      replay: [{ text: 'old work', paths: [] }],
+    });
+    expect(s.log().find((e) => e['method'] === 'permission-outcome')).toMatchObject({
+      outcome: 'selected',
+      optionId: 'deny',
+    });
+  });
+
+  it('cancels a replayed permission request that offers no way to refuse once', async () => {
+    const s = await start('permission-allow-only', {
+      providerSessionId: 'sess_prior',
+      replay: [{ text: 'old work', paths: [] }],
+    });
+    expect(s.result.mode).toBe('replayed');
+    expect(s.log().find((e) => e['method'] === 'permission-outcome')).toMatchObject({ outcome: 'cancelled' });
+  });
+
+  it('loads the session when resume is refused but load is accepted', async () => {
+    const s = await start('refuse-resume-only', { providerSessionId: 'sess_prior' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed' });
+    expect(s.log().map((e) => e['method'])).toEqual(['initialize', 'session/resume', 'session/load']);
+  });
+
+  it('does not start fresh when the agent dies during resume', async () => {
+    // A dead process is not a refusal: a new session would hide the crash.
+    const { driver, logPath } = bare('die-on-resume');
+    await expect(driver.start({ cwd: dirname(logPath), providerSessionId: 'sess_prior' })).rejects.toThrow();
+    const methods = readLog(logPath).map((e) => e['method']);
+    expect(methods).toEqual(['initialize', 'session/resume']);
+  });
+
+  it('fails the start when the agent dies during replay', async () => {
+    // Replay is part of the start: a runtime whose process is gone is not started.
+    const { driver, logPath } = bare('crash');
+    await expect(
+      driver.start({ cwd: dirname(logPath), providerSessionId: 'sess_prior', replay: [{ text: 'old', paths: [] }] }),
+    ).rejects.toThrow(/exit|died|closed/i);
   });
 
   it('discards replayed output rather than re-rendering it', async () => {

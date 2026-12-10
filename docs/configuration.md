@@ -274,7 +274,8 @@ environment, `BYTESEC_DEBUG_MEMORY_LOG_INTERVAL`, `BYTESEC_TIMING_LOG` and
 timing log you moved elsewhere is not read.
 
 **`command` and `args`.** `command` is the binary alone, on `PATH` or absolute. `args` is a list,
-or one string split on whitespace with quotes honoured. Neither goes through a shell: the agent
+or one string split on whitespace with quotes honoured; a list is kept in order, repeats included,
+so `[acp, serve, -c, a=1, -c, b=2]` passes both `-c`. Neither goes through a shell: the agent
 is spawned with no shell, so `$HOME` and `$(…)` pass through literally. A command with a space
 in it, such as `command: bytesec run`, is refused and the error shows the `args` it meant; an
 absolute path with a space is allowed.
