@@ -42,10 +42,13 @@ describe('traexRenderer: which roles', () => {
     expect(bytesecRenderer.handles(on('acp', 'traex'))).toBe(false);
   });
 
-  it('renders a traex role with a role.md or skills, and not one that opts out', () => {
+  it('renders a traex role with a role.md or skills, and not one that opts out or has neither', () => {
     const r = traexRole(base);
     expect(nativeFor(r)).toEqual({ ok: true, renderer: traexRenderer });
+    expect(nativeFor(traexRole(base, { name: 'writer', roleMd: null }))).toEqual({ ok: true, renderer: traexRenderer });
+    expect(nativeFor(traexRole(base, { name: 'reader', own: {} }))).toEqual({ ok: true, renderer: traexRenderer });
     expect(nativeFor({ ...r, agent: { ...r.agent, native: false } })).toEqual({ ok: false, reason: 'agent.native is false' });
+    expect(nativeFor(traexRole(base, { name: 'bare', roleMd: null, own: {} }))).toEqual({ ok: false, reason: 'it has no role.md and no skills' });
   });
 });
 

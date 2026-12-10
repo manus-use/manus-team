@@ -82,6 +82,39 @@ describe('sweepCopies', () => {
     expect(readdirSync(real)).toContain('.mt-owner');
   });
 
+  it('goes on to the next directory when one cannot be read', () => {
+    const file = join(base, 'file');
+    writeFileSync(file, 'not a directory');
+    const a = join(base, 'a');
+    folder(a, 'mt-implementer-tdd-01234567');
+    const notes = sweepCopies([file, a], { home, git: undefined, inUse: new PackagesInUse() });
+    expect(notes).toEqual([expect.stringMatching(new RegExp(`^sweeping ${join(file, '.trae', 'skills')} failed: ENOTDIR`))]);
+    expect(listed(a)).toEqual([]);
+  });
+
+  it('searches for .git afresh in each directory of one sweep', () => {
+    const plain = join(base, 'plain');
+    const repo = join(base, 'repo');
+    const later = join(base, 'later');
+    folder(plain, 'mt-implementer-tdd-01234567');
+    folder(repo, 'mt-implementer-tdd-01234567');
+    folder(later, 'mt-implementer-tdd-01234567');
+    mkdirSync(join(repo, '.git'));
+    const g = recording();
+    expect(sweepCopies([plain, repo, later], { home, git: g.run, inUse: new PackagesInUse() })).toEqual([]);
+    expect(g.calls).toEqual([`${repo}: --literal-pathspecs ls-files -- .trae/skills/mt-implementer-tdd-01234567`]);
+    for (const dir of [plain, repo, later]) expect(listed(dir)).toEqual([]);
+  });
+
+  it('does not go into a real .trae whose skills is a link', () => {
+    const a = join(base, 'a');
+    const real = folder(join(base, 'elsewhere'), 'mt-x-y-01234567');
+    mkdirSync(join(a, '.trae'), { recursive: true });
+    symlinkSync(join(base, 'elsewhere', '.trae', 'skills'), join(a, '.trae', 'skills'));
+    expect(sweepCopies([a], { home, git: undefined, inUse: new PackagesInUse() })).toEqual([]);
+    expect(readdirSync(real)).toContain('.mt-owner');
+  });
+
   it('skips a repository with no git to ask, and keeps a folder whose ls-files fails', () => {
     const a = join(base, 'a');
     mkdirSync(join(a, '.git'), { recursive: true });

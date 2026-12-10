@@ -75,6 +75,13 @@ describe('loadTeam: a traex role', () => {
     expect([...team.roles.keys()].sort()).toEqual(['default', 'implementer', 'reviewer']);
   });
 
+  it('notes a bytesec role its renderer refuses too', () => {
+    roleDir(home, 'writer', 'agent:\n  driver: structured-cli\n  command: bytesec\n  args: [run, --agent, mine]\n  unsupervised: true\n');
+    expect(teamFor().notes).toEqual([
+      'role writer is not rendered for bytesec, so its role.md and skills go in the task prompt: its agent.args already choose a bytesec agent with --agent',
+    ]);
+  });
+
   it("refuses agent.maxSteps at startup, with the existing message: traex has no step limit", () => {
     roleDir(home, 'implementer', `${TRAEX}  maxSteps: 20\n`);
     expect(() => teamFor()).toThrow(
