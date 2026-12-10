@@ -411,25 +411,33 @@ agent:
   with `role.md` and the skills in the prompt. A skill named in `agent.skills` must be in
   `~/.trae/skills` or `~/.agents/skills`, the folders TRAE CLI reads, as a real directory, not a
   link: one found only elsewhere, `~/.claude/skills` say, passes startup, but the role is not
-  rendered, and the startup log and `mt role check` say why. Nor is a role whose environment sets
+  rendered, and the startup log and `mt role check` say why. `~/.trae/skills` is read first, so a
+  broken entry there, a link, a folder with no `SKILL.md`, or one whose `SKILL.md` fails its
+  checks, refuses the role even when `~/.agents/skills` holds a good copy of the skill; `mt role
+  check` names the entry and why. Nor is a role whose environment sets
   `TRAE_HOME` or `HOME`, one with an own skill named with anything but letters, digits, `_` and
   `-`, one with an own skill whose SKILL.md gives its `name:` on more than one line, or one whose
   skill's copy would have a name longer than 64 characters.
 
   The role's own skills are copied into the run's working directory as
   `.trae/skills/mt-<role>-<skill>-<hash>/`, `<hash>` the first 8 characters of its package's hash,
-  each with a `.mt-owner` file naming this gateway's home, and removed when the run is over; any a
-  crash left go at the next start. In a git repository they are kept out of commits by two lines
-  the gateway adds to the repository's local exclude file, `.git/info/exclude`, which is never
-  committed: `**/.trae/skills/mt-*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/`
+  each with a `.mt-owner` file naming this gateway's home, and removed when the run is over.
+  Placing makes `.trae/` and `.trae/skills/` (mode 0700) in the checkout if they are missing, and
+  leaves them there, empty, afterwards. Copies a crash left are swept at the next start, in each
+  configured workspace and each task directory still recorded. In a git repository they are kept
+  out of commits by two lines the gateway adds to the repository's local exclude file,
+  `.git/info/exclude`, which is never committed (in a linked worktree, the main repository's
+  shared one, so the lines serve every worktree):
+  `**/.trae/skills/mt-*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/`
   and `**/.trae/skills/.mt-stage-*/`. `.gitignore` is never touched: one whose rule un-ignores
   the copies makes them fail their check, and the run goes with its role in the prompt. While a
   run's copies are there, a chat session or your own TRAE CLI in that checkout can see them, under
   their `mt-` names. If the checkout's `.trae` or `.trae/skills` is a git repository of its own
   (it holds a `.git`), the copies would be that repository's files, out of reach of the exclude
-  file: nothing is placed there, the run goes with its role in the prompt, and a copy already there
-  is kept, with a note, at the run's end and at the next start. A skill in the repository's own `.trae/skills/` named like one the role
-  imports shadows it: TRAE CLI gives the run the repository's, and the log says so.
+  file: nothing is placed there, the run goes with its role in the prompt, and a copy already
+  there is kept, with a note, at the run's end and at the next start. A skill in the
+  repository's own `.trae/skills/` named like one the role imports shadows it: TRAE CLI gives the
+  run the repository's, and the log says so.
   `agent.maxSteps` does not apply: TRAE CLI has no step limit, so a TRAE CLI role that sets it is
   refused at startup.
 - `description` is shown by `/role list` to anyone at talk tier; with none, the first line of

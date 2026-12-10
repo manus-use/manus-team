@@ -40,6 +40,10 @@ describe('docs/configuration.md', () => {
       '`.gitignore` is never touched',
       'shadows',
       '`agent.maxSteps`',
+      'refuses the role even when `~/.agents/skills` holds a good copy',
+      '`.trae/` and `.trae/skills/` (mode 0700)',
+      "the main repository's\n  shared one",
+      'is a git repository of its own',
       ...EXCLUDE_LINES.map((line) => `\`${line}\``),
     ]) {
       expect(roles, said).toContain(said);
@@ -67,6 +71,13 @@ describe('the README and the guide', () => {
     const guide = section('docs/kanban-guide.md', '## 7. Follow-ups an agent creates');
     expect(guide).toContain('are read from `~/.trae/skills` or `~/.agents/skills`');
     expect(guide).toContain("appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/`\nwhile it runs");
+  });
+
+  it("speaks of a traex role's board runs only, and gives mt role check's own words for its imported skill", () => {
+    const guide = section('docs/kanban-guide.md', '## 7. Follow-ups an agent creates');
+    expect(guide).not.toMatch(/cron fires[^.]*TRAE CLI/);
+    expect(guide).toContain("A TRAE CLI role's board runs get it in their session's skills");
+    expect(guide).toContain('`mt-kanban (imported, from /Users/you/.agents/skills/mt-kanban)`');
   });
 
   it('writes no long dash in what it adds', () => {

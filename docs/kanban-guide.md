@@ -778,10 +778,13 @@ agent:
   skills: [mt-kanban]
 ```
 
-Its board runs and cron fires then get the skill: in its bytesec agent package, in its TRAE CLI
-session's skills, or listed in the prompt when the role is not rendered. A role that does not list it gets nothing new from
-the gateway. `mt role check` names each role's skills, `mt-kanban (from /Users/you/.agents/skills/mt-kanban)`
-among them, and refuses a role that lists it when it is not installed.
+Its board runs and cron fires then get the skill: in its bytesec agent package, or listed in the
+prompt when the role is not rendered. A TRAE CLI role's board runs get it in their session's skills;
+such a role cannot have a cron job yet, since cron runs only unsupervised roles. A role that does
+not list it gets nothing new from the gateway. `mt role check` names each role's skills,
+`mt-kanban (from /Users/you/.agents/skills/mt-kanban)` among them, or, for a rendered TRAE CLI role,
+`mt-kanban (imported, from /Users/you/.agents/skills/mt-kanban)`, and refuses a role that lists it
+when it is not installed.
 
 A role on TRAE CLI is rendered too (see [Roles](configuration.md#roles)): its imported skills,
 `mt-kanban` among them, are read from `~/.trae/skills` or `~/.agents/skills`, and its own skills,
