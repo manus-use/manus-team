@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isMap, parseDocument, parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
   AGENT_ENV_PREFIX,
@@ -29,7 +29,7 @@ import { RESUME_MIN_VERSION } from '../driver/cli/driver.js';
 import { isReservedRoleName, nameProblem } from '../names.js';
 import { BYTESEC_DEFAULT_STEPS, bytesecRenderer } from '../render/bytesec.js';
 import { nativeFor } from '../render/native.js';
-import { discoverRoles, gatewayOwnsVariable, roleLimit, type Role } from '../roles.js';
+import { discoverRoles, gatewayOwnsVariable, isOwnSkill, roleLimit, type Role } from '../roles.js';
 import { loadTeam } from '../team.js';
 import { refuse, table } from './args.js';
 import type { MtIo } from './mt.js';
@@ -487,8 +487,7 @@ export function roleCheck(only: string | undefined, io: MtIo): number {
   // One line a role with skills: each by name, its own or imported by agent.skills, and from where.
   for (const role of real.roles ?? []) {
     if (role.skills.length === 0) continue;
-    const own = role.dir === undefined ? undefined : join(role.dir, 'skills');
-    const named = role.skills.map((s) => (own !== undefined && dirname(s.dir) === own ? `${s.name} (its own)` : `${s.name} (from ${s.dir})`));
+    const named = role.skills.map((s) => (isOwnSkill(role, s) ? `${s.name} (its own)` : `${s.name} (from ${s.dir})`));
     io.out(`skills: role ${role.name} loads ${named.join(', ')}`);
   }
   // One line a role: how many of its runs may be open at once, and why (spec §6.3).

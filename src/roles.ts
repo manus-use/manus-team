@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   type AgentConfig,
@@ -63,6 +63,16 @@ export interface Role {
    * says which.
    */
   maxRunning?: number;
+}
+
+/**
+ * Whether a skill is the role's own, from its `skills/`, rather than one it
+ * imports by name from the user's folders (`agent.skills`): its directory's
+ * parent is the role's `skills/` (traex renderer spec §3). A role with no
+ * directory, the `agent:` block's, has none of its own.
+ */
+export function isOwnSkill(role: Pick<Role, 'dir'>, skill: Pick<Skill, 'dir'>): boolean {
+  return role.dir !== undefined && dirname(skill.dir) === join(role.dir, 'skills');
 }
 
 /** A role's limit in effect, and where it comes from: its own config.yaml, or the gateway's default. */

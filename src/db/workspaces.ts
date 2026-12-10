@@ -132,15 +132,15 @@ export function registerWorktree(db: Db, dir: TaskDirectory, now: number): Regis
   });
 }
 
-/** A task's directory as it was recorded when made; undefined before then. */
-export function worktreeOf(db: Db, id: string): TaskDirectory | undefined {
-  if (!isWorktreeId(id)) return undefined;
-  const row = db
-    .prepare<[string], { id: string; kind: string; root_path: string; repo_root: string | null; branch: string | null }>(
-      'SELECT id, kind, root_path, repo_root, branch FROM workspaces WHERE id = ?',
-    )
-    .get(id);
-  if (row === undefined) return undefined;
+interface TaskDirectoryRow {
+  id: string;
+  kind: string;
+  root_path: string;
+  repo_root: string | null;
+  branch: string | null;
+}
+
+function taskDirectoryOf(row: TaskDirectoryRow): TaskDirectory {
   return {
     id: row.id,
     kind: row.kind === 'git-worktree' ? 'git-worktree' : 'plain-dir',
@@ -148,4 +148,25 @@ export function worktreeOf(db: Db, id: string): TaskDirectory | undefined {
     repoRoot: row.repo_root ?? '',
     branch: row.branch,
   };
+}
+
+/** A task's directory as it was recorded when made; undefined before then. */
+export function worktreeOf(db: Db, id: string): TaskDirectory | undefined {
+  if (!isWorktreeId(id)) return undefined;
+  const row = db
+    .prepare<[string], TaskDirectoryRow>('SELECT id, kind, root_path, repo_root, branch FROM workspaces WHERE id = ?')
+    .get(id);
+  return row === undefined ? undefined : taskDirectoryOf(row);
+}
+
+/**
+ * Every task's directory still recorded, by id: where a startup sweep looks
+ * for the copies of a role's skills a run left (traex renderer spec §4),
+ * whatever workspace each was made from.
+ */
+export function taskDirectories(db: Db): TaskDirectory[] {
+  return db
+    .prepare<[], TaskDirectoryRow>(`SELECT id, kind, root_path, repo_root, branch FROM workspaces WHERE id LIKE 'wt:%' ORDER BY id`)
+    .all()
+    .map(taskDirectoryOf);
 }
