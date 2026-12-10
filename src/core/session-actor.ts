@@ -898,9 +898,16 @@ export class SessionActor {
         type: 'session_state_changed',
         actor: 'gateway',
         generation: session.generation,
-        payload: { state: 'live', mode: result.mode, driver: this.#driver.id },
+        payload: {
+          state: 'live',
+          mode: result.mode,
+          driver: this.#driver.id,
+          ...(result.detail === undefined ? {} : { detail: result.detail }),
+        },
       });
-      this.#note(`runtime ${result.mode} (${this.#driver.id})`);
+      this.#note(
+        `runtime ${result.mode} (${this.#driver.id})` + (result.detail === undefined ? '' : `: ${result.detail}`),
+      );
       return runtime;
     } catch (err) {
       // Failing to *start* is unambiguous: nothing was delivered, so this is cold

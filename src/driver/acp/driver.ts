@@ -26,6 +26,7 @@ import type {
 import type { PermissionOption, TurnTerminal } from '../../types.js';
 import { spawnAgent, type SpawnedAgent } from './spawn.js';
 import { PRODUCT_NAME } from '../../identity.js';
+import { redactKnownSecrets } from '../../secrets.js';
 
 /**
  * The ACP driver.
@@ -47,16 +48,20 @@ export interface AcpDriverConfig {
 }
 
 /**
- * True once `request` succeeds, false when the agent answers it with an error.
- * Anything else, such as the connection closing, is rethrown.
+ * Undefined once `request` succeeds; the agent's answer, as one line, when it
+ * answers with an error. Anything else, such as the connection closing, is
+ * rethrown.
  */
-async function accepted(request: Promise<unknown>): Promise<boolean> {
+async function refusal(method: string, request: Promise<unknown>): Promise<string | undefined> {
   try {
     await request;
-    return true;
+    return undefined;
   } catch (error) {
-    if (error instanceof RequestError) return false;
-    throw error;
+    if (!(error instanceof RequestError)) throw error;
+    const data = typeof error.data === 'string' ? `: ${error.data}` : '';
+    // The agent's words, bound for the log and an event: masked, on one line.
+    const line = `${method} refused (${error.code}): ${error.message}${data}`;
+    return redactKnownSecrets(line).replace(/\s+/g, ' ').trim().slice(0, 500);
   }
 }
 
@@ -253,35 +258,40 @@ class AcpRuntime implements AgentRuntime {
     // so the next way is tried, ending in a fresh session and replay. A dead
     // process is not a refusal (its request rejects with a plain Error) and
     // still fails the start: a fresh session would hide the crash.
+    const refused: string[] = [];
     if (opts.providerSessionId !== undefined) {
       if (canResume) {
-        const resumed = await accepted(
+        const answer = await refusal(
+          'session/resume',
           conn.agent.request('session/resume', {
             sessionId: opts.providerSessionId,
             cwd: opts.cwd,
           }),
         );
-        if (resumed) {
+        if (answer === undefined) {
           this.#sessionId = opts.providerSessionId;
           return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
         }
+        refused.push(answer);
       }
       if (canLoad) {
         // `session/load` replays the agent's own history back at us as
         // notifications. We deliberately do not forward them: the log is the
         // system of record, and re-emitting history as if it were new output
         // would duplicate everything the user has already read.
-        const loaded = await accepted(
+        const answer = await refusal(
+          'session/load',
           conn.agent.request('session/load', {
             sessionId: opts.providerSessionId,
             cwd: opts.cwd,
             mcpServers: [],
           }),
         );
-        if (loaded) {
+        if (answer === undefined) {
           this.#sessionId = opts.providerSessionId;
           return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
         }
+        refused.push(answer);
       }
     }
 
@@ -292,7 +302,9 @@ class AcpRuntime implements AgentRuntime {
     this.#sessionId = created.sessionId;
 
     const mode: StartMode = await this.#maybeReplay(opts) ? 'replayed' : 'fresh';
-    return { providerSessionId: created.sessionId, mode };
+    return refused.length === 0
+      ? { providerSessionId: created.sessionId, mode }
+      : { providerSessionId: created.sessionId, mode, detail: refused.join('; ') };
   }
 
   /**
@@ -462,6 +474,9 @@ class AcpRuntime implements AgentRuntime {
     // `session/load` replay, and buffering them would deliver the agent's entire
     // history as the first thing the next turn emits.
     if (queue === undefined) return;
+    // Nor is an update for another session credited to this one's turn: an
+    // agent may still be sending for the session it refused, or one it loaded.
+    if (params.sessionId !== this.#sessionId) return;
     const event = toDriverEvent(params.update);
     if (event !== undefined) {
       this.#emitted += 1;
@@ -491,9 +506,10 @@ class AcpRuntime implements AgentRuntime {
       };
 
       const queue = this.#turn;
-      if (queue === undefined) {
-        // No turn to attribute this to and therefore nobody to ask. Cancel rather
-        // than leave the agent blocked on a question that will never be shown.
+      if (queue === undefined || params.sessionId !== this.#sessionId) {
+        // No turn to attribute this to, or one for another session, and therefore
+        // nobody to ask. Cancel rather than leave the agent blocked on a question
+        // that will never be shown.
         answer({ kind: 'cancelled' });
         return;
       }

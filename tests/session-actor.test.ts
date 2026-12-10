@@ -174,6 +174,17 @@ describe('a turn that goes well', () => {
     expect(h.notes).toContain(`provider session: ${detail}`);
   });
 
+  it('notes why a start did not continue the stored session', async () => {
+    const h = harness();
+    const detail = 'session/resume refused (-32603): Internal error';
+    h.driver.mode = 'replayed';
+    h.driver.detail = detail;
+    await h.submit();
+    const live = h.events().find((e) => e.type === 'session_state_changed' && (e.payload as { state?: string }).state === 'live');
+    expect(live?.payload).toEqual({ state: 'live', mode: 'replayed', driver: 'fake', detail });
+    expect(h.notes).toContain(`runtime replayed (fake): ${detail}`);
+  });
+
   it('renders the turn into a card and advances the persisted cursor', async () => {
     const h = harness();
     h.driver.scripts = [

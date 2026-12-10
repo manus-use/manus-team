@@ -1240,6 +1240,14 @@ event to disk, and serves `attach(from_offset)` when the gateway comes back.
 ACP already specifies capability negotiation, sessions, streaming, cancellation, and
 permission requests. We don't reinvent it.
 
+An ACP session resumes the agent's own session (`session/resume`, else `session/load`). When
+the agent has neither, or refuses the stored id (one another agent made, before the role
+changed agents), the gateway starts a fresh session and replays the conversation's prompts
+into it; the log says `replayed`, and why the id was refused. Replay re-sends prompts the
+agent may act on again: a tool that needs no approval, or any tool of an agent that asks
+for none, can run a second time. What a replayed prompt asks permission for is refused, once,
+with no card.
+
 The CLI driver exists because an agent's ACP server can be broken while its command
 line works perfectly, and being unable to talk to an agent at all is worse than
 talking to it badly. It is a genuinely worse thing, in three specific ways:
