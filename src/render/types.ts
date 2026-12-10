@@ -1,4 +1,4 @@
-import type { Role } from '../roles.js';
+import type { Role, Skill } from '../roles.js';
 
 /**
  * Native rendering (plan R): a role delivered to its coding agent in the
@@ -7,8 +7,8 @@ import type { Role } from '../roles.js';
  *
  * A renderer is one coding agent's format. It decides which roles it takes, and
  * says, as files and launch arguments, what a role becomes; `./native.ts` reads
- * the role's files, writes the package and says where it is. Only bytesec has a
- * renderer; Claude Code's is a later one behind the same interface.
+ * the role's files, writes the package and says where it is. bytesec and TRAE
+ * CLI have one each; Claude Code's is a later one behind the same interface.
  */
 
 /** One file of a rendered package: its path inside the package, `/`-separated, and its bytes. */
@@ -24,10 +24,20 @@ export interface SkillFiles {
   files: readonly PackageFile[];
 }
 
-/** What a run is given to use a package: arguments after its agent's own, and environment. */
+/**
+ * What a session is given at its start, beside its arguments and environment
+ * (traex renderer spec §3, §5): a system prompt, and the only skills it may use.
+ */
+export interface LaunchSession {
+  systemPrompt?: string;
+  skills: readonly string[];
+}
+
+/** What a run is given to use a package: arguments after its agent's own, environment, and session fields. */
 export interface Launch {
   args: readonly string[];
   env: Readonly<Record<string, string>>;
+  session?: LaunchSession;
 }
 
 export interface Renderer {
@@ -41,8 +51,16 @@ export interface Renderer {
    * its renderer does.
    */
   readonly maxSteps?: boolean;
+  /**
+   * Whether the role's own skills are copied into a run's working directory
+   * when it is rendered (traex renderer spec §4), for an agent that finds
+   * skills only there or in the user's folders.
+   */
+  readonly workspaceSkills?: boolean;
   /** Why a role it handles cannot be rendered, or undefined when it can. */
   refuses(role: Role): string | undefined;
+  /** The skills read into the package: every one, or only those the agent cannot find where they are. */
+  packagedSkills(role: Role): readonly Skill[];
   /** The package's files, from the role.md bytes the claim read and the skills as read now. */
   files(role: Role, roleMd: Buffer | undefined, skills: readonly SkillFiles[]): PackageFile[];
   /** How a run uses the package written at `dir`. */

@@ -91,7 +91,7 @@ const OUTPUT_GRACE_MS = 500;
  * no signing, no signature checks, no remembered resolution and a fast-forward
  * where one will do, whatever the user's global configuration says.
  */
-const OVERRIDES = [
+export const OVERRIDES = [
   '-c', 'core.fsmonitor=false',
   '-c', 'core.hooksPath=/dev/null',
   '-c', 'commit.gpgSign=false',

@@ -8,6 +8,7 @@ import { KanbanService, type CreateRequest, type People, type ReportChecks } fro
 import { KanbanSink } from '../../src/kanban/sink.js';
 import type { RunRow, TaskRow } from '../../src/kanban/types.js';
 import type { Workdirs } from '../../src/kanban/worktree.js';
+import type { PlaceGit } from '../../src/render/git.js';
 import type { PackagesInUse } from '../../src/render/native.js';
 import type { Role } from '../../src/roles.js';
 import type { TurnTerminal } from '../../src/types.js';
@@ -91,6 +92,12 @@ export interface HarnessOptions {
   workdirs?: Workdirs;
   /** A workspace's directory in place of its stand-in, `/tmp/ws-<name>`, by name. */
   dirs?: Readonly<Record<string, string>>;
+  /** The gateway's home, marking the copies of a role's own skills; absent, none is placed. */
+  home?: string;
+  /** The git placing runs; absent, no copy is placed in a repository. */
+  placeGit?: PlaceGit;
+  /** Whether a role whose agent asks before acting may be given work, as the gateway's board allows; absent, not. */
+  supervisedRoles?: boolean;
 }
 
 export const DEFAULT_ROLES: readonly Role[] = [
@@ -116,6 +123,7 @@ export function dispatchHarness(opts: HarnessOptions = {}): DispatchHarness {
     maxRunning: opts.settings?.maxRunning ?? 8,
     ...(opts.settings?.maxRunningPerRole === undefined ? {} : { maxRunningPerRole: opts.settings.maxRunningPerRole }),
     ...(opts.isolated === undefined ? {} : { isolated: opts.isolated }),
+    ...(opts.supervisedRoles === undefined ? {} : { supervisedRoles: opts.supervisedRoles }),
   });
   const lark = new FakeChannel({ id: 'lark', clock });
   const notes: string[] = [];
@@ -130,6 +138,7 @@ export function dispatchHarness(opts: HarnessOptions = {}): DispatchHarness {
     ]),
     envFor: (sessionId) => dispatcher?.envFor(sessionId),
     argsFor: (sessionId) => dispatcher?.argsFor(sessionId),
+    sessionFor: (sessionId) => dispatcher?.sessionFor(sessionId),
     onPlan: (sessionId, raw) => dispatcher?.plan(sessionId, raw),
     pinned: (sessionId) => dispatcher?.pinned(sessionId) ?? false,
     workspaces: new NamedWorkspaces(workspaces, (id) => worktreeOf(t.db, id)),
@@ -159,6 +168,11 @@ export function dispatchHarness(opts: HarnessOptions = {}): DispatchHarness {
     ...(opts.packages === undefined ? {} : { packages: opts.packages }),
     ...(opts.worker === undefined ? {} : { worker: opts.worker }),
     ...(opts.workdirs === undefined ? {} : { workdirs: opts.workdirs }),
+    // The session's directory, as the registry's workspaces give it.
+    cwdOf: (id) => workspaces.get(id) ?? worktreeOf(t.db, id)?.rootPath,
+    workspaceDirs: workspaces,
+    ...(opts.home === undefined ? {} : { home: opts.home }),
+    ...(opts.placeGit === undefined ? {} : { placeGit: opts.placeGit }),
   });
   return {
     t,

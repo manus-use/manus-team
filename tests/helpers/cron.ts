@@ -73,7 +73,10 @@ export interface CronHarnessOptions {
   clock?: ManualClock;
   roles?: readonly Role[];
   settings?: Partial<CronSettings>;
-  deps?: Pick<CronSchedulerDeps, 'runner' | 'renderRoot' | 'packages' | 'worker' | 'env' | 'sweepRendersAtBoot' | 'tokens' | 'scriptHome'>;
+  deps?: Pick<
+    CronSchedulerDeps,
+    'runner' | 'renderRoot' | 'packages' | 'worker' | 'env' | 'sweepRendersAtBoot' | 'tokens' | 'scriptHome' | 'home' | 'placeGit'
+  >;
   workspaces?: ReadonlyMap<string, string>;
 }
 
@@ -98,6 +101,7 @@ export function cronHarness(opts: CronHarnessOptions = {}): CronHarness {
     ]),
     envFor: (sessionId) => scheduler?.envFor(sessionId),
     argsFor: (sessionId) => scheduler?.argsFor(sessionId),
+    sessionFor: (sessionId) => scheduler?.sessionFor(sessionId),
     pinned: (sessionId) => scheduler?.pinned(sessionId) ?? false,
     workspaces: new NamedWorkspaces(workspaces),
     appId: APP,

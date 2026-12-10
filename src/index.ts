@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { ConfigError, loadConfig, type Env, type GatewayConfig } from './config.js';
@@ -55,6 +56,7 @@ import { showJson, wokenShowText } from './cli/plain.js';
 import type { ProgressSettings, WakeSettings } from './config.js';
 import { lockDatabase } from './kanban/socket.js';
 import { SinkChannel } from './kanban/sink.js';
+import { placeGitRunner } from './render/git.js';
 import { PackagesInUse } from './render/native.js';
 
 /**
@@ -226,6 +228,23 @@ export function loadStartup(env: Env = process.env): { config: GatewayConfig; te
 }
 
 /**
+ * The home as a real path, the one line of each copy's marker; or, when it
+ * cannot be resolved, the startup note saying no copy is placed, and why.
+ */
+export function realHome(home: string): { home: string } | { note: string } {
+  try {
+    return { home: realpathSync(home) };
+  } catch (err) {
+    return {
+      note:
+        `the home ${home} cannot be resolved, so no copy of a role's own skills is placed in a run's working directory, ` +
+        `and a TRAE CLI run of a role with skills of its own gets its role.md and skills in the task prompt: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
  * The workflow check's lines (workflows spec §4): notes, as a broken workflow does not
  * stop the gateway; only it is unusable. With the team as the gateway's service
  * judges it, supervised roles accepted, and a file's board judged against the
@@ -387,6 +406,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         dispatcher?.envFor(sessionId) ?? scheduler?.envFor(sessionId) ?? chatEnv(tokens?.envFor(sessionId, key), wakeTokens?.envFor(sessionId, key)),
       ),
     argsFor: (sessionId) => dispatcher?.argsFor(sessionId) ?? scheduler?.argsFor(sessionId),
+    // A rendered traex run's, else fire's, system prompt and skills (traex renderer spec §5).
+    sessionFor: (sessionId) => dispatcher?.sessionFor(sessionId) ?? scheduler?.sessionFor(sessionId),
     onPlan: (sessionId, raw) => dispatcher?.plan(sessionId, raw),
     pinned: (sessionId) => (dispatcher?.pinned(sessionId) ?? false) || (scheduler?.pinned(sessionId) ?? false),
     // A kanban run in a task's own directory works there, as recorded when it was made (spec §18).
@@ -420,6 +441,12 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   const access = { socket, mtDir: join(home, 'bin'), path: process.env['PATH'] };
   // One set of the rendered packages in use, the dispatcher's runs' and the scheduler's fires' (the cron spec, §5.2).
   const packages = new PackagesInUse();
+  // What marks, and finds, the copies of a role's own skills in a working directory (traex renderer spec §4):
+  // the home as a real path, and a git run in the environment agents get, never the gateway's own.
+  const owner = realHome(home);
+  if ('note' in owner) note(owner.note);
+  const ownerHome = 'home' in owner ? owner.home : undefined;
+  const placeGit = placeGitRunner(buildEnv(process.env));
   let boardApi: WorkerApi | undefined;
   // Who the gateway has seen in Lark: how a person named by principal is checked for talk tier (spec §4.2),
   // and named in /auth's lists, the board on or off (tier grants spec §6.1).
@@ -491,6 +518,11 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         isolated: config.isolated ?? {},
         env: buildEnv(process.env),
       }),
+      // Where a rendered traex role's own skills are copied: the session's own directory (traex renderer spec §4).
+      cwdOf: (id) => team.workspaces.get(id) ?? worktreeOf(db, id)?.rootPath,
+      workspaceDirs: team.workspaces,
+      ...(ownerHome === undefined ? {} : { home: ownerHome }),
+      placeGit,
     });
     // A worker's create, link or report can make a task claimable.
     boardApi = new WorkerApi({
@@ -604,8 +636,10 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       workspaceDirs: team.workspaces,
       renderRoot: join(config.home, 'rendered'),
       packages,
-      // With the board off, its dispatcher's boot does not sweep the rendered packages.
+      // With the board off, its dispatcher's boot does not sweep the rendered packages, or the copies of roles' skills.
       sweepRendersAtBoot: !config.kanban.enabled,
+      ...(ownerHome === undefined ? {} : { home: ownerHome }),
+      placeGit,
       worker: access,
       // A script's plain mt opens exactly the gateway's files, resolved, as the script runs in a workspace (§5.1).
       scriptHome: {

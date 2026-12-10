@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   type AgentConfig,
@@ -40,7 +40,20 @@ export interface Skill {
   dir: string;
   /** Its SKILL.md. */
   path: string;
+  /**
+   * For a role's own skill: whether its SKILL.md's front matter `name:` is one
+   * plain line, which a copy's own name can replace (traex renderer spec §3,
+   * §4). Not read for an imported skill, which is never copied.
+   */
+  plainName?: boolean;
 }
+
+/**
+ * Where TRAE CLI would read one of a role's imported skills from, as looked up
+ * when the role was loaded (traex renderer spec §3): the skill's folder, none,
+ * or why the folder it would read is refused.
+ */
+export type TraexSkillDir = { kind: 'found'; dir: string } | { kind: 'none' } | { kind: 'refused'; reason: string };
 
 export interface Role {
   name: string;
@@ -58,11 +71,28 @@ export interface Role {
   /** Every value this role's agent is given from a secret source, except names in maskExempt, for masking (spec §10.1). */
   secretValues: readonly string[];
   /**
+   * Each skill it imports by name, looked up where TRAE CLI reads a user's
+   * skills (`traexUserSkillDirs`) when the role was loaded, so a renderer
+   * reads no file at a run (traex renderer spec §3). Absent for a role that
+   * imports none.
+   */
+  traexSkillDirs?: ReadonlyMap<string, TraexSkillDir>;
+  /**
    * Its config.yaml's `max_running`: open agent runs as this role at once (spec
    * §6.3). Absent, `kanban.max_running_per_role` applies, if set; `roleLimit`
    * says which.
    */
   maxRunning?: number;
+}
+
+/**
+ * Whether a skill is the role's own, from its `skills/`, rather than one it
+ * imports by name from the user's folders (`agent.skills`): its directory's
+ * parent is the role's `skills/` (traex renderer spec §3). A role with no
+ * directory, the `agent:` block's, has none of its own.
+ */
+export function isOwnSkill(role: Pick<Role, 'dir'>, skill: Pick<Skill, 'dir'>): boolean {
+  return role.dir !== undefined && dirname(skill.dir) === join(role.dir, 'skills');
 }
 
 /** A role's limit in effect, and where it comes from: its own config.yaml, or the gateway's default. */
@@ -221,6 +251,7 @@ export function loadRoleDir(
   const { skills: own, notes } = readSkills(dir);
   const imported = importSkills(name, configPath, strings(configPath, 'agent.skills', agentRaw['skills']), own, env);
   const skills = [...own, ...imported];
+  const traexSkillDirs = imported.length === 0 ? undefined : traexSkillDirsOf(imported, env);
   const maskExempt = strings(configPath, 'agent.maskExempt', agentRaw['maskExempt']);
   const native = bool(configPath, 'agent.native', agentRaw['native']);
   const maxSteps = positiveInt(configPath, 'agent.maxSteps', agentRaw['maxSteps']);
@@ -251,6 +282,7 @@ export function loadRoleDir(
       skills,
       // Empty values are not secrets, and the registry ignores short ones (spec §10.1).
       secretValues: secretValuesOf({ ...fromGateway, ...fromFile }, maskExempt),
+      ...(traexSkillDirs === undefined ? {} : { traexSkillDirs }),
       ...(maxRunning === undefined ? {} : { maxRunning }),
     },
     notes,
@@ -433,9 +465,168 @@ function importSkills(role: string, configPath: string, names: readonly string[]
           '(a symlinked skill directory or SKILL.md is not followed)',
       );
     }
-    out.push(readSkillDir(dir, name));
+    const { text, ...skill } = readSkillDir(dir, name);
+    out.push(skill);
   }
   return out;
+}
+
+/**
+ * The folders TRAE CLI reads a user's skills from, in its order (traex
+ * renderer spec §2): `$TRAE_HOME/skills`, by default `~/.trae/skills`, then
+ * `~/.agents/skills`. A role that sets TRAE_HOME or HOME is not rendered for
+ * it, and the gateway gives an agent no TRAE_HOME, so the default is the one.
+ */
+export function traexUserSkillDirs(env: Env): string[] {
+  const home = env['HOME'] === '' ? undefined : env['HOME'];
+  return home === undefined ? [] : [join(home, '.trae', 'skills'), join(home, '.agents', 'skills')];
+}
+
+/** Each imported skill's name, looked up where TRAE CLI reads a user's skills. */
+function traexSkillDirsOf(imported: readonly Skill[], env: Env): Map<string, TraexSkillDir> {
+  const roots = traexUserSkillDirs(env);
+  return new Map(imported.map((skill) => [skill.name, traexLookup(roots, skill.name)]));
+}
+
+/**
+ * The first of `roots` that holds `name` as `importSkills` finds one: a real
+ * directory holding a regular SKILL.md. TRAE CLI follows links, so an entry
+ * there that is anything else is refused, naming it, rather than passed over:
+ * traex would read it first. One link is taken: an entry of an earlier folder
+ * (`~/.trae/skills`) that resolves to the skill's own folder, of the same
+ * name, directly in the last (`~/.agents/skills`), as skill installers lay
+ * them out; the folder there is
+ * the one found, and must pass the same checks. The folder found must pass
+ * `readSkillDir`'s checks too, as traex names a skill by its front matter.
+ */
+function traexLookup(roots: readonly string[], name: string): TraexSkillDir {
+  for (const [at, root] of roots.entries()) {
+    const dir = join(root, name);
+    let stat: ReturnType<typeof lstatSync> | undefined;
+    try {
+      stat = lstatOrNone(dir);
+    } catch (err) {
+      return { kind: 'refused', reason: `${dir} cannot be read: ${(err as Error).message}` };
+    }
+    if (stat === undefined) continue;
+    const last = roots[roots.length - 1];
+    if (stat.isSymbolicLink() && at < roots.length - 1 && last !== undefined) return traexLink(dir, last, name);
+    if (!stat.isDirectory()) {
+      return { kind: 'refused', reason: `${dir} is not a real directory, and TRAE CLI would follow a link there and read it` };
+    }
+    return traexFolder(dir, name);
+  }
+  return { kind: 'none' };
+}
+
+/**
+ * A link in an earlier traex folder: found, as the folder it leads to in
+ * `agents` (`~/.agents/skills`), only when it resolves to the skill's own
+ * folder there, of the same name, which passes the checks any folder found
+ * does; refused otherwise.
+ */
+function traexLink(link: string, agents: string, name: string): TraexSkillDir {
+  let real: string;
+  try {
+    real = realpathSync(link);
+  } catch (err) {
+    return { kind: 'refused', reason: `${link} is a link whose target cannot be resolved, and TRAE CLI would try to follow it: ${(err as Error).message}` };
+  }
+  let agentsReal: string | undefined;
+  try {
+    agentsReal = realpathSync(agents);
+  } catch {
+    agentsReal = undefined;
+  }
+  if (agentsReal === undefined || dirname(real) !== agentsReal) {
+    return { kind: 'refused', reason: `${link} is a link to ${real}, not a folder directly in ${agents}, and TRAE CLI would follow it and read it` };
+  }
+  if (basename(real) !== name) {
+    return { kind: 'refused', reason: `${link} is a link to ${real}, not to ${join(agents, name)}, and TRAE CLI would follow it and read it` };
+  }
+  const dir = join(agents, name);
+  let stat: ReturnType<typeof lstatSync> | undefined;
+  try {
+    stat = lstatOrNone(dir);
+  } catch (err) {
+    return { kind: 'refused', reason: `${link} is a link to ${dir}, which cannot be read: ${(err as Error).message}` };
+  }
+  if (stat?.isDirectory() !== true) {
+    return { kind: 'refused', reason: `${link} is a link to ${dir}, which is not a real directory` };
+  }
+  const found = traexFolder(dir, name);
+  return found.kind === 'refused' ? { kind: 'refused', reason: `${link} is a link to ${dir}, which is refused: ${found.reason}` } : found;
+}
+
+/** A real directory traex would read `name` from: found when it holds a regular SKILL.md that `readSkillDir` takes. */
+function traexFolder(dir: string, name: string): TraexSkillDir {
+  try {
+    if (lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
+      return {
+        kind: 'refused',
+        reason: `${dir} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
+      };
+    }
+  } catch (err) {
+    return { kind: 'refused', reason: `${join(dir, 'SKILL.md')} cannot be read: ${(err as Error).message}` };
+  }
+  try {
+    readSkillDir(dir, name);
+  } catch (err) {
+    return { kind: 'refused', reason: `TRAE CLI would read ${dir}, which is refused: ${(err as Error).message}` };
+  }
+  return { kind: 'found', dir };
+}
+
+/** A path's own stat, not following a link, or undefined when nothing is there. */
+function lstatOrNone(path: string): ReturnType<typeof lstatSync> | undefined {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined;
+    throw err;
+  }
+}
+
+/** A SKILL.md's front matter, between its leading `---` fences. */
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+/**
+ * A SKILL.md's front matter `name`, as a role's load reads it, trimmed; or
+ * undefined when it has no front matter, or one that does not parse to a name.
+ */
+export function skillMdName(text: string): string | undefined {
+  const matter = FRONT_MATTER.exec(text)?.[1];
+  if (matter === undefined) return undefined;
+  let fields: unknown;
+  try {
+    fields = parseYaml(matter);
+  } catch {
+    return undefined;
+  }
+  const name = typeof fields === 'object' && fields !== null ? (fields as Record<string, unknown>)['name'] : undefined;
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : undefined;
+}
+
+/**
+ * A SKILL.md with its front matter's top-level `name:` line -- the first line
+ * starting `name:` between the leading `---` fences -- replaced by `name:
+ * <name>`, keeping that line's ending, or one added after the opening fence
+ * when there is none (traex renderer spec §4). Undefined for a file with no
+ * front matter. The result is not checked here: its caller parses it again.
+ */
+export function withSkillName(text: string, name: string): string | undefined {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const bare = (line: string): string => line.replace(/\r?\n$/, '');
+  const first = lines[0];
+  if (first === undefined || bare(first) !== '---') return undefined;
+  const close = lines.findIndex((line, i) => i > 0 && bare(line) === '---');
+  if (close === -1) return undefined;
+  const at = lines.findIndex((line, i) => i > 0 && i < close && line.startsWith('name:'));
+  const line = at === -1 ? undefined : lines[at];
+  if (line === undefined) lines.splice(1, 0, `name: ${name}${first.slice(bare(first).length)}`);
+  else lines[at] = `name: ${name}${line.slice(bare(line).length)}`;
+  return lines.join('');
 }
 
 /**
@@ -464,13 +655,15 @@ function readSkills(dir: string): { skills: Skill[]; notes: string[] } {
       notes.push(`ignoring ${dir}: a skill is a directory holding a SKILL.md`);
       continue;
     }
-    skills.push(readSkillDir(dir, entry.name));
+    const { text, ...skill } = readSkillDir(dir, entry.name);
+    // Whether a copy's name can replace its name: line, the line rewritten to its own name parsing back to it.
+    skills.push({ ...skill, plainName: skillMdName(withSkillName(text, skill.name) ?? '') === skill.name });
   }
   return { skills, notes };
 }
 
 /** One skill directory: its SKILL.md's front matter, whose name must be the directory's. */
-function readSkillDir(dir: string, dirName: string): Skill {
+function readSkillDir(dir: string, dirName: string): Skill & { text: string } {
   const path = join(dir, 'SKILL.md');
   let text: string;
   try {
@@ -481,7 +674,7 @@ function readSkillDir(dir: string, dirName: string): Skill {
     }
     throw new ConfigError(`${path} cannot be read: ${(err as Error).message}`);
   }
-  const matter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
+  const matter = FRONT_MATTER.exec(text)?.[1];
   if (matter === undefined) {
     throw new ConfigError(`${path}: a skill must start with front matter (--- name: … description: … ---)`);
   }
@@ -502,5 +695,5 @@ function readSkillDir(dir: string, dirName: string): Skill {
       `${path}: its name ${JSON.stringify(name)} does not match its directory ${JSON.stringify(dirName)}`,
     );
   }
-  return { name, description, dir, path };
+  return { name, description, dir, path, text };
 }

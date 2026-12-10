@@ -270,6 +270,9 @@ class AcpRuntime implements AgentRuntime {
     // process is not a refusal (its request rejects with a plain Error) and
     // still fails the start: a fresh session would hide the crash.
     const refused: string[] = [];
+    // The skill selection on every way in: it does not survive a resume or a
+    // load on its own (traex renderer spec §2, §5).
+    const meta = opts.session === undefined ? {} : { _meta: { trae: { options: { skills: [...opts.session.skills] } } } };
     if (opts.providerSessionId !== undefined) {
       if (canResume) {
         const answer = await refusal(
@@ -277,6 +280,7 @@ class AcpRuntime implements AgentRuntime {
           conn.agent.request('session/resume', {
             sessionId: opts.providerSessionId,
             cwd: opts.cwd,
+            ...meta,
           }),
         );
         if (answer === undefined) {
@@ -296,6 +300,7 @@ class AcpRuntime implements AgentRuntime {
             sessionId: opts.providerSessionId,
             cwd: opts.cwd,
             mcpServers: [],
+            ...meta,
           }),
         );
         if (answer === undefined) {
@@ -310,9 +315,15 @@ class AcpRuntime implements AgentRuntime {
       refused.push('the agent offers neither session/resume nor session/load');
     }
 
+    // The system prompt on a new session only, a refused resume's fresh one
+    // included: a resumed or loaded session keeps it, so it is never sent twice.
+    const text = opts.session?.systemPrompt;
+    const prompt = text === undefined ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text }] } };
     const created: NewSessionResponse = await conn.agent.request('session/new', {
       cwd: opts.cwd,
       mcpServers: [],
+      ...meta,
+      ...prompt,
     });
     this.#sessionId = created.sessionId;
 

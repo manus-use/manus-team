@@ -151,6 +151,11 @@ export const bytesecRenderer: Renderer = {
     return undefined;
   },
 
+  /** Every skill, its own and those it imports: a package's agent may use only the package's. */
+  packagedSkills(role) {
+    return role.skills;
+  },
+
   files(role: Role, roleMd: Buffer | undefined, skills: readonly SkillFiles[]): PackageFile[] {
     const description = oneLine(role.description ?? '') || `the ${role.name} role`;
     const apm = { name: role.name, description, source: 'default', path: '' };

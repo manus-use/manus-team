@@ -370,8 +370,8 @@ agent:
 ```
 
 - `agent` is required, with the same keys as the gateway's `agent:` block, plus `native` (false
-  sends `role.md` and the skills in the task prompt instead of a bytesec agent package) and
-  `skills` (skills imported by name from the user's own skill directories).
+  sends `role.md` and the skills in the task prompt instead of rendering them for the role's
+  agent) and `skills` (skills imported by name from the user's own skill directories).
 - `agent.skills` names skills found in the user's skill folders, the first that has one winning:
   `$XDG_CONFIG_HOME/bytesec/skills` and `skill` (else `~/.config/bytesec/`), then `~/.trae/skills`,
   `~/.coco/skills`, `~/.agents/skills` and `~/.claude/skills`. A name found in none stops the
@@ -402,6 +402,49 @@ agent:
   a role not rendered (`native: false`, or no `role.md` and no skills), and the role `default`,
   whose chat sessions are not rendered. The `agent:` block does not take it. `mt role check` shows
   each role's value, or whose default applies.
+- **TRAE CLI roles.** A role whose agent is TRAE CLI, on the `acp` driver with the command
+  `traex`, `traecli`, `trae-cli` or `trae-agent` (by its basename; `ta` and `coco` are not
+  claimed), is rendered for it, on by default for one with a `role.md` or skills: each board run's
+  session gets `role.md` as its system prompt, and exactly the role's skills, its own and those it
+  imports, as its skills; the task prompt then leaves both out. An existing TRAE CLI role is
+  rendered this way after an upgrade with no setting; `agent.native: false` keeps it as it was,
+  with `role.md` and the skills in the prompt. A skill named in `agent.skills` must be in
+  `~/.trae/skills` or `~/.agents/skills`, the folders TRAE CLI reads, as a real directory, not a
+  link, with one exception: an entry in `~/.trae/skills` that is a link to the skill's own
+  folder, of the same name, directly in `~/.agents/skills`, as skill installers make it
+  (`~/.trae/skills/lark-doc -> ../../.agents/skills/lark-doc`), is taken as that folder, which
+  must pass the same checks, and `mt role check` names the `~/.agents/skills` folder. One found
+  only elsewhere, `~/.claude/skills` say, passes startup, but the role is not rendered, and the
+  startup log and `mt role check` say why. `~/.trae/skills` is read first, so a broken entry
+  there, any other link (to a folder of another name, one deeper in or outside
+  `~/.agents/skills`, or one with no target), a folder with no `SKILL.md`, or one whose
+  `SKILL.md` fails its checks, refuses the role even when `~/.agents/skills` holds a good copy of
+  the skill; `mt role check` names the entry and why. Nor is a role whose environment sets
+  `TRAE_HOME` or `HOME`, one with an own skill named with anything but letters, digits, `_` and
+  `-`, one with an own skill whose SKILL.md gives its `name:` on more than one line, or one whose
+  skill's copy would have a name longer than 64 characters.
+
+  The role's own skills are copied into the run's working directory as
+  `.trae/skills/mt-<role>-<skill>-<hash>/`, `<hash>` the first 8 characters of its package's hash,
+  each with a `.mt-owner` file naming this gateway's home, and removed when the run is over.
+  Placing makes `.trae/` and `.trae/skills/` (mode 0700) in the checkout if they are missing, and
+  leaves them there, empty, afterwards. Copies a crash left are swept at the next start, in each
+  configured workspace and each task directory still recorded. In a git repository they are kept
+  out of commits by two lines the gateway adds to the repository's local exclude file,
+  `.git/info/exclude`, which is never committed (in a linked worktree, the main repository's
+  shared one, so the lines serve every worktree):
+  `**/.trae/skills/mt-*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/`
+  and `**/.trae/skills/.mt-stage-*/`. `.gitignore` is never touched: one whose rule un-ignores
+  the copies makes them fail their check, and the run goes with its role in the prompt. While a
+  run's copies are there, a chat session or your own TRAE CLI in that checkout can see them, under
+  their `mt-` names. If the checkout's `.trae` or `.trae/skills` is a git repository of its own
+  (it holds a `.git`), the copies would be that repository's files, out of reach of the exclude
+  file: nothing is placed there, the run goes with its role in the prompt, and a copy already
+  there is kept, with a note, at the run's end and at the next start. A skill in the
+  repository's own `.trae/skills/` named like one the role imports shadows it: TRAE CLI gives the
+  run the repository's, and the log says so.
+  `agent.maxSteps` does not apply: TRAE CLI has no step limit, so a TRAE CLI role that sets it is
+  refused at startup.
 - `description` is shown by `/role list` to anyone at talk tier; with none, the first line of
   `role.md` is. Keep in neither anything a talk-tier person should not read.
 - `workspace` names a configured workspace the role always works in.
@@ -738,6 +781,6 @@ File only, and snake_case.
 | `agent.passEnv` | `[]` | as the gateway's; not also in the role's `.env` | |
 | `agent.readOnlyTools` | `[]` | tool names | |
 | `agent.maskExempt` | `[]` | variable names, from any source | |
-| `agent.native` | `true` | `true` or `false` | False sends `role.md` and the skills in the task prompt instead of a bytesec agent package. |
+| `agent.native` | `true` | `true` or `false` | False sends `role.md` and the skills in the task prompt instead of rendering them for the role's agent: a bytesec agent package, or a TRAE CLI session's system prompt and skills. |
 | `agent.skills` | `[]` | skill names found in the user's skill directories | Skills imported by name, beside the role's own `skills/`. |
 | `agent.maxSteps` | none: the agent's own (bytesec's is 50) | a whole number from 1 to 1000; a rendered bytesec role only | The most agent steps (model calls, with their tool uses) one turn may take. Written as the bytesec package agent's `steps`; Claude Code's `maxTurns` is not wired yet. Refused at startup for a role whose agent cannot apply it: no renderer, `native: false`, nothing to render, or the role `default`. |
