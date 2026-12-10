@@ -420,6 +420,36 @@ export function removeCopies(cwd: string, paths: readonly string[], deps: Pick<C
 }
 
 /**
+ * At startup, after the sweep of old packages: remove every folder of this
+ * gateway's in each of `dirs`' `.trae/skills/` that no open run or fire
+ * holds, copies and staging folders alike, whatever role or skill its name
+ * names, so those of a role since removed go too. In a repository, only with
+ * a git to ask whether each is tracked. Empty `.trae/skills/` and `.trae/`
+ * directories are left. Gives the notes.
+ */
+export function sweepCopies(dirs: Iterable<string>, deps: CopyDeps): string[] {
+  const notes: string[] = [];
+  for (const cwd of new Set(dirs)) {
+    try {
+      const skillsDir = traeSkillsDir(cwd, false);
+      if (skillsDir === undefined) continue;
+      const left = entries(skillsDir)
+        .map((entry) => join(skillsDir, entry))
+        .filter((path) => !deps.inUse.holdsCopy(path) && ownedFolder(path, deps.home));
+      if (left.length === 0) continue;
+      if (deps.git === undefined && gitRootOf(cwd) !== undefined) {
+        notes.push(`left ${left.length} of this gateway's folders in ${skillsDir}: it is in a git repository, and there is no git to ask whether they are tracked`);
+        continue;
+      }
+      notes.push(...removeCopies(cwd, left, deps));
+    } catch (err) {
+      notes.push(`sweeping ${join(cwd, '.trae', 'skills')} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return notes;
+}
+
+/**
  * A note for each of a role's imported skills a project skill shadows: a
  * folder, or a SKILL.md front matter `name:`, equal to an imported skill's
  * name, in `cwd`'s `.trae/skills/` or the git root's. TRAE CLI gives the run
