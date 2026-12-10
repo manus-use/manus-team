@@ -454,16 +454,11 @@ function importSkills(role: string, configPath: string, names: readonly string[]
     }
     const dir = roots
       .map((root) => join(root, name))
-      .find((d) => {
-        try {
-          return (
-            lstatSync(d, { throwIfNoEntry: false })?.isDirectory() === true &&
-            lstatSync(join(d, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() === true
-          );
-        } catch {
-          return false;
-        }
-      });
+      .find(
+        (d) =>
+          lstatSync(d, { throwIfNoEntry: false })?.isDirectory() === true &&
+          lstatSync(join(d, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() === true,
+      );
     if (dir === undefined) {
       throw new ConfigError(
         `role ${role}: agent.skills names ${name}, which is in none of ${roots.join(', ')} ` +

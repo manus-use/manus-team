@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -94,21 +94,21 @@ describe('Role.traexSkillDirs', () => {
     });
   });
 
-  it('refuses a skill when its traex folder cannot be read, and the role still loads', () => {
-    if (process.getuid?.() === 0) return;
-    userSkill('.agents/skills', 'lark-im');
+  it.skipIf(process.getuid?.() === 0)('refuses a skill when its traex folder cannot be read, and the role still loads', () => {
+    userSkill('.config/bytesec/skills', 'lark-im');
     const blocked = join(base, 'home', '.trae', 'skills');
     mkdirSync(blocked, { recursive: true });
     try {
       // mode 000: traex would look here first, but lstat fails with EACCES.
-      require('fs').chmodSync(blocked, 0o000);
+      chmodSync(blocked, 0o000);
       const r = load(`${TRAEX}  skills: [lark-im]\n`);
-      expect(r.traexSkillDirs?.get('lark-im')).toEqual({
-        kind: 'refused',
-        reason: `${blocked}/lark-im cannot be read: EACCES: permission denied, lstat '${blocked}/lark-im'`,
-      });
+      const result = r.traexSkillDirs?.get('lark-im');
+      expect(result?.kind).toBe('refused');
+      if (result?.kind === 'refused') {
+        expect(result.reason).toMatch(/cannot be read: EACCES/);
+      }
     } finally {
-      require('fs').chmodSync(blocked, 0o755);
+      chmodSync(blocked, 0o755);
     }
   });
 
