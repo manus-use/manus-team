@@ -30,12 +30,27 @@ import {
 } from '../db/cron.js';
 import { lastEventAt } from '../db/events.js';
 import type { Db } from '../db/open.js';
+import { taskDirectories } from '../db/workspaces.js';
 import type { WorkerAccess } from '../kanban/dispatcher.js';
 import { gateEnv, spawnGate, type GateExit, type GateRunner } from '../kanban/gates.js';
 import { roleSections } from '../kanban/prompt.js';
 import { turnText } from '../kanban/session-log.js';
-import { nativeFor, PackagesInUse, renderNative, stepsDropped, sweepRole, sweepRoles, type Rendered } from '../render/native.js';
-import type { Role } from '../roles.js';
+import type { PlaceGit } from '../render/git.js';
+import {
+  nativeFor,
+  PackagesInUse,
+  placeSkills,
+  removeCopies,
+  renderNative,
+  shadowNotes,
+  stepsDropped,
+  sweepCopies,
+  sweepRole,
+  sweepRoles,
+  type Rendered,
+} from '../render/native.js';
+import type { LaunchSession, Renderer } from '../render/types.js';
+import { isOwnSkill, type Role } from '../roles.js';
 import { redactKnownSecrets, withholdSecretSuffix } from '../secrets.js';
 import { systemClock, type Clock } from '../time.js';
 import type { BindingKey, TurnTerminal } from '../types.js';
@@ -108,7 +123,7 @@ export interface CronSchedulerDeps {
   renderRoot?: string;
   /** The rendered packages in use, shared with the dispatcher (§5.2); absent, the scheduler's own. */
   packages?: PackagesInUse;
-  /** Sweep the rendered packages at boot, as the dispatcher's boot does when the board is on (§13). */
+  /** Sweep the rendered packages, and the copies of roles' skills, at boot, as the dispatcher's boot does when the board is on (§13). */
   sweepRendersAtBoot?: boolean;
   /** The socket and the shim a fire's agent finds the gateway's mt through (§7.2); a script, the shim alone (§5.1). */
   worker?: WorkerAccess;
@@ -116,6 +131,10 @@ export interface CronSchedulerDeps {
   scriptHome?: ScriptHome;
   /** Mints a fire's token, `MT_CRON_TOKEN`, held while it runs (§7.2); absent, a fire gets none. */
   tokens?: CronTokens;
+  /** This gateway's home, as a real path: the one line of each copy's marker (traex renderer spec §4). Absent, no copy is placed. */
+  home?: string;
+  /** The git that placing, removal and the startup sweep run. Absent, no copy is placed in a repository. */
+  placeGit?: PlaceGit;
 }
 
 /**
@@ -190,6 +209,10 @@ interface Entry {
   env: Record<string, string>;
   /** Its agent's own arguments. */
   args: readonly string[];
+  /** Its session's fields: a rendered traex fire's system prompt and skills. */
+  session?: LaunchSession;
+  /** The copies of its role's own skills placed for it, held until it leaves the set (traex renderer spec §4). */
+  copies?: { cwd: string; paths: readonly string[] };
   /** The fire's work in the background, until it leaves the set. */
   done: Promise<void>;
   leave: () => void;
@@ -242,6 +265,11 @@ export class CronScheduler {
   argsFor(sessionId: string): readonly string[] | undefined {
     const args = this.#bySession(sessionId)?.args;
     return args === undefined || args.length === 0 ? undefined : args;
+  }
+
+  /** A fire's session fields: a rendered traex fire's system prompt and skills (traex renderer spec §5). */
+  sessionFor(sessionId: string): LaunchSession | undefined {
+    return this.#bySession(sessionId)?.session;
   }
 
   /** A running fire's actor is never retired to make room (§5.2). */
@@ -312,6 +340,16 @@ export class CronScheduler {
         sweepRoles(root, new Set(this.#deps.roles.keys()));
       } catch (err) {
         this.#note(`cron: sweeping the rendered packages after a restart failed: ${message(err)}`);
+      }
+    }
+    // And the copies of roles' skills runs and fires left in working directories (traex renderer spec §4).
+    const home = this.#deps.home;
+    if (this.#deps.sweepRendersAtBoot === true && home !== undefined) {
+      try {
+        const dirs = [...this.#deps.workspaceDirs.values(), ...taskDirectories(this.#deps.db).map((d) => d.rootPath)];
+        for (const line of sweepCopies(dirs, { home, git: this.#deps.placeGit, inUse: this.#packages })) this.#note(`cron: ${line}`);
+      } catch (err) {
+        this.#note(`cron: sweeping the copies of roles' skills after a restart failed: ${message(err)}`);
       }
     }
   }
@@ -646,6 +684,7 @@ export class CronScheduler {
       leave: () => {
         if (!this.#entries.delete(fire.fireId)) return;
         if (entry.packageDir !== undefined) this.#packages.release(entry.packageDir);
+        if (entry.copies !== undefined) this.#dropCopies(entry.copies);
         if (entry.token !== undefined) this.#deps.tokens?.drop(entry.token);
         leave();
       },
@@ -726,7 +765,8 @@ export class CronScheduler {
       this.#endNow(entry, { fireId: entry.fireId, outcome: 'skipped_unavailable', error: `role ${role.name}'s role.md cannot be read`, message: true });
       return undefined;
     }
-    const rendered = this.#render(entry, role, bytes);
+    const rendered = this.#render(entry, role, bytes, job);
+    if (rendered?.session !== undefined) entry.session = rendered.session;
     entry.token = this.#deps.tokens?.mintFire(entry.fireId, job.jobId);
     entry.env = {
       ...rendered?.env,
@@ -763,7 +803,7 @@ export class CronScheduler {
    * renderer, opted out, or a render that failed, which is noted. Held in the
    * shared in-use set while the fire runs, and swept against it.
    */
-  #render(entry: Entry, role: Role, bytes: Buffer | undefined): Rendered | undefined {
+  #render(entry: Entry, role: Role, bytes: Buffer | undefined, job: JobRow): Rendered | undefined {
     const root = this.#deps.renderRoot;
     if (root === undefined) return undefined;
     const native = nativeFor(role);
@@ -782,7 +822,55 @@ export class CronScheduler {
     } catch (err) {
       this.#note(`cron: sweeping the old packages of role ${role.name} failed: ${message(err)}`);
     }
+    if (!this.#place(entry, role, native.renderer, rendered, job)) {
+      // Released here, and cleared, so leave() does not release it a second time (traex renderer spec §6).
+      this.#packages.release(rendered.dir);
+      delete entry.packageDir;
+      return undefined;
+    }
     return rendered;
+  }
+
+  /**
+   * For a renderer whose agent finds skills in the working directory (traex
+   * renderer spec §4): note each imported skill a project skill shadows, then
+   * copy the role's own skills into the job's workspace, recorded and held on
+   * the fire's entry. False, noted, when they cannot be: the fire then goes
+   * with its role in the prompt.
+   */
+  #place(entry: Entry, role: Role, renderer: Renderer, rendered: Rendered, job: JobRow): boolean {
+    if (renderer.workspaceSkills !== true) return true;
+    const cwd = this.#deps.workspaceDirs.get(job.workspace);
+    if (cwd !== undefined) for (const line of shadowNotes(cwd, role)) this.#note(`cron: fire ${entry.fireId}: ${line}`);
+    if (!role.skills.some((s) => isOwnSkill(role, s))) return true;
+    const home = this.#deps.home;
+    let reason = cwd === undefined ? `workspace ${job.workspace} has no directory` : 'this gateway places no copies';
+    if (cwd !== undefined && home !== undefined) {
+      const placed = placeSkills(cwd, rendered, role, { home, git: this.#deps.placeGit, inUse: this.#packages });
+      for (const line of placed.notes) this.#note(`cron: fire ${entry.fireId}: ${line}`);
+      if (placed.ok) {
+        entry.copies = { cwd, paths: placed.copies };
+        return true;
+      }
+      reason = placed.reason;
+    }
+    this.#note(
+      `cron: fire ${entry.fireId}: copying role ${role.name}'s own skills into its working directory failed, ` +
+        `so its role.md and skills go in the prompt: ${reason}`,
+    );
+    return false;
+  }
+
+  /** Release a fire's copies, and remove those no run or other fire holds. */
+  #dropCopies(copies: { cwd: string; paths: readonly string[] }): void {
+    const home = this.#deps.home;
+    if (home === undefined) return;
+    try {
+      const free = this.#packages.releaseCopies(copies.paths);
+      for (const line of removeCopies(copies.cwd, free, { home, git: this.#deps.placeGit })) this.#note(`cron: ${line}`);
+    } catch (err) {
+      this.#note(`cron: removing the copies of a role's skills failed: ${message(err)}`);
+    }
   }
 
   /** The socket, and a PATH that finds the gateway's mt first (§7.2), as a run's. */

@@ -398,8 +398,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         dispatcher?.envFor(sessionId) ?? scheduler?.envFor(sessionId) ?? chatEnv(tokens?.envFor(sessionId, key), wakeTokens?.envFor(sessionId, key)),
       ),
     argsFor: (sessionId) => dispatcher?.argsFor(sessionId) ?? scheduler?.argsFor(sessionId),
-    // A rendered traex run's system prompt and skills (traex renderer spec §5).
-    sessionFor: (sessionId) => dispatcher?.sessionFor(sessionId),
+    // A rendered traex run's, else fire's, system prompt and skills (traex renderer spec §5).
+    sessionFor: (sessionId) => dispatcher?.sessionFor(sessionId) ?? scheduler?.sessionFor(sessionId),
     onPlan: (sessionId, raw) => dispatcher?.plan(sessionId, raw),
     pinned: (sessionId) => (dispatcher?.pinned(sessionId) ?? false) || (scheduler?.pinned(sessionId) ?? false),
     // A kanban run in a task's own directory works there, as recorded when it was made (spec §18).
@@ -626,8 +626,10 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       workspaceDirs: team.workspaces,
       renderRoot: join(config.home, 'rendered'),
       packages,
-      // With the board off, its dispatcher's boot does not sweep the rendered packages.
+      // With the board off, its dispatcher's boot does not sweep the rendered packages, or the copies of roles' skills.
       sweepRendersAtBoot: !config.kanban.enabled,
+      ...(ownerHome === undefined ? {} : { home: ownerHome }),
+      placeGit,
       worker: access,
       // A script's plain mt opens exactly the gateway's files, resolved, as the script runs in a workspace (§5.1).
       scriptHome: {
