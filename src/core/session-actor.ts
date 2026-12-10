@@ -38,6 +38,7 @@ import type {
   TurnTerminal,
 } from '../types.js';
 import { BOOT_ID, approvalNonce, newApprovalId, newTurnId, sendUuid, turnIdempotencyKey } from './ids.js';
+import type { LaunchSession } from '../render/types.js';
 import { redactKnownSecrets } from '../secrets.js';
 import { projectSessionStatus, type StatusView } from './status.js';
 import type { Clock } from '../time.js';
@@ -159,6 +160,8 @@ export interface SessionActorDeps {
   env?: Readonly<Record<string, string>> | undefined;
   /** Extra arguments for this session's agent, passed to every start (plan R). */
   args?: readonly string[] | undefined;
+  /** A rendered TRAE CLI run's system prompt and skills, passed to every start (traex renderer spec §5). */
+  session?: LaunchSession | undefined;
   clock?: Clock;
   /** Metadata-only progress hook. Never given agent text or user content. */
   note?: (line: string) => void;
@@ -187,6 +190,7 @@ export class SessionActor {
   readonly #cwd: string;
   readonly #env: Readonly<Record<string, string>> | undefined;
   readonly #args: readonly string[] | undefined;
+  readonly #session: LaunchSession | undefined;
   readonly #clock: Clock;
   readonly #note: (line: string) => void;
   readonly #plan: ((raw: unknown) => void) | undefined;
@@ -208,6 +212,7 @@ export class SessionActor {
     this.#cwd = deps.cwd;
     this.#env = deps.env;
     this.#args = deps.args;
+    this.#session = deps.session;
     this.#clock = deps.clock ?? systemClock;
     this.#note = deps.note ?? (() => undefined);
     this.#plan = deps.plan;
@@ -895,6 +900,7 @@ export class SessionActor {
         replay: replay.length === 0 ? undefined : replay,
         env: this.#env,
         args: this.#args,
+        session: this.#session,
       });
       this.#runtime = runtime;
 

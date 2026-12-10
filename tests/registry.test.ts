@@ -76,6 +76,7 @@ function harness(
     channels?: Record<string, FakeChannel>;
     envFor?: (sessionId: string) => Readonly<Record<string, string>> | undefined;
     argsFor?: (sessionId: string) => readonly string[] | undefined;
+    sessionFor?: (sessionId: string) => { systemPrompt?: string; skills: readonly string[] } | undefined;
     pinned?: (sessionId: string) => boolean;
   } = {},
 ): Harness {
@@ -93,6 +94,7 @@ function harness(
     channels: new Map<string, FakeChannel>([['lark', channel], ...Object.entries(extra.channels ?? {})]),
     ...(extra.envFor === undefined ? {} : { envFor: extra.envFor }),
     ...(extra.argsFor === undefined ? {} : { argsFor: extra.argsFor }),
+    ...(extra.sessionFor === undefined ? {} : { sessionFor: extra.sessionFor }),
     ...(extra.pinned === undefined ? {} : { pinned: extra.pinned }),
     workspaces,
     appId: 'cli_app',
@@ -725,6 +727,33 @@ describe('sessions beyond chat', () => {
     const actor = await h.registry.actorFor(session.id, key());
     await actor.submit({ messageId: 'om_n', appId: 'cli_app', input: { text: 'hi', paths: [] } });
     expect(h.driver.starts[0]?.args).toBeUndefined();
+    expect(h.driver.starts[0]?.session).toBeUndefined();
+  });
+
+  it("asks for the session's fields on every build, after its arguments, and passes them to every start", async () => {
+    // A rendered TRAE CLI run's system prompt and skills (traex renderer spec §5).
+    const asked: string[] = [];
+    const h = harness(DEFAULT_MAX_LIVE, {
+      argsFor: () => {
+        asked.push('args');
+        return undefined;
+      },
+      sessionFor: () => {
+        asked.push('session');
+        return { systemPrompt: `prompt ${asked.length}`, skills: ['mt-implementer-tdd-0123abcd'] };
+      },
+    });
+    const session = h.registry.bindOrCreate(key(), OWNER).session;
+    const first = await h.registry.actorFor(session.id, key());
+    await first.submit({ messageId: 'om_s', appId: 'cli_app', input: { text: 'hi', paths: [] } });
+    await h.registry.release(session.id);
+    const second = await h.registry.actorFor(session.id, key());
+    await second.submit({ messageId: 'om_s2', appId: 'cli_app', input: { text: 'again', paths: [] } });
+    expect(asked).toEqual(['args', 'session', 'args', 'session']);
+    expect(h.driver.starts.map((s) => s.session)).toEqual([
+      { systemPrompt: 'prompt 2', skills: ['mt-implementer-tdd-0123abcd'] },
+      { systemPrompt: 'prompt 4', skills: ['mt-implementer-tdd-0123abcd'] },
+    ]);
   });
 
   it('creates a session as a role, in a workspace, seeded from another session', async () => {

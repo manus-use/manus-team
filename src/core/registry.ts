@@ -13,6 +13,7 @@ import { fireBySession } from '../db/cron.js';
 import { CRON_PRINCIPAL } from '../cron/owner.js';
 import type { Channel, SendTarget } from '../channel/types.js';
 import type { Driver } from '../driver/types.js';
+import type { LaunchSession } from '../render/types.js';
 import type { BindingKey, Principal, SessionRow, SessionState } from '../types.js';
 import { BOOT_ID, newSessionId } from './ids.js';
 import { SessionActor } from './session-actor.js';
@@ -103,6 +104,13 @@ export interface SessionRegistryDeps {
    * native agent package (plan R). Held by the dispatcher, as the environment is.
    */
   argsFor?: (sessionId: string, key: BindingKey) => readonly string[] | undefined;
+  /**
+   * A session's fields for its agent, asked on every actor build, after
+   * `argsFor`: a rendered TRAE CLI run's or fire's system prompt and skills
+   * (traex renderer spec §5). Held by the dispatcher and the scheduler, as the
+   * arguments are.
+   */
+  sessionFor?: (sessionId: string, key: BindingKey) => LaunchSession | undefined;
   /**
    * A session's agent's plan, each time an ACP agent sends one: a kanban run's
    * todo list, which the dispatcher records for an open run's session.
@@ -197,6 +205,7 @@ export class SessionRegistry {
     // whose environment did not survive a restart (spec §2.4 item 3).
     const env = this.#deps.envFor?.(sessionId, key);
     const args = this.#deps.argsFor?.(sessionId, key);
+    const fields = this.#deps.sessionFor?.(sessionId, key);
 
     await this.#makeRoom();
 
@@ -217,6 +226,7 @@ export class SessionRegistry {
       cwd: workspace.cwd,
       ...(env === undefined ? {} : { env }),
       ...(args === undefined ? {} : { args }),
+      ...(fields === undefined ? {} : { session: fields }),
       clock: this.#clock,
       note: (line) => this.#note(`[${sessionId}] ${line}`),
       ...(this.#deps.onPlan === undefined ? {} : { plan: (raw: unknown) => this.#deps.onPlan?.(sessionId, raw) }),
