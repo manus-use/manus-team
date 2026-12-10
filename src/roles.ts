@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   type AgentConfig,
@@ -490,13 +490,16 @@ function traexSkillDirsOf(imported: readonly Skill[], env: Env): Map<string, Tra
 
 /**
  * The first of `roots` that holds `name` as `importSkills` finds one: a real
- * directory holding a regular SKILL.md, links not followed. TRAE CLI follows
- * links, so an entry there that is anything else is refused, naming it,
- * rather than passed over: traex would read it first. The folder found must
- * pass `readSkillDir`'s checks too, as traex names a skill by its front matter.
+ * directory holding a regular SKILL.md. TRAE CLI follows links, so an entry
+ * there that is anything else is refused, naming it, rather than passed over:
+ * traex would read it first. One link is taken: an entry of an earlier folder
+ * (`~/.trae/skills`) that resolves to a folder directly in the last
+ * (`~/.agents/skills`), as skill installers lay them out; the folder there is
+ * the one found, and must pass the same checks. The folder found must pass
+ * `readSkillDir`'s checks too, as traex names a skill by its front matter.
  */
 function traexLookup(roots: readonly string[], name: string): TraexSkillDir {
-  for (const root of roots) {
+  for (const [at, root] of roots.entries()) {
     const dir = join(root, name);
     let stat: ReturnType<typeof lstatSync> | undefined;
     try {
@@ -505,27 +508,69 @@ function traexLookup(roots: readonly string[], name: string): TraexSkillDir {
       return { kind: 'refused', reason: `${dir} cannot be read: ${(err as Error).message}` };
     }
     if (stat === undefined) continue;
+    const last = roots[roots.length - 1];
+    if (stat.isSymbolicLink() && at < roots.length - 1 && last !== undefined) return traexLink(dir, last, name);
     if (!stat.isDirectory()) {
       return { kind: 'refused', reason: `${dir} is not a real directory, and TRAE CLI would follow a link there and read it` };
     }
-    try {
-      if (lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
-        return {
-          kind: 'refused',
-          reason: `${dir} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
-        };
-      }
-    } catch (err) {
-      return { kind: 'refused', reason: `${join(dir, 'SKILL.md')} cannot be read: ${(err as Error).message}` };
-    }
-    try {
-      readSkillDir(dir, name);
-    } catch (err) {
-      return { kind: 'refused', reason: `TRAE CLI would read ${dir}, which is refused: ${(err as Error).message}` };
-    }
-    return { kind: 'found', dir };
+    return traexFolder(dir, name);
   }
   return { kind: 'none' };
+}
+
+/**
+ * A link in an earlier traex folder: found, as the folder it leads to in
+ * `agents` (`~/.agents/skills`), only when it resolves to a folder directly
+ * there that passes the checks any folder found does; refused otherwise.
+ */
+function traexLink(link: string, agents: string, name: string): TraexSkillDir {
+  let real: string;
+  try {
+    real = realpathSync(link);
+  } catch (err) {
+    return { kind: 'refused', reason: `${link} is a link whose target cannot be found, and TRAE CLI would try to follow it: ${(err as Error).message}` };
+  }
+  let agentsReal: string | undefined;
+  try {
+    agentsReal = realpathSync(agents);
+  } catch {
+    agentsReal = undefined;
+  }
+  if (agentsReal === undefined || dirname(real) !== agentsReal) {
+    return { kind: 'refused', reason: `${link} is a link to ${real}, outside ${agents}, and TRAE CLI would follow it and read it` };
+  }
+  const dir = join(agents, basename(real));
+  let stat: ReturnType<typeof lstatSync> | undefined;
+  try {
+    stat = lstatOrNone(dir);
+  } catch (err) {
+    return { kind: 'refused', reason: `${link} is a link to ${dir}, which cannot be read: ${(err as Error).message}` };
+  }
+  if (stat?.isDirectory() !== true) {
+    return { kind: 'refused', reason: `${link} is a link to ${dir}, which is not a real directory` };
+  }
+  const found = traexFolder(dir, name);
+  return found.kind === 'refused' ? { kind: 'refused', reason: `${link} is a link to ${dir}, which is refused: ${found.reason}` } : found;
+}
+
+/** A real directory traex would read `name` from: found when it holds a regular SKILL.md that `readSkillDir` takes. */
+function traexFolder(dir: string, name: string): TraexSkillDir {
+  try {
+    if (lstatOrNone(join(dir, 'SKILL.md'))?.isFile() !== true) {
+      return {
+        kind: 'refused',
+        reason: `${dir} holds no regular SKILL.md, and TRAE CLI would look for the skill there before any later folder`,
+      };
+    }
+  } catch (err) {
+    return { kind: 'refused', reason: `${join(dir, 'SKILL.md')} cannot be read: ${(err as Error).message}` };
+  }
+  try {
+    readSkillDir(dir, name);
+  } catch (err) {
+    return { kind: 'refused', reason: `TRAE CLI would read ${dir}, which is refused: ${(err as Error).message}` };
+  }
+  return { kind: 'found', dir };
 }
 
 /** A path's own stat, not following a link, or undefined when nothing is there. */

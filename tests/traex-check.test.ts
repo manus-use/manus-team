@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -96,6 +96,24 @@ describe('mt role check: a traex role', () => {
     roleDir(fx.home, 'implementer', `${TRAEX}  skills: [lark-doc]\n`);
     const doc = userSkill('.trae/skills', 'lark-doc');
     userSkill('.agents/skills', 'lark-doc');
+    const r = await fx.run(['role', 'check', 'implementer'], { env: { HOME: user } });
+    expect(r.code, r.out).toBe(0);
+    const lines = r.out.split('\n');
+    expect(lines.filter((l) => l.startsWith('native: '))).toEqual([
+      'native: role implementer runs as a traex session, with role.md as its system prompt and only its skills',
+    ]);
+    expect(lines.filter((l) => l.startsWith('skills: '))).toEqual([
+      "skills: role implementer loads tdd (own, copied into the run's working directory as mt-implementer-tdd-<hash>), " +
+        `lark-doc (imported, from ${doc})`,
+    ]);
+  });
+
+  it("shows an imported skill linked from ~/.trae/skills, as installers lay it out, from the ~/.agents folder the link leads to", async () => {
+    fx = mtFixture();
+    roleDir(fx.home, 'implementer', `${TRAEX}  skills: [lark-doc]\n`);
+    const doc = userSkill('.agents/skills', 'lark-doc');
+    mkdirSync(join(user, '.trae', 'skills'), { recursive: true });
+    symlinkSync('../../.agents/skills/lark-doc', join(user, '.trae', 'skills', 'lark-doc'));
     const r = await fx.run(['role', 'check', 'implementer'], { env: { HOME: user } });
     expect(r.code, r.out).toBe(0);
     const lines = r.out.split('\n');

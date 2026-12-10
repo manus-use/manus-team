@@ -59,16 +59,74 @@ describe('Role.traexSkillDirs', () => {
     expect(r.traexSkillDirs).toEqual(new Map([['lark-base', { kind: 'none' }]]));
   });
 
-  it('refuses a name whose entry in an earlier traex folder is a link, naming it, as traex would follow it', () => {
-    const real = userSkill('.agents/skills', 'lark-sheets');
+  /** A link in the made-up home's ~/.trae/skills, named `name`, to `target`. */
+  function traeLink(name: string, target: string): string {
     mkdirSync(join(base, 'home', '.trae', 'skills'), { recursive: true });
-    const link = join(base, 'home', '.trae', 'skills', 'lark-sheets');
-    symlinkSync(real, link);
+    const link = join(base, 'home', '.trae', 'skills', name);
+    symlinkSync(target, link);
+    return link;
+  }
+
+  it('finds an installer-style relative link into ~/.agents/skills, recorded as the ~/.agents folder', () => {
+    const real = userSkill('.agents/skills', 'lark-doc');
+    traeLink('lark-doc', '../../.agents/skills/lark-doc');
+    const r = load(`${TRAEX}  skills: [lark-doc]\n`);
+    expect(r.traexSkillDirs?.get('lark-doc')).toEqual({ kind: 'found', dir: real });
+  });
+
+  it('finds an absolute link into ~/.agents/skills the same way', () => {
+    const real = userSkill('.agents/skills', 'lark-sheets');
+    traeLink('lark-sheets', real);
     const r = load(`${TRAEX}  skills: [lark-sheets]\n`);
     expect(r.skills.map((s) => s.dir)).toEqual([real]);
-    expect(r.traexSkillDirs?.get('lark-sheets')).toEqual({
+    expect(r.traexSkillDirs?.get('lark-sheets')).toEqual({ kind: 'found', dir: real });
+  });
+
+  it('refuses a link to a folder outside ~/.agents/skills', () => {
+    userSkill('.agents/skills', 'lark-base');
+    const elsewhere = join(base, 'elsewhere', 'lark-base');
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, 'SKILL.md'), '---\nname: lark-base\ndescription: d\n---\n');
+    const link = traeLink('lark-base', elsewhere);
+    const r = load(`${TRAEX}  skills: [lark-base]\n`);
+    expect(r.traexSkillDirs?.get('lark-base')).toEqual({
       kind: 'refused',
-      reason: `${link} is not a real directory, and TRAE CLI would follow a link there and read it`,
+      reason: `${link} is a link to ${elsewhere}, outside ${join(base, 'home', '.agents', 'skills')}, and TRAE CLI would follow it and read it`,
+    });
+  });
+
+  it('refuses a link to a folder inside a skill of ~/.agents/skills, not one of its own', () => {
+    const real = userSkill('.agents/skills', 'lark-im');
+    const sub = join(real, 'sub');
+    mkdirSync(sub);
+    writeFileSync(join(sub, 'SKILL.md'), '---\nname: lark-im\ndescription: d\n---\n');
+    const link = traeLink('lark-im', sub);
+    const r = load(`${TRAEX}  skills: [lark-im]\n`);
+    expect(r.traexSkillDirs?.get('lark-im')).toEqual({
+      kind: 'refused',
+      reason: `${link} is a link to ${sub}, outside ${join(base, 'home', '.agents', 'skills')}, and TRAE CLI would follow it and read it`,
+    });
+  });
+
+  it('refuses a broken link', () => {
+    userSkill('.agents/skills', 'lark-vc');
+    const link = traeLink('lark-vc', join(base, 'nowhere'));
+    const r = load(`${TRAEX}  skills: [lark-vc]\n`);
+    const got = r.traexSkillDirs?.get('lark-vc');
+    expect(got?.kind).toBe('refused');
+    expect(got?.kind === 'refused' ? got.reason : '').toMatch(new RegExp(`^${link} is a link whose target cannot be found, and TRAE CLI would try to follow it: ENOENT`));
+  });
+
+  it("refuses a link into ~/.agents/skills whose target's SKILL.md names another skill", () => {
+    userSkill('.config/bytesec/skills', 'lark-task');
+    const other = userSkill('.agents/skills', 'other-task');
+    const link = traeLink('lark-task', '../../.agents/skills/other-task');
+    const r = load(`${TRAEX}  skills: [lark-task]\n`);
+    expect(r.traexSkillDirs?.get('lark-task')).toEqual({
+      kind: 'refused',
+      reason:
+        `${link} is a link to ${other}, which is refused: TRAE CLI would read ${other}, which is refused: ` +
+        `${join(other, 'SKILL.md')}: its name "other-task" does not match its directory "lark-task"`,
     });
   });
 

@@ -31,7 +31,8 @@ had to repeat:
   read. Of a name in both user folders, `$TRAE_HOME/skills`'s wins over `~/.agents/skills`'s. A
   project skill shadows a user skill of the same name. A plugin's skills are named
   `<plugin>:<skill>`, so none has an imported skill's plain name. A skill folder that is a link is
-  followed. A skill in a `.trae/skills/` folder
+  followed, and skill installers commonly lay out `~/.trae/skills/<name>` as a link into
+  `~/.agents/skills/<name>` (`../../.agents/skills/<name>`). A skill in a `.trae/skills/` folder
   that git ignores is still loaded. Nothing else loads a skill for the model: not a
   `[[skills.config]]` path entry, not ACP `additionalDirectories` (which lists the skill as a
   command but does not load it), and not a `TRAE_HOME` of the gateway's own, which holds no login.
@@ -74,14 +75,21 @@ had to repeat:
     `env` and `HOME`, and records the result on the role, `Role.traexSkillDirs`, the folder each
     imported name was found in or none. The folder found must pass `readSkillDir`'s checks too,
     its `SKILL.md` front matter `name` equal to the folder's, since traex names a skill by its
-    front matter; and a name whose entry in an earlier traex folder is not a real directory (a
-    link, which traex would follow and prefer) is refused, naming it. `refuses` reads only that record, so it stays a function
+    front matter; and a name whose entry in an earlier traex folder is not a real directory is
+    refused, naming it, since traex would read it first. One shape of link there is accepted: a
+    link in `~/.trae/skills` whose realpath is a folder directly in realpath(`~/.agents/skills`),
+    the installers' layout. traex follows it, so the folder it leads to is the one recorded as
+    found, and it must pass the same checks as any folder found (a real directory, a regular
+    `SKILL.md`, `readSkillDir`'s name check). Any other link is refused: one leading outside
+    `~/.agents/skills` or deeper into it, one whose target fails a check, and a broken one. A
+    lookup error is a refusal, never a throw. `refuses` reads only that record, so it stays a function
     of the role, reads no file at a run, and agrees with the startup note and `mt role check`. `agent.skills` finds a name in more folders
     (`userSkillDirs`, bytesec's order), so a name found only in another passes startup and is
     refused here, naming the folder it was found in. "Found" is `importSkills`' test: a real
     directory holding a regular `SKILL.md`, links not followed (traex follows them, so this is the
-    stricter of the two, and a linked skill is refused at startup, as today). The folder this
-    lookup finds is the one `mt role check` names;
+    stricter of the two, and a skill found only through a link is refused at startup, as today),
+    but for the one shape of link above. The folder this lookup finds, for that link the
+    `~/.agents/skills` folder it leads to, is the one `mt role check` names;
   - an own skill whose name is not made of `A-Z`, `a-z`, `0-9`, `_` and `-`, or whose `SKILL.md`
     front matter has a `name:` that is not one plain line (a folded or quoted multi-line value);
   - an own skill whose copy name (section 4) would be longer than 64 characters.
