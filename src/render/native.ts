@@ -244,6 +244,8 @@ function holds(dir: string, files: readonly PackageFile[]): boolean {
  */
 export class PackagesInUse {
   readonly #held = new Map<string, number>();
+  /** The copies of roles' own skills in runs' working directories (traex renderer spec §4), by real path: a key space of their own. */
+  readonly #copies = new Map<string, number>();
 
   hold(dir: string): void {
     this.#held.set(dir, (this.#held.get(dir) ?? 0) + 1);
@@ -258,6 +260,28 @@ export class PackagesInUse {
   /** What a sweep after a render keeps: the package just rendered, and every one in use. */
   keeping(rendered: string): Set<string> {
     return new Set([rendered, ...this.#held.keys()]);
+  }
+
+  holdCopies(paths: readonly string[]): void {
+    for (const path of paths) this.#copies.set(path, (this.#copies.get(path) ?? 0) + 1);
+  }
+
+  /** Release each of `paths` once, and give those no run or fire holds any longer: the ones to remove. */
+  releaseCopies(paths: readonly string[]): string[] {
+    const free: string[] = [];
+    for (const path of paths) {
+      const left = (this.#copies.get(path) ?? 0) - 1;
+      if (left > 0) this.#copies.set(path, left);
+      else {
+        this.#copies.delete(path);
+        free.push(path);
+      }
+    }
+    return free;
+  }
+
+  holdsCopy(path: string): boolean {
+    return this.#copies.has(path);
   }
 }
 
