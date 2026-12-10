@@ -65,11 +65,15 @@ had to repeat:
   notes, once at startup, each role a renderer handles but refuses, with the reason, as a new
   line beside its other role notes; `mt role check` shows it too. A run of such a role gets no
   note of its own, as a bytesec role's today. It refuses:
-  - a role whose environment (its `.env` or `passEnv`) sets `TRAE_HOME` or `HOME`: traex would
-    read its skills, and its login, from elsewhere than the renderer looks;
-  - an imported skill traex would not read. The renderer looks each name up in traex's own
-    folders, `~/.trae/skills` then `~/.agents/skills` (section 2's order), `HOME` from the
-    gateway's environment as `userSkillDirs` takes it. `agent.skills` finds a name in more folders
+  - a role whose `agent.env` (its `.env` and `passEnv` merged, or the `agent:` block's) sets
+    `TRAE_HOME` or `HOME`: traex would read its skills, and its login, from elsewhere than the
+    renderer looks;
+  - an imported skill traex would not read. Each name is looked up in traex's own folders,
+    `~/.trae/skills` then `~/.agents/skills` (section 2's order), when the role is loaded:
+    `loadRoleDir` (and the `agent:` block's loading) does it beside `importSkills`, with the same
+    `env` and `HOME`, and records the result on the role, `Role.traexSkillDirs`, the folder each
+    imported name was found in or none. `refuses` reads only that record, so it stays a function
+    of the role, reads no file at a run, and agrees with the startup note and `mt role check`. `agent.skills` finds a name in more folders
     (`userSkillDirs`, bytesec's order), so a name found only in another passes startup and is
     refused here, naming the folder it was found in. "Found" is `importSkills`' test: a real
     directory holding a regular `SKILL.md`, links not followed (traex follows them, so this is the
@@ -112,7 +116,8 @@ working directory.
   characters of the package's hash. A folder in `.trae/skills/` is the gateway's, and may be
   replaced or removed, only if its name matches `^mt-.+-[0-9a-f]{8}$` (a copy) or
   `^\.mt-stage-[0-9a-f]{8}-.+$` (a staging folder), it holds a marker file, `.mt-owner`, whose one
-  line is this gateway's home (`MT_HOME`, realpath), and git tracks none of its files. The marker,
+  line is this gateway's home (`MT_HOME`, realpath; the dispatcher and the scheduler are given it
+  as a new `home` dependency, from `config.home`), and git tracks none of its files. The marker,
   not the name, proves it: role and skill names are not escaped into a pattern anywhere. The hash
   is in the name so that two open runs of one role, claimed either side of an edit to its skills, keep their own
   copies.
@@ -146,20 +151,25 @@ working directory.
   replacement, removal and the startup sweep, is made without following links: the folder must be
   a real directory (`lstat`), and `.mt-owner` a regular file opened with `O_NOFOLLOW`; a link
   named like a copy is never the gateway's, and nothing is walked or replaced through one.
-- **Git, hardened.** Every git command placing, removal and the startup sweep run takes `-c
-  core.fsmonitor=false -c core.hooksPath=/dev/null`, as the worktree code's do
-  (`src/kanban/worktree.ts`, `OVERRIDES`); `ls-files` takes `--literal-pathspecs` as well
+- **Git, only in a repository.** Every git call below is made only when the `.git` search (under
+  "Kept out of commits") found a repository. Outside one no git runs: a folder there is
+  untracked, nothing is excluded or checked, and a copy is placed, reused and removed by the
+  ownership and file tests alone.
+- **Git, hardened.** Every git command placing, removal and the startup sweep run takes the
+  worktree code's whole `OVERRIDES` (`src/kanban/worktree.ts`, exported for it), which turn off
+  fsmonitor, hooks, automatic gc and maintenance and the rest; `ls-files` takes `--literal-pathspecs` as well
   (`check-ignore` refuses it). Paths given to git are relative to `cwd` and built from the
   restricted names of section 3, so no glob or pathspec magic can appear in one. A repository's
   configuration can name programs git runs (an fsmonitor, hooks), an agent can write that
   configuration, and the gateway's environment holds its secrets, so git runs in the environment
   agents get, `buildEnv(process.env)`, not the gateway's and not a role's, and is stopped after
-  10 s. The calls are synchronous (`execFileSync`, with its timeout), through a new synchronous
+  10 s (`killSignal: 'SIGKILL'`). The calls are synchronous (`execFileSync`, with its timeout), through a new synchronous
   runner, `PlaceGit` (`(args, cwd) => {code, stdout, stderr} | {failed: string}`), built once in
   `src/index.ts` and given to the dispatcher and the scheduler as a new optional `placeGit`
   dependency, which `placeSkills`, removal and both boots' sweeps use; tests stand in for it, and
   the tests of section 8 also run it against the real git. A failed, refused or timed-out call is
-  a failure, never an empty answer. The calls block the gateway while they run, which is
+  a failure, never an empty answer. With no `placeGit` (in tests), placing in a repository fails,
+  removal there keeps the folder with a note, and the sweep skips repositories. The calls block the gateway while they run, which is
   accepted: about one, plus two for each own skill, per placing, and one per copy removed.
 - **Kept out of commits.** Placing first finds whether `cwd` is in a git repository, by looking
   for a `.git` (a directory or a file) in `cwd` and each parent. In one:
@@ -173,18 +183,21 @@ working directory.
   - a `.gitignore` negation outranks the exclude file, so what is written is checked with `git -C
     <cwd> check-ignore -q <path>/SKILL.md`: the staging folder once its files are written and
     before its rename, then the copy after it. A copy that fails the check is removed at once.
-  The order of a placing is therefore, per copy: for a folder already of the copy's name, the
-  ownership test, its tracked check (`ls-files`), and, for one reused as it is, its
-  `check-ignore`; otherwise the exclude lines (once per placing), the staging folder, marker
-  first, its check, the rename, and the copy's check. `.gitignore` is never touched, and the exclude file is never committed. If any of this fails,
+  The order of a placing in a repository is therefore: first the exclude lines, made present in
+  every placing, whether or not a copy is new; then per copy, for a folder already of the copy's
+  name, the ownership test, its tracked check (`ls-files`) and, for one reused as it is, its
+  `check-ignore`; otherwise the staging folder, marker first, its check, the rename, and the
+  copy's check. A reused copy that fails its check is treated as a new one that did: released,
+  and removed if no longer held. `.gitignore` is never touched, and the exclude file is never committed. If any of this fails,
   so the copies could not be confirmed ignored, the placing fails (section 6). Outside a
   repository nothing is added.
 - **In use.** `PackagesInUse` counts copies too, in a second key space, by the copy's real path:
   `holdCopies(paths)` and `releaseCopies(paths)`, beside `hold` and `release`. The paths placed
   are recorded on the run's handle (`RunHandle`) or the fire's `Entry` inside `#render`, as the
   scheduler records `entry.packageDir`, and held there, before anything else can run.
-- **Removed.** Copies are released, and removed if no longer held, where packages are released
-  now: the dispatcher's `#run` `finally`, which every path out of a run reaches, a failure before
+- **Removed.** Removal and the sweep, like placing, go through `.trae` and `.trae/skills` only if
+  they are real directories. Copies are released, and removed if no longer held, where packages
+  are released now: the dispatcher's `#run` `finally`, which every path out of a run reaches, a failure before
   the session included; and the scheduler's `leave()`. Removal removes only a folder that is the
   gateway's (above); whether git tracks its files is asked with `git -C <cwd> ls-files -- <copy>`,
   and a folder is removed only when that exits 0 with nothing printed. Any failure keeps the
@@ -203,7 +216,8 @@ working directory.
 - **Shadowing.** A project skill shadows a user skill of the same name (section 2), so a
   repository whose `.trae/skills/` holds a skill named like one of the role's imported skills
   gives the run the repository's. `#render` checks it for every rendered traex run with a `cwd`,
-  own skills or not: in `cwd`'s `.trae/skills/` and in the git root's, the git root being the
+  own skills or not: a folder, or a `SKILL.md` front matter `name:`, equal to an imported name, in
+  `cwd`'s `.trae/skills/` and in the git root's, the git root being the
   directory where the `.git` search above found `.git`. It notes each, naming the skill and the
   folder; it is not a failure.
 
@@ -237,8 +251,8 @@ with a note naming the role and the reason. None fails the run:
 
 - the package cannot be rendered (as today);
 - the copies cannot be placed: no working directory, a read-only one, a link or a file in the
-  way, no space, or, in a git repository, the exclude line not confirmed. The copies placed
-  for that run before the failure are removed and released. `#render` returns undefined, so
+  way, no space, or, in a git repository, the exclude line not confirmed. The copies placed or
+  reused for that run before the failure are released, and removed if no longer held. `#render` returns undefined, so
   `recordRendering` records `native: false` and the brief carries the role; the scheduler also
   releases `entry.packageDir` on this fallback and clears it, so `leave()` does not release it a
   second time. A run is never half native;
@@ -269,7 +283,10 @@ prompt. A traex role with `agent.maxSteps` is refused, as now.
   missing and a refused repository failing the placing, through the injected git runner; the
   same placing against the real git, `check-ignore` included; a `SKILL.md` edited since startup
   so that its rewritten name does not parse, and CRLF line endings kept; a link named like a copy,
-  or a marker that is a link, never treated as the gateway's; a role setting `HOME` refused; the
+  or a marker that is a link, never treated as the gateway's; a role setting `HOME` refused;
+  reuse, removal and the sweep in a working directory outside git, with no git call made; a
+  placing whose copies are all reused restoring deleted exclude lines; a reused copy failing its
+  check removed if no other run holds it; `Role.traexSkillDirs` recorded at load; the
   hardening, a repository whose `core.fsmonitor` names a script that must not run; a `.gitignore`
   negation failing the placing; a copy in use kept at a close and at the startup sweep, one not in
   use removed; a staging folder left by a crash, and a copy of a role since removed, swept at
