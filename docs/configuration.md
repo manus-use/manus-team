@@ -425,7 +425,10 @@ agent:
   and `**/.trae/skills/.mt-stage-*/`. `.gitignore` is never touched: one whose rule un-ignores
   the copies makes them fail their check, and the run goes with its role in the prompt. While a
   run's copies are there, a chat session or your own TRAE CLI in that checkout can see them, under
-  their `mt-` names. A skill in the repository's own `.trae/skills/` named like one the role
+  their `mt-` names. If the checkout's `.trae` or `.trae/skills` is a git repository of its own
+  (it holds a `.git`), the copies would be that repository's files, out of reach of the exclude
+  file: nothing is placed there, the run goes with its role in the prompt, and a copy already there
+  is kept, with a note, at the run's end and at the next start. A skill in the repository's own `.trae/skills/` named like one the role
   imports shadows it: TRAE CLI gives the run the repository's, and the log says so.
   `agent.maxSteps` does not apply: TRAE CLI has no step limit, so a TRAE CLI role that sets it is
   refused at startup.

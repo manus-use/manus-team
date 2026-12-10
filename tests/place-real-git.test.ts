@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { placeGitRunner } from '../src/render/git.js';
-import { EXCLUDE_LINES, PackagesInUse, placeSkills, removeCopies, renderNative, shadowNotes, type CopyDeps, type Rendered } from '../src/render/native.js';
+import { EXCLUDE_LINES, PackagesInUse, placeSkills, removeCopies, renderNative, shadowNotes, sweepCopies, type CopyDeps, type Rendered } from '../src/render/native.js';
 import { traexRenderer } from '../src/render/traex.js';
 import type { Role } from '../src/roles.js';
 import { git, gitEnv } from './helpers/git.js';
@@ -133,6 +133,41 @@ describe('placeSkills against the real git', () => {
     ]);
     expect(readdirSync(join(repo, '.trae', 'skills')).sort()).toEqual([name, 'mt-kanban']);
     expect(status(repo)).toBe('');
+  });
+});
+
+describe('a git repository of its own at .trae or .trae/skills', () => {
+  for (const at of ['.trae', '.trae/skills']) {
+    it(`fails the placing when ${at} is one, and places nothing`, () => {
+      const inner = join(repo, ...at.split('/'));
+      mkdirSync(inner, { recursive: true });
+      sh(inner, 'init', '-q', '-b', 'main');
+      const r = traexRole(base);
+      const before = existsSync(join(repo, '.git', 'info', 'exclude')) ? exclude() : '';
+      const placed = placeSkills(repo, render(r), r, deps());
+      expect(placed).toEqual({ ok: false, reason: `${inner} is a git repository of its own, so the copies would be offered for its commits`, notes: [] });
+      expect(readdirSync(join(repo, '.trae')).sort()).toEqual(at === '.trae' ? ['.git'] : ['skills']);
+      if (at !== '.trae') expect(readdirSync(inner)).toEqual(['.git']);
+      expect(existsSync(join(repo, '.git', 'info', 'exclude')) ? exclude() : '').toBe(before);
+      expect(sh(inner, 'status', '--porcelain', '--untracked-files=all')).toBe('');
+    });
+  }
+
+  it('keeps a folder already there, at removal and at the startup sweep', () => {
+    const inner = join(repo, '.trae', 'skills');
+    mkdirSync(inner, { recursive: true });
+    sh(inner, 'init', '-q', '-b', 'main');
+    const copy = join(inner, 'mt-implementer-tdd-01234567');
+    mkdirSync(copy);
+    writeFileSync(join(copy, '.mt-owner'), `${home}\n`);
+    writeFileSync(join(copy, 'SKILL.md'), skillMd('mt-implementer-tdd-01234567'));
+    sh(inner, 'add', '.');
+    sh(inner, 'commit', '-q', '-m', 'a skill of its own');
+    const kept = `kept ${copy}: ${inner} is a git repository of its own`;
+    expect(removeCopies(repo, [copy], deps())).toEqual([kept]);
+    expect(sweepCopies([repo], deps())).toEqual([kept]);
+    expect(readdirSync(copy).sort()).toEqual(['.mt-owner', 'SKILL.md']);
+    expect(sh(inner, 'status', '--porcelain', '--untracked-files=all')).toBe('');
   });
 });
 

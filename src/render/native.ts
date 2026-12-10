@@ -336,6 +336,8 @@ export function placeSkills(cwd: string, rendered: Rendered, role: Role, deps: C
   const placed: string[] = [];
   if (own.length === 0) return { ok: true, copies: [], notes };
   try {
+    const inner = innerRepoOf(cwd);
+    if (inner !== undefined) throw new Error(`${inner} is a git repository of its own, so the copies would be offered for its commits`);
     const repo = gitRootOf(cwd) !== undefined;
     if (repo) keepOutOfCommits(cwd, deps.git);
     const skillsDir = traeSkillsDir(cwd, true);
@@ -390,6 +392,7 @@ export function removeCopies(cwd: string, paths: readonly string[], deps: Pick<C
   const notes: string[] = [];
   const repo = gitRootOf(cwd) !== undefined;
   const skillsDir = traeSkillsDir(cwd, false);
+  const inner = innerRepoOf(cwd);
   for (const path of paths) {
     try {
       if (skillsDir === undefined || dirname(path) !== skillsDir) {
@@ -397,6 +400,10 @@ export function removeCopies(cwd: string, paths: readonly string[], deps: Pick<C
         continue;
       }
       if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
+      if (inner !== undefined) {
+        notes.push(`kept ${path}: ${inner} is a git repository of its own`);
+        continue;
+      }
       if (!ownedFolder(path, deps.home)) {
         notes.push(`kept ${path}: it is not one of this gateway's copies`);
         continue;
@@ -495,6 +502,21 @@ export function gitRootOf(cwd: string): string | undefined {
     if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined) return dir;
     if (dirname(dir) === dir) return undefined;
   }
+}
+
+/**
+ * `cwd`'s `.trae` or `.trae/skills`, whichever is a real directory holding a
+ * `.git` of any kind: a git repository of its own. Copies there would be its
+ * files, which the outer repository's checks do not cover, so none is placed
+ * or removed there. Undefined when neither is.
+ */
+function innerRepoOf(cwd: string): string | undefined {
+  const trae = join(cwd, '.trae');
+  for (const dir of [trae, join(trae, 'skills')]) {
+    if (!realDir(dir)) return undefined;
+    if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined) return dir;
+  }
+  return undefined;
 }
 
 /**
