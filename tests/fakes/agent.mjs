@@ -32,7 +32,8 @@
  *
  * Every method it handles is appended to `FAKE_AGENT_LOG` as one JSON line, which
  * is how a test observes what the driver actually called -- including the replayed
- * prompts, whose output the driver deliberately discards.
+ * prompts, whose output the driver deliberately discards. A session's `_meta` and
+ * `systemPrompt`, when the driver sends them, are logged with its method.
  */
 
 import { appendFileSync } from 'node:fs';
@@ -56,6 +57,14 @@ function send(message) {
 function record(entry) {
   if (LOG === undefined) return;
   appendFileSync(LOG, `${JSON.stringify(entry)}\n`);
+}
+
+/** A session method's `_meta` and `systemPrompt`, for its log line, only when sent. */
+function sessionFields(params) {
+  return {
+    ...(params._meta === undefined ? {} : { _meta: params._meta }),
+    ...(params.systemPrompt === undefined ? {} : { systemPrompt: params.systemPrompt }),
+  };
 }
 
 function result(id, value) {
@@ -255,13 +264,13 @@ async function handle(message) {
       return;
 
     case 'session/new':
-      record({ method, cwd: params.cwd });
+      record({ method, cwd: params.cwd, ...sessionFields(params) });
       current = SESSION_ID;
       result(id, { sessionId: SESSION_ID });
       return;
 
     case 'session/resume':
-      record({ method, sessionId: params.sessionId });
+      record({ method, sessionId: params.sessionId, ...sessionFields(params) });
       if (MODE === 'die-on-resume') process.exit(3);
       if (MODE === 'refuse-resume' || MODE === 'refuse-resume-only') {
         failure(id, 'Internal error');
@@ -272,7 +281,7 @@ async function handle(message) {
       return;
 
     case 'session/load':
-      record({ method, sessionId: params.sessionId });
+      record({ method, sessionId: params.sessionId, ...sessionFields(params) });
       if (MODE === 'refuse-resume') {
         failure(id, 'Resource not found', { details: 'no thread ses_from_another_agent' });
         return;

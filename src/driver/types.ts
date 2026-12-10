@@ -1,3 +1,4 @@
+import type { LaunchSession } from '../render/types.js';
 import type { PermissionOption, TurnTerminal } from '../types.js';
 
 /**
@@ -112,6 +113,13 @@ export interface StartOptions {
    * ACP driver refuses any, rather than start an agent without them.
    */
   args?: readonly string[] | undefined;
+  /**
+   * What a rendered TRAE CLI run's session starts with (traex renderer spec
+   * §5): its role.md as the system prompt, and the only skills it may use.
+   * Only the ACP driver takes them; the structured-CLI driver refuses them,
+   * rather than start an agent without them.
+   */
+  session?: LaunchSession | undefined;
 }
 
 /**

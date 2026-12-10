@@ -536,6 +536,11 @@ export function createCliDriver(config: CliDriverConfig): Driver {
   return {
     id: 'structured-cli',
     async start(opts: StartOptions) {
+      // Only an ACP agent takes a system prompt and a skill selection: starting
+      // without them would quietly run the role another way than it was rendered.
+      if (opts.session !== undefined) {
+        throw new Error('the structured-cli driver takes no session fields; only an acp agent is given them');
+      }
       // Resolved here rather than at the first prompt. A command that does not
       // exist is a configuration mistake, and reporting it at start leaves the
       // session cold; reporting it mid-turn looks like the agent failing, and
