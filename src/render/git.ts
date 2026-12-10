@@ -45,6 +45,7 @@ export function placeGitRunner(env: Readonly<Record<string, string>>, timeoutMs 
     } catch (err) {
       const e = err as { status?: number | null; signal?: string | null; code?: string; stdout?: string; stderr?: string; message?: string };
       if (e.code === 'ETIMEDOUT') return { failed: `git did not answer in ${timeoutMs} ms, and was stopped` };
+      if (e.code === 'ENOBUFS') return { failed: "git's output was too large, and it was stopped" };
       if (typeof e.status === 'number') return { code: e.status, stdout: e.stdout ?? '', stderr: e.stderr ?? '' };
       if (typeof e.signal === 'string') return { failed: `git was stopped by ${e.signal}` };
       return { failed: e.message ?? String(err) };

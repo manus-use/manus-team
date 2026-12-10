@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PlaceGit, PlaceGitResult } from '../src/render/git.js';
-import { EXCLUDE_LINES, PackagesInUse, placeSkills, removeCopies, renderNative, type CopyDeps, type Rendered } from '../src/render/native.js';
+import { EXCLUDE_LINES, MAX_PACKAGE_BYTES, PackagesInUse, placeSkills, removeCopies, renderNative, type CopyDeps, type Rendered } from '../src/render/native.js';
 import { traexRenderer } from '../src/render/traex.js';
 import type { Role } from '../src/roles.js';
 import { skillMd, traexRole } from './helpers/traex.js';
@@ -250,6 +250,19 @@ describe('placeSkills, in a git repository, through a stand-in git', () => {
     expect(readFileSync(target, 'utf8')).toBe('mine\n');
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(lstatSync(join(cwd, '.trae'), { throwIfNoEntry: false })).toBeUndefined();
+  });
+
+  it('fails, saying so, on an exclude file too large to read, and adds nothing to it', () => {
+    const r = traexRole(base);
+    const exclude = join(cwd, '.git', 'info', 'exclude');
+    mkdirSync(join(cwd, '.git', 'info'), { recursive: true });
+    writeFileSync(exclude, Buffer.alloc(MAX_PACKAGE_BYTES + 1, 0x23));
+    expect(placeSkills(cwd, render(r), r, deps(standIn().run))).toEqual({
+      ok: false,
+      reason: `${exclude} is larger than ${MAX_PACKAGE_BYTES} bytes, so the gateway does not read or add to it`,
+      notes: [],
+    });
+    expect(statSync(exclude).size).toBe(MAX_PACKAGE_BYTES + 1);
   });
 
   it('fails when git is missing, refuses the repository, or there is no git at all, and places nothing', () => {

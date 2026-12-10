@@ -68,4 +68,10 @@ describe('placeGitRunner', () => {
     const slow = placeGitRunner(gitEnv(home()), 200)(['-c', 'alias.slow=!sleep 5', 'slow'], dir);
     expect(slow).toEqual({ failed: 'git did not answer in 200 ms, and was stopped' });
   });
+
+  it('fails a call whose output is too large, saying so', () => {
+    const dir = repo();
+    const big = placeGitRunner(gitEnv(home()))(['-c', 'alias.big=!head -c 2000000 /dev/zero', 'big'], dir);
+    expect(big).toEqual({ failed: "git's output was too large, and it was stopped" });
+  });
 });

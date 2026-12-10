@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -182,6 +182,19 @@ describe('shadowNotes', () => {
     expect(shadowNotes(sub, r)).toEqual([
       `the project's skill ${join(sub, '.trae', 'skills', 'chat')} shadows role implementer's imported skill lark-im, so the run gets the project's`,
       `the project's skill ${join(repo, '.trae', 'skills', 'lark-doc')} shadows role implementer's imported skill lark-doc, so the run gets the project's`,
+    ]);
+  });
+
+  it('takes no plain file for a skill, but does a link, which TRAE CLI would follow', () => {
+    const r = traexRole(base, { imported: ['lark-doc', 'lark-im'] });
+    const skills = join(repo, '.trae', 'skills');
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(join(skills, 'lark-doc'), 'a plain file\n');
+    const elsewhere = join(base, 'elsewhere');
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(skills, 'lark-im'));
+    expect(shadowNotes(repo, r)).toEqual([
+      `the project's skill ${join(skills, 'lark-im')} shadows role implementer's imported skill lark-im, so the run gets the project's`,
     ]);
   });
 

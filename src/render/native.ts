@@ -481,6 +481,9 @@ export function shadowNotes(cwd: string, role: Role): string[] {
       if (skillsDir === undefined) continue;
       for (const entry of entries(skillsDir)) {
         const path = join(skillsDir, entry);
+        // A plain file is no skill; a link is one TRAE CLI would follow.
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        if (stat === undefined || !(stat.isDirectory() || stat.isSymbolicLink())) continue;
         const named = imported.has(entry) ? entry : frontMatterNameAt(path);
         if (named !== undefined && imported.has(named)) {
           notes.push(`the project's skill ${path} shadows role ${role.name}'s imported skill ${named}, so the run gets the project's`);
@@ -598,7 +601,7 @@ function keepOutOfCommits(cwd: string, git: PlaceGit | undefined): void {
   if (!realDir(info)) throw new Error(`${info} is not a real directory, so the exclude file is not written through it`);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat !== undefined && !stat.isFile()) throw new Error(`${path} is not a regular file, so the gateway does not write to it`);
-  const bytes = stat === undefined ? Buffer.alloc(0) : readRegular(path, { role: '', files: 0, bytes: 0 });
+  const bytes = stat === undefined ? Buffer.alloc(0) : readExclude(path);
   if (bytes === undefined) throw new Error(`${path} is not a regular file, so the gateway does not write to it`);
   const text = bytes.toString('utf8');
   const have = new Set(text.split(/\r?\n/));
@@ -609,6 +612,17 @@ function keepOutOfCommits(cwd: string, git: PlaceGit | undefined): void {
     writeSync(fd, `${text === '' || text.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** The exclude file's bytes, read as a package file is, at most MAX_PACKAGE_BYTES. */
+function readExclude(path: string): Buffer | undefined {
+  const budget: Budget = { role: '', files: 0, bytes: 0 };
+  try {
+    return readRegular(path, budget);
+  } catch (err) {
+    if (budget.bytes > MAX_PACKAGE_BYTES) throw new Error(`${path} is larger than ${MAX_PACKAGE_BYTES} bytes, so the gateway does not read or add to it`);
+    throw err;
   }
 }
 
