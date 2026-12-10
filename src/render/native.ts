@@ -18,6 +18,7 @@ import { basename, dirname, join } from 'node:path';
 import { NAME_PATTERN } from '../names.js';
 import type { Role } from '../roles.js';
 import { bytesecRenderer } from './bytesec.js';
+import { traexRenderer } from './traex.js';
 import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
 
 /**
@@ -46,8 +47,8 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  * bytecode cache (`cached`). Each file is opened without following a link and
  * checked on its descriptor, so the file read is the one checked. A skill directory, or a SKILL.md, that is
  * not a real one fails the render: it may have been replaced since startup.
- * This holds for the skills a role imports by name as for its own: both are in
- * `role.skills`.
+ * This holds for the skills a role imports by name as for its own, when its
+ * renderer reads them into the package (`packagedSkills`).
  *
  * **Bounded.** A package may hold at most MAX_PACKAGE_FILES files and
  * MAX_PACKAGE_BYTES bytes, counted while the skills are walked, so a skill that
@@ -58,7 +59,7 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  */
 
 /** The renderers, in the order they are asked. */
-const RENDERERS: readonly Renderer[] = [bytesecRenderer];
+const RENDERERS: readonly Renderer[] = [bytesecRenderer, traexRenderer];
 
 /** The most a package may hold: rendering reads it whole at each claim. */
 export const MAX_PACKAGE_BYTES = 16 * 1024 * 1024;
@@ -124,7 +125,7 @@ export interface Rendered extends Launch {
  */
 export function renderNative(root: string, role: Role, renderer: Renderer, roleMd: Buffer | undefined): Rendered {
   const budget: Budget = { role: role.name, files: 0, bytes: 0 };
-  const files = renderer.files(role, roleMd, role.skills.map((s) => readSkill(s, budget)));
+  const files = renderer.files(role, roleMd, renderer.packagedSkills(role).map((s) => readSkill(s, budget)));
   checkFiles(role, files);
   const roleDir = privateDir(privateDir(root), role.name);
   const hash = packageHash(files);
