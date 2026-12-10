@@ -41,7 +41,7 @@ describe('docs/configuration.md', () => {
       'shadows',
       '`agent.maxSteps`',
       'refuses the role even when `~/.agents/skills` holds a good copy',
-      'is a link to the skill\'s folder\n  directly in `~/.agents/skills`',
+      'is a link to the skill\'s own\n  folder, of the same name, directly in `~/.agents/skills`',
       '`.trae/` and `.trae/skills/` (mode 0700)',
       "the main repository's\n  shared one",
       'is a git repository of its own',

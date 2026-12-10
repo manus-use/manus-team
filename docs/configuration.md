@@ -410,13 +410,14 @@ agent:
   rendered this way after an upgrade with no setting; `agent.native: false` keeps it as it was,
   with `role.md` and the skills in the prompt. A skill named in `agent.skills` must be in
   `~/.trae/skills` or `~/.agents/skills`, the folders TRAE CLI reads, as a real directory, not a
-  link, with one exception: an entry in `~/.trae/skills` that is a link to the skill's folder
-  directly in `~/.agents/skills`, as skill installers make it (`~/.trae/skills/lark-doc ->
-  ../../.agents/skills/lark-doc`), is taken as that folder, which must pass the same checks, and
-  `mt role check` names the `~/.agents/skills` folder. One found only elsewhere, `~/.claude/skills`
-  say, passes startup, but the role is not rendered, and the startup log and `mt role check` say
-  why. `~/.trae/skills` is read first, so a broken entry there, any other link (one leading
-  outside `~/.agents/skills`, or with no target), a folder with no `SKILL.md`, or one whose
+  link, with one exception: an entry in `~/.trae/skills` that is a link to the skill's own
+  folder, of the same name, directly in `~/.agents/skills`, as skill installers make it
+  (`~/.trae/skills/lark-doc -> ../../.agents/skills/lark-doc`), is taken as that folder, which
+  must pass the same checks, and `mt role check` names the `~/.agents/skills` folder. One found
+  only elsewhere, `~/.claude/skills` say, passes startup, but the role is not rendered, and the
+  startup log and `mt role check` say why. `~/.trae/skills` is read first, so a broken entry
+  there, any other link (to a folder of another name, one deeper in or outside
+  `~/.agents/skills`, or one with no target), a folder with no `SKILL.md`, or one whose
   `SKILL.md` fails its checks, refuses the role even when `~/.agents/skills` holds a good copy of
   the skill; `mt role check` names the entry and why. Nor is a role whose environment sets
   `TRAE_HOME` or `HOME`, one with an own skill named with anything but letters, digits, `_` and

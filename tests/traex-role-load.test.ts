@@ -82,7 +82,7 @@ describe('Role.traexSkillDirs', () => {
     expect(r.traexSkillDirs?.get('lark-sheets')).toEqual({ kind: 'found', dir: real });
   });
 
-  it('refuses a link to a folder outside ~/.agents/skills', () => {
+  it('refuses a link to a folder outside ~/.agents/skills, not one directly in it', () => {
     userSkill('.agents/skills', 'lark-base');
     const elsewhere = join(base, 'elsewhere', 'lark-base');
     mkdirSync(elsewhere, { recursive: true });
@@ -91,7 +91,7 @@ describe('Role.traexSkillDirs', () => {
     const r = load(`${TRAEX}  skills: [lark-base]\n`);
     expect(r.traexSkillDirs?.get('lark-base')).toEqual({
       kind: 'refused',
-      reason: `${link} is a link to ${elsewhere}, outside ${join(base, 'home', '.agents', 'skills')}, and TRAE CLI would follow it and read it`,
+      reason: `${link} is a link to ${elsewhere}, not a folder directly in ${join(base, 'home', '.agents', 'skills')}, and TRAE CLI would follow it and read it`,
     });
   });
 
@@ -104,7 +104,7 @@ describe('Role.traexSkillDirs', () => {
     const r = load(`${TRAEX}  skills: [lark-im]\n`);
     expect(r.traexSkillDirs?.get('lark-im')).toEqual({
       kind: 'refused',
-      reason: `${link} is a link to ${sub}, outside ${join(base, 'home', '.agents', 'skills')}, and TRAE CLI would follow it and read it`,
+      reason: `${link} is a link to ${sub}, not a folder directly in ${join(base, 'home', '.agents', 'skills')}, and TRAE CLI would follow it and read it`,
     });
   });
 
@@ -114,20 +114,78 @@ describe('Role.traexSkillDirs', () => {
     const r = load(`${TRAEX}  skills: [lark-vc]\n`);
     const got = r.traexSkillDirs?.get('lark-vc');
     expect(got?.kind).toBe('refused');
-    expect(got?.kind === 'refused' ? got.reason : '').toMatch(new RegExp(`^${link} is a link whose target cannot be found, and TRAE CLI would try to follow it: ENOENT`));
+    expect(got?.kind === 'refused' ? got.reason : '').toMatch(new RegExp(`^${link} is a link whose target cannot be resolved, and TRAE CLI would try to follow it: ENOENT`));
   });
 
-  it("refuses a link into ~/.agents/skills whose target's SKILL.md names another skill", () => {
+  it("refuses a link to the skill's own folder in ~/.agents/skills when its SKILL.md names another skill", () => {
     userSkill('.config/bytesec/skills', 'lark-task');
-    const other = userSkill('.agents/skills', 'other-task');
-    const link = traeLink('lark-task', '../../.agents/skills/other-task');
+    const target = userSkill('.agents/skills', 'lark-task', 'other-task');
+    const link = traeLink('lark-task', '../../.agents/skills/lark-task');
     const r = load(`${TRAEX}  skills: [lark-task]\n`);
     expect(r.traexSkillDirs?.get('lark-task')).toEqual({
       kind: 'refused',
       reason:
-        `${link} is a link to ${other}, which is refused: TRAE CLI would read ${other}, which is refused: ` +
-        `${join(other, 'SKILL.md')}: its name "other-task" does not match its directory "lark-task"`,
+        `${link} is a link to ${target}, which is refused: TRAE CLI would read ${target}, which is refused: ` +
+        `${join(target, 'SKILL.md')}: its name "other-task" does not match its directory "lark-task"`,
     });
+  });
+
+  it('refuses a link to a folder of another name in ~/.agents/skills, whatever its SKILL.md says', () => {
+    userSkill('.config/bytesec/skills', 'foo');
+    const bar = userSkill('.agents/skills', 'bar', 'foo');
+    const link = traeLink('foo', '../../.agents/skills/bar');
+    const r = load(`${TRAEX}  skills: [foo]\n`);
+    expect(r.traexSkillDirs?.get('foo')).toEqual({
+      kind: 'refused',
+      reason: `${link} is a link to ${bar}, not to ${join(base, 'home', '.agents', 'skills', 'foo')}, and TRAE CLI would follow it and read it`,
+    });
+  });
+
+  it('refuses a link to a regular file in ~/.agents/skills', () => {
+    userSkill('.config/bytesec/skills', 'lark-mail');
+    const agents = join(base, 'home', '.agents', 'skills');
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'lark-mail'), 'a file\n');
+    const link = traeLink('lark-mail', '../../.agents/skills/lark-mail');
+    const r = load(`${TRAEX}  skills: [lark-mail]\n`);
+    expect(r.traexSkillDirs?.get('lark-mail')).toEqual({
+      kind: 'refused',
+      reason: `${link} is a link to ${join(agents, 'lark-mail')}, which is not a real directory`,
+    });
+  });
+
+  it('finds a chain of links that ends at the skill folder in ~/.agents/skills', () => {
+    const real = userSkill('.agents/skills', 'lark-okr');
+    const hop = join(base, 'hop');
+    symlinkSync(real, hop);
+    traeLink('lark-okr', hop);
+    const r = load(`${TRAEX}  skills: [lark-okr]\n`);
+    expect(r.traexSkillDirs?.get('lark-okr')).toEqual({ kind: 'found', dir: real });
+  });
+
+  it('finds the skill through a ~/.agents/skills that is itself a link', () => {
+    const elsewhere = join(base, 'store');
+    mkdirSync(join(elsewhere, 'lark-wiki'), { recursive: true });
+    writeFileSync(join(elsewhere, 'lark-wiki', 'SKILL.md'), '---\nname: lark-wiki\ndescription: d\n---\n');
+    mkdirSync(join(base, 'home', '.agents'), { recursive: true });
+    const agents = join(base, 'home', '.agents', 'skills');
+    symlinkSync(elsewhere, agents);
+    userSkill('.config/bytesec/skills', 'lark-wiki');
+    traeLink('lark-wiki', '../../.agents/skills/lark-wiki');
+    const r = load(`${TRAEX}  skills: [lark-wiki]\n`);
+    expect(r.traexSkillDirs?.get('lark-wiki')).toEqual({ kind: 'found', dir: join(agents, 'lark-wiki') });
+  });
+
+  it('refuses a link loop, and the role still loads', () => {
+    userSkill('.config/bytesec/skills', 'lark-loop');
+    const skills = join(base, 'home', '.trae', 'skills');
+    mkdirSync(skills, { recursive: true });
+    symlinkSync(join(skills, 'other'), join(skills, 'lark-loop'));
+    symlinkSync(join(skills, 'lark-loop'), join(skills, 'other'));
+    const r = load(`${TRAEX}  skills: [lark-loop]\n`);
+    const got = r.traexSkillDirs?.get('lark-loop');
+    expect(got?.kind).toBe('refused');
+    expect(got?.kind === 'refused' ? got.reason : '').toMatch(/is a link whose target cannot be resolved, and TRAE CLI would try to follow it: ELOOP/);
   });
 
   it('refuses a name whose entry in an earlier traex folder is a real directory with no regular SKILL.md, naming it', () => {

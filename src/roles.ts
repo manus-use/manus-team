@@ -493,8 +493,9 @@ function traexSkillDirsOf(imported: readonly Skill[], env: Env): Map<string, Tra
  * directory holding a regular SKILL.md. TRAE CLI follows links, so an entry
  * there that is anything else is refused, naming it, rather than passed over:
  * traex would read it first. One link is taken: an entry of an earlier folder
- * (`~/.trae/skills`) that resolves to a folder directly in the last
- * (`~/.agents/skills`), as skill installers lay them out; the folder there is
+ * (`~/.trae/skills`) that resolves to the skill's own folder, of the same
+ * name, directly in the last (`~/.agents/skills`), as skill installers lay
+ * them out; the folder there is
  * the one found, and must pass the same checks. The folder found must pass
  * `readSkillDir`'s checks too, as traex names a skill by its front matter.
  */
@@ -520,15 +521,16 @@ function traexLookup(roots: readonly string[], name: string): TraexSkillDir {
 
 /**
  * A link in an earlier traex folder: found, as the folder it leads to in
- * `agents` (`~/.agents/skills`), only when it resolves to a folder directly
- * there that passes the checks any folder found does; refused otherwise.
+ * `agents` (`~/.agents/skills`), only when it resolves to the skill's own
+ * folder there, of the same name, which passes the checks any folder found
+ * does; refused otherwise.
  */
 function traexLink(link: string, agents: string, name: string): TraexSkillDir {
   let real: string;
   try {
     real = realpathSync(link);
   } catch (err) {
-    return { kind: 'refused', reason: `${link} is a link whose target cannot be found, and TRAE CLI would try to follow it: ${(err as Error).message}` };
+    return { kind: 'refused', reason: `${link} is a link whose target cannot be resolved, and TRAE CLI would try to follow it: ${(err as Error).message}` };
   }
   let agentsReal: string | undefined;
   try {
@@ -537,9 +539,12 @@ function traexLink(link: string, agents: string, name: string): TraexSkillDir {
     agentsReal = undefined;
   }
   if (agentsReal === undefined || dirname(real) !== agentsReal) {
-    return { kind: 'refused', reason: `${link} is a link to ${real}, outside ${agents}, and TRAE CLI would follow it and read it` };
+    return { kind: 'refused', reason: `${link} is a link to ${real}, not a folder directly in ${agents}, and TRAE CLI would follow it and read it` };
   }
-  const dir = join(agents, basename(real));
+  if (basename(real) !== name) {
+    return { kind: 'refused', reason: `${link} is a link to ${real}, not to ${join(agents, name)}, and TRAE CLI would follow it and read it` };
+  }
+  const dir = join(agents, name);
   let stat: ReturnType<typeof lstatSync> | undefined;
   try {
     stat = lstatOrNone(dir);

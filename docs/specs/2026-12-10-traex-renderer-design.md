@@ -77,10 +77,11 @@ had to repeat:
     its `SKILL.md` front matter `name` equal to the folder's, since traex names a skill by its
     front matter; and a name whose entry in an earlier traex folder is not a real directory is
     refused, naming it, since traex would read it first. One shape of link there is accepted: a
-    link in `~/.trae/skills` whose realpath is a folder directly in realpath(`~/.agents/skills`),
-    the installers' layout. traex follows it, so the folder it leads to is the one recorded as
-    found, and it must pass the same checks as any folder found (a real directory, a regular
-    `SKILL.md`, `readSkillDir`'s name check). Any other link is refused: one leading outside
+    link `~/.trae/skills/<name>` whose realpath is the skill's own folder, of the same name,
+    directly in realpath(`~/.agents/skills`), the installers' layout. traex follows it, so that
+    folder, `~/.agents/skills/<name>`, is the one recorded as found, and it must pass the same
+    checks as any folder found (a real directory, a regular `SKILL.md`, `readSkillDir`'s name
+    check). Any other link is refused: one to a folder of another name, one leading outside
     `~/.agents/skills` or deeper into it, one whose target fails a check, and a broken one. A
     lookup error is a refusal, never a throw. `refuses` reads only that record, so it stays a function
     of the role, reads no file at a run, and agrees with the startup note and `mt role check`. `agent.skills` finds a name in more folders
