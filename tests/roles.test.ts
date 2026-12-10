@@ -298,7 +298,7 @@ describe('loadRoleDir: .env, role.md, skills', () => {
     });
     const dir = join(rolesDir, 'r', 'skills', 'testing');
     expect(load('r').role.skills).toEqual([
-      { name: 'testing', description: 'How to run the tests', dir, path: join(dir, 'SKILL.md') },
+      { name: 'testing', description: 'How to run the tests', dir, path: join(dir, 'SKILL.md'), plainName: true },
     ]);
   });
 
