@@ -111,9 +111,14 @@ session. Updates for the probe's
     later prompt reaches the agent;
   - if a turn is open, it pushes the §3.3 mid-session error and `turn-ended` `failed` to it, ends
     that turn's queue and clears it;
-  - it then kills the agent's process at once with SIGKILL, without the courtesy `session/close`,
-    which an agent acting without approvals need not answer promptly; a later `close()` of such a
-    runtime sends no `session/close` and only awaits the kill;
+  - it then kills the agent's process at once with SIGKILL, through a new immediate option of the
+    spawned agent's `kill()` (`src/driver/acp/spawn.ts`, which today sends SIGTERM and SIGKILL only
+    after a grace), without the courtesy `session/close`, which an agent acting without approvals
+    need not answer promptly; a later `close()` of such a runtime sends no `session/close` and only
+    awaits the kill;
+  - a `prompt()` on a runtime closed for its posture sends nothing, and yields the §3.3 mid-session
+    error and `turn-ended` `failed`, so a turn that reaches it in the instant after the switch ends
+    with the posture message, not `ambiguous`, and is torn down by `#finishTurn`'s check;
   - it calls the start's `onClosed` callback (§3.5), so the session actor tears the runtime down
     promptly rather than at its next message;
   - during replay inside `establish`, `#maybeReplay` checks the recorded mismatch after each
@@ -200,10 +205,16 @@ session; and a runtime the driver closes for its posture would be reused in the 
   session (a supervised role's history then replayed under the rules above); and it writes a note
   and a `session_state_changed` event naming the reason.
 - So that a switch between turns, which reaches no turn, is recorded at once and not only at the
-  actor's next message or release, `StartOptions` gains an optional `onClosed(reason)` callback:
-  the ACP driver calls it when it closes a runtime for its posture, and the actor answers by
-  queueing the teardown on its mailbox. A gateway that crashes in that instant loses the record,
-  and the next start, which still resumes the provider session, is checked by its probe only.
+  actor's next message or release, `StartOptions` gains an optional `onClosed(reason)` callback,
+  which the ACP driver calls when it closes a runtime for its posture. The actor answers it at once
+  by clearing the session's provider session id (`clearProviderSessionId`, synchronous), and then
+  queues a task on its mailbox that tears the runtime down only if `this.#runtime?.closed` is still
+  true when it runs (so that it never tears down a newer, healthy runtime a turn queued before it
+  has started), and sets the session `cold` unless it is quarantined, archived or terminated. A
+  rejected queueing (the actor closed, the mailbox full) is caught: the next `#runTurn` check or
+  the release tears the runtime down instead. The `session_state_changed` event of a posture
+  teardown carries `cold` and the reason. A gateway that crashes before the clear loses it, and
+  the next start, which then resumes the provider session, is checked by its probe only.
 - `presence` and `/status` treat a closed runtime as not live.
 
 The narrow window in which an ACP connection has closed but its process's exit has not yet been
@@ -270,7 +281,10 @@ says so.
     with the mid-session message and closing the runtime;
   - the mode in the start note, through `StartResult.agentMode`;
   - no replay for an unsupervised role on each path.
-- **The session actor:** a runtime closed between turns, then a new message: the message is
+- **The session actor:** the `onClosed` task tearing down only a runtime still closed, leaving a
+  newer one alone, setting `cold`, and a rejected queueing caught; a prompt reaching a runtime
+  closed for its posture ending `failed` with the message, not `ambiguous`; `FakeRuntime` able to
+  fire `onClosed` as well as set `closed`. A runtime closed between turns, then a new message: the message is
   delivered to a new runtime (not superseded); one closed during a turn is torn down at its end; a
   posture close clears the provider id whichever path tears it down (the next message, `onClosed`,
   a release), so the next start is a new session; a turn with
