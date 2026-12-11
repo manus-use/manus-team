@@ -26,7 +26,14 @@ Measured against TRAE CLI 0.221.0 over ACP, with no prompt sent:
   outside the workspace was not made.
 - `session/resume` and `session/load` return no mode, and send no mode notification.
 - A session made by `session/new` and closed by `session/close` with no turn is not kept: it is
-  not in `session/list` afterwards. So a probe session leaves nothing behind.
+  not in `session/list` afterwards. So a probe session leaves nothing behind. It is not quick:
+  `session/new` and `session/close` together took about 4 s, since TRAE CLI sets a session up in
+  full (its own configured MCP servers and session-start hooks included). A resume in the same
+  process after such a probe works, the conversation kept.
+- A change of mode is announced: after `session/set_mode` to `plan`, then `default`, TRAE CLI sent a
+  `config_option_update` whose `mode` option carried the new value (not a `current_mode_update`).
+  Whether it announces a switch it makes on its own, and whether a session switched to bypass keeps
+  that mode when resumed in a process whose new sessions are `default`, were not measured.
 - `session/set_mode` to `default`, in a session whose global configuration says `never`, is
   accepted and changes nothing: a write was still made without a request. So the gateway can read
   the posture, not set it.
@@ -41,7 +48,10 @@ Measured against TRAE CLI 0.221.0 over ACP, with no prompt sent:
 
 The ACP driver (`src/driver/acp/driver.ts`) is given the role's declaration as a new
 `AcpDriverConfig.unsupervised`, from the role's agent config by `buildDriver`
-(`src/driver/build.ts`), the `default` role's included. A reported mode is:
+(`src/driver/build.ts`), the `default` role's included. Wherever a mode is read (a response to
+`session/new`, `session/resume` or `session/load`, or an update), it is the `currentValue` of a
+`select` config option whose category is `mode`, if there is one, else `modes.currentModeId`;
+boolean options are ignored. A reported mode is:
 
 - **bypass** if it is one of `BYPASS_MODES` (`bypass_permissions`, `bypassPermissions`);
 - **supervised** if it is any other string;
@@ -49,7 +59,9 @@ The ACP driver (`src/driver/acp/driver.ts`) is given the role's declaration as a
 
 Treating an unlisted mode as supervised is a deliberate trade-off: the list holds only ids known to
 mean no approvals, and an agent with another no-approval mode is not caught. To make that visible,
-the reported mode is written in the session's start note (`runtime fresh (acp, mode "<id>")`).
+the reported mode is written in the session's start note (`runtime fresh (acp, mode "<id>")`): it
+crosses the driver seam as a new `StartResult.agentMode?: string` (`src/driver/types.ts`), which the
+session actor puts in that note.
 
 The rule:
 
@@ -69,16 +81,27 @@ In `establish`, on every start of an agent's runtime:
   `#maybeReplay` and before any prompt, the replayed ones included. The fresh session a refused
   resume or load falls back to is a new session and is checked the same way.
 - **A resumed or loaded session:** before `session/resume` or `session/load`, the driver makes a
-  probe in the same process, `session/new` with the session's `cwd` and no other field, reads its
-  mode, and closes it with `session/close`. The rule is applied to the probe's mode; the resume or
-  load is sent only if it passes. A mode in the resume or load response, if an agent gives one, is
-  checked too. The probe costs one round trip at each resume.
+  probe in the same process, `session/new` with the session's `cwd` and `mcpServers: []` and no
+  other field, reads its mode, and closes it with `session/close`. The rule is applied to the
+  probe's mode; the resume or load is sent only if it passes. A mode in the resume or load
+  response, if an agent gives one, is checked too. A probe that is refused, or whose process dies,
+  fails the start; it never falls through to a resume or a fresh session. Updates for the probe's
+  session are dropped by the existing session-id filter. The probe is made only when the agent
+  advertises `sessionCapabilities.close`, so that it is not left open beside the resumed session;
+  without it, a supervised role's session resumes unchecked, with that said in the start's
+  `detail`, and an unsupervised role's start is refused (§3.3), since it cannot be confirmed. The
+  probe costs a session's set-up, about 4 s for TRAE CLI, at each cold start of a resumed session;
+  board runs and cron fires start new sessions and pay nothing extra. A session-start hook of the
+  agent's own runs once more per probe.
 - **While the session lives:** the driver tracks the session's mode from `current_mode_update`
-  updates, and from `config_option_update` updates whose option has category `mode`, at all times,
-  inside a turn or not. If a session of a supervised role enters a bypass mode, the driver ends
-  any open turn as failed with the §3.3 message and closes the runtime; the next start is checked
-  again. (A session of an unsupervised role that leaves bypass is left running: its agent will ask,
-  and a request is handled as §5 says.)
+  updates and from `config_option_update` updates carrying a `mode` option, at all times, inside a
+  turn or not. If a session of a supervised role enters a bypass mode, the driver pushes the §3.3
+  mid-session error and `turn-ended` `failed` to any open turn, ends that turn's queue and clears
+  it, and only then closes the runtime, so its close adds no `cancelled`. The runtime then reports
+  itself gone (§3.5), and the next message starts a new, checked one. This covers an agent that
+  announces the switch; one that does not is caught at its next start. (A session of an
+  unsupervised role that leaves bypass is left running: its agent will ask, and a request is
+  handled as §5 says.)
 
 ### 3.3 A refusal
 
@@ -97,15 +120,38 @@ text: it is written JSON-quoted and cut to 80 characters. The messages begin wit
   BYPASS_MODES ids>), or remove agent.unsupervised`;
 - unsupervised, unknown: `approval posture mismatch: agent.unsupervised is set, but the agent
   reports no mode, so the gateway cannot confirm it runs without approvals; remove
-  agent.unsupervised`.
+  agent.unsupervised`;
+- unsupervised, no probe possible: `approval posture mismatch: agent.unsupervised is set, but the
+  agent cannot be checked before a resume (it does not offer session/close); remove
+  agent.unsupervised`;
+- supervised, switched mid-session: `approval posture mismatch: the session left approvals
+  (mode "<id>") while it ran, so what the agent did after the switch was not approved; the
+  agent was stopped`.
+
+The mode id is also masked with `redactKnownSecrets` before it is quoted.
 
 ### 3.4 No replay without approvals
 
 Replay re-sends earlier prompts as live ones (`#maybeReplay`), and today refuses what they ask
 permission for. An agent that does not ask would instead carry out their effects again. So when
-the role is unsupervised, the driver does not replay: a new session after a refused resume, or for
-an agent with neither resume nor load, starts `fresh`, with the reason in the start's `detail`
-(`no replay for an agent that does not ask for approvals`).
+the role is unsupervised the driver never replays, on any path (a refused resume, an agent with
+neither resume nor load, or a session whose provider id was never stored because its first start
+failed): a new session starts `fresh`, with the reason in the start's `detail` (`no replay for an
+agent that does not ask for approvals`).
+
+And for every role, a turn whose start failed, so that its prompt never reached the agent, is left
+out of the replay the session actor builds (`#replayInputs`): once a refused role is put right, its
+refused messages are not sent as live prompts.
+
+### 3.5 A runtime the driver closed
+
+Today a session actor keeps its runtime until the session is quarantined or closed, so a runtime
+whose process has gone, whether it died or the driver closed it, is reused, and every later turn
+fails. `AgentRuntime` (`src/driver/types.ts`) gains `readonly closed: boolean`, true once its
+process has exited or it has been closed. The actor's `#ensureRuntime` tears a closed runtime down
+(the generation bumped, the session `cold`) before it would reuse it, and `#finishTurn` does the
+same when the runtime closed during the turn. So the next message starts a new runtime, checked as
+§3.2 says. This also cures a process that dies between turns.
 
 ## 4. Configuration
 
@@ -122,10 +168,11 @@ approval cards") now appears for an unsupervised `acp` role too.
   session goes cold, and each new message starts the agent and is checked again.
 - **A refused board run** ends `failed`; `classifyFailure` (`src/kanban/classify.ts`) gains the
   phrase `approval posture mismatch` among `TERMINAL_PROVIDER`'s patterns, so the run is
-  `terminal_provider`: the task blocks at once, with the message, and is not retried into
-  `gave_up`.
-- **A refused cron fire** is reported as a failed fire, with the message, and is refused again at
-  each fire until the configuration is put right.
+  `terminal_provider`: the task blocks at once, as `capability`, its reason the message, and is not
+  retried into `gave_up`. Once the configuration is put right and the gateway restarted, a person
+  unblocks it as any blocked task is unblocked.
+- **A refused cron fire** is reported as a failed fire, with the message. Like any job, one that
+  fails three fires in a row is paused, with its reason.
 - **Cron.** `CronService.unavailable` is unchanged: it accepts an unsupervised role, which an
   `acp` role can now be. A rendered traex role's fire is rendered as its board runs are.
 - **Board runs.** A supervised `acp` role's runs work as today, approval cards to the task's chat;
@@ -150,18 +197,26 @@ says so.
 
 ## 7. Testing
 
-- **The driver,** against the fake agent, which gains a reported mode in its own variable,
-  `FAKE_AGENT_REPORTED_MODE` (none, `default`, `bypass_permissions`), so it combines with its other
-  modes:
+- **The driver,** against the fake agent. The fake gains a reported mode in its own variable,
+  `FAKE_AGENT_REPORTED_MODE` (none, `default`, `bypass_permissions`), given as a config option and
+  as `modes`, so it combines with its other modes; a distinct id for each `session/new`, and the
+  session id in its `session/close` log line; whether it advertises `close`; and a knob that sends
+  an unprompted mode update, during a turn or between turns. Tests:
   - each row of §3.1's table, and the messages;
   - on a refusal, the fake's log shows `session/close` and no `session/prompt`, replay given;
   - the fresh session after a refused resume checked;
   - a resume and a load preceded by a probe (`session/new`, `session/close`), refused when the
     probe's mode does not match, and a mode in their response checked;
   - an unsupervised role's fresh session not replayed, with its `detail`;
-  - a `current_mode_update` to bypass in a supervised session, mid-turn and between turns, ending
-    the turn and closing the runtime;
-  - the mode in the start note.
+  - a probe failing the start; no probe without `close`, a supervised role resuming with the
+    `detail`, an unsupervised one refused;
+  - a mode update to bypass in a supervised session, mid-turn and between turns, ending the turn
+    with the mid-session message and closing the runtime;
+  - the mode in the start note, through `StartResult.agentMode`;
+  - no replay for an unsupervised role on each path.
+- **The session actor:** a runtime closed between turns, then a new message: a new runtime is
+  started (and checked); one closed during a turn is torn down at its end; a turn whose start
+  failed is left out of a later replay.
 - **Configuration:** `agent.unsupervised: true` accepted on `acp` in a role and in the `agent:`
   block, with the existing tests that expect a refusal flipped; still required on
   `structured-cli`.
@@ -169,8 +224,10 @@ says so.
 - **Cron:** `/cron add` accepts an unsupervised `acp` role.
 - **Before merging, a real check** on a machine whose TRAE CLI is globally `never`: a supervised
   traex role's new session and its resumed session refused with the message; the same role with
-  `agent.unsupervised: true` starts; and one rendered traex board run, refused while supervised and
-  run while unsupervised. No prompt is needed for the refusals.
+  `agent.unsupervised: true` starts, and a resumed session passes its probe and keeps its
+  conversation; and one rendered traex board run, refused while supervised and run while
+  unsupervised. No prompt is needed for the refusals. Where it can be done without bypassing,
+  whether TRAE CLI announces a mode switch it makes on its own is looked at too.
 
 ## 8. Docs
 
