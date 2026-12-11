@@ -31,7 +31,8 @@ Measured against TRAE CLI 0.221.0 over ACP, with no prompt sent:
   full (its own configured MCP servers and session-start hooks included). A resume in the same
   process after such a probe works, the conversation kept.
 - A change of mode is announced: after `session/set_mode` to `plan`, then `default`, TRAE CLI sent a
-  `config_option_update` whose `mode` option carried the new value (not a `current_mode_update`).
+  `config_option_update` whose option of category `mode` (id `mode`) carried the new value (not a
+  `current_mode_update`).
   Whether it announces a switch it makes on its own, and whether a session switched to bypass keeps
   that mode when resumed in a process whose new sessions are `default`, were not measured.
 - `session/set_mode` to `default`, in a session whose global configuration says `never`, is
@@ -50,8 +51,9 @@ The ACP driver (`src/driver/acp/driver.ts`) is given the role's declaration as a
 `AcpDriverConfig.unsupervised`, from the role's agent config by `buildDriver`
 (`src/driver/build.ts`), the `default` role's included. Wherever a mode is read (a response to
 `session/new`, `session/resume` or `session/load`, or an update), it is the `currentValue` of a
-`select` config option whose category is `mode`, if there is one, else `modes.currentModeId`;
-boolean options are ignored. A reported mode is:
+`select` config option whose category is `mode`, or whose id is `mode`, if there is one, else
+`modes.currentModeId`; boolean options are ignored, and an update with no such option leaves the
+tracked mode as it was. A reported mode is:
 
 - **bypass** if it is one of `BYPASS_MODES` (`bypass_permissions`, `bypassPermissions`);
 - **supervised** if it is any other string;
@@ -85,7 +87,9 @@ In `establish`, on every start of an agent's runtime:
   other field, reads its mode, and closes it with `session/close`. The rule is applied to the
   probe's mode; the resume or load is sent only if it passes. A mode in the resume or load
   response, if an agent gives one, is checked too. A probe that is refused, or whose process dies,
-  fails the start; it never falls through to a resume or a fresh session. Updates for the probe's
+  fails the start, and so does a probe whose own `session/close` is answered with an error, since
+it must not stay open beside the resumed session; it never falls through to a resume or a fresh
+session. Updates for the probe's
   session are dropped by the existing session-id filter. The probe is made only when the agent
   advertises `sessionCapabilities.close`, so that it is not left open beside the resumed session;
   without it, a supervised role's session resumes unchecked, with that said in the start's
@@ -94,14 +98,25 @@ In `establish`, on every start of an agent's runtime:
   board runs and cron fires start new sessions and pay nothing extra. A session-start hook of the
   agent's own runs once more per probe.
 - **While the session lives:** the driver tracks the session's mode from `current_mode_update`
-  updates and from `config_option_update` updates carrying a `mode` option, at all times, inside a
-  turn or not. If a session of a supervised role enters a bypass mode, the driver pushes the §3.3
-  mid-session error and `turn-ended` `failed` to any open turn, ends that turn's queue and clears
-  it, and only then closes the runtime, so its close adds no `cancelled`. The runtime then reports
-  itself gone (§3.5), and the next message starts a new, checked one. This covers an agent that
-  announces the switch; one that does not is caught at its next start. (A session of an
-  unsupervised role that leaves bypass is left running: its agent will ask, and a request is
-  handled as §5 says.)
+  updates and from `config_option_update` updates carrying a mode option, at all times, inside a
+  turn or not: in `#onUpdate`, after the session-id filter and before the check for an open turn.
+  `#sessionId` is unset while a probe or a `session/load` runs, so their updates, a load's history
+  included, stay dropped. If a session of a supervised role enters a bypass mode:
+  - the driver records the mismatch on the runtime (its `closedReason`, §3.5, becomes `posture`);
+  - if a turn is open, it pushes the §3.3 mid-session error and `turn-ended` `failed` to it, ends
+    that turn's queue and clears it;
+  - it then kills the agent's process at once, without the courtesy `session/close`, which an
+    agent acting without approvals need not answer promptly;
+  - during replay inside `establish`, `#maybeReplay` checks the recorded mismatch after each
+    replayed prompt and throws the mid-session message, and `establish` checks it again before it
+    returns, so a start never returns a runtime closed for its posture.
+
+  The runtime then reports itself closed (§3.5), and the next message starts a new, checked one.
+  Because a session switched to bypass might keep that mode if resumed, and a resume reports no
+  mode, the next start after a mid-session refusal makes a new session rather than resuming that
+  one (§3.5). This covers an agent that announces the switch; one that does not is caught at its
+  next start. (A session of an unsupervised role that leaves bypass is left running: its agent
+  will ask, and a request is handled as §5 says.)
 
 ### 3.3 A refusal
 
@@ -139,19 +154,43 @@ neither resume nor load, or a session whose provider id was never stored because
 failed): a new session starts `fresh`, with the reason in the start's `detail` (`no replay for an
 agent that does not ask for approvals`).
 
-And for every role, a turn whose start failed, so that its prompt never reached the agent, is left
-out of the replay the session actor builds (`#replayInputs`): once a refused role is put right, its
-refused messages are not sent as live prompts.
+And for every role, a turn whose prompt never reached the agent is left out of the replay the
+session actor builds (`#replayInputs`): once a refused role is put right, its refused messages are
+not sent as live prompts. Today such a turn cannot be told from a delivered one in the log, so
+`#runTurn` passes `#finishTurn` whether the prompt was sent, and a turn ended without its prompt
+sent (a failed start, a session held, a turn superseded before delivery) is written with
+`turn_ended.payload.delivered: false`. `#replayInputs` skips those turns. A log written before this
+has no marker and replays as it does today.
 
-### 3.5 A runtime the driver closed
+### 3.5 A runtime that has closed
 
-Today a session actor keeps its runtime until the session is quarantined or closed, so a runtime
-whose process has gone, whether it died or the driver closed it, is reused, and every later turn
-fails. `AgentRuntime` (`src/driver/types.ts`) gains `readonly closed: boolean`, true once its
-process has exited or it has been closed. The actor's `#ensureRuntime` tears a closed runtime down
-(the generation bumped, the session `cold`) before it would reuse it, and `#finishTurn` does the
-same when the runtime closed during the turn. So the next message starts a new runtime, checked as
-§3.2 says. This also cures a process that dies between turns.
+Today a session actor keeps its runtime until the session is quarantined or closed. An ACP agent
+whose process dies between turns has its next prompt end `ambiguous`, which quarantines the
+session; and a runtime the driver closes for its posture would be reused in the same way.
+
+- `AgentRuntime` (`src/driver/types.ts`) gains `readonly closed: boolean` and
+  `readonly closedReason?: 'posture'`. Each runtime defines `closed`:
+  - the ACP runtime: closed once `close()` has begun or its process has exited
+    (`#closed || #exit !== undefined`);
+  - the CLI runtime, whose process lives for one turn: closed only once `close()` has been called
+    (`#closed`), so the end of a turn's process does not close it and its history is kept;
+  - `FakeRuntime` (`tests/helpers/driver.ts`): a settable field, with a way for a test to close it
+    from outside.
+- The session actor checks it in two places, never inside `#ensureRuntime` (whose caller has already
+  made the turn at the current generation, which a teardown there would supersede):
+  - at the top of `#runTurn`, before the session is read and the turn made: a closed runtime is
+    torn down (`#teardownRuntime`, the generation bumped, the session `cold`), so the turn is made
+    at the new generation and starts a new runtime;
+  - at the end of `#finishTurn`, after its `idle` write: a runtime that closed during the turn is
+    torn down the same way and the session left `cold`.
+- A teardown for `closedReason: 'posture'` also clears the session's provider session id, so the
+  next start makes a new, checked session; a supervised role's history is then replayed under the
+  rules above. The teardown writes a note and a `session_state_changed` event naming the reason, so
+  a refusal between turns, which reaches no turn, is still recorded.
+- `presence` and `/status` treat a closed runtime as not live.
+
+The narrow window in which an ACP connection has closed but its process's exit has not yet been
+seen still ends a turn `ambiguous`, as today.
 
 ## 4. Configuration
 
@@ -214,9 +253,14 @@ says so.
     with the mid-session message and closing the runtime;
   - the mode in the start note, through `StartResult.agentMode`;
   - no replay for an unsupervised role on each path.
-- **The session actor:** a runtime closed between turns, then a new message: a new runtime is
-  started (and checked); one closed during a turn is torn down at its end; a turn whose start
-  failed is left out of a later replay.
+- **The session actor:** a runtime closed between turns, then a new message: the message is
+  delivered to a new runtime (not superseded); one closed during a turn is torn down at its end; a
+  posture close clears the provider id, so the next start is a new session; a turn with
+  `delivered: false` is left out of a later replay, and an old log's turns without the marker are
+  replayed; the CLI runtime is not torn down after a turn.
+- **The driver, mid-session:** a mode switch to bypass during replay fails the start with the
+  mid-session message; the process is killed with no `session/close`; a probe whose close is
+  refused fails the start; updates during a probe or a load leave the tracked mode unchanged.
 - **Configuration:** `agent.unsupervised: true` accepted on `acp` in a role and in the `agent:`
   block, with the existing tests that expect a refusal flipped; still required on
   `structured-cli`.
