@@ -478,6 +478,8 @@ export function roleCheck(only: string | undefined, io: MtIo): number {
   report("this shell's environment", environment, io);
   // One line a role: whether its runs get role.md and skills natively (plan R).
   for (const role of real.roles ?? []) io.out(nativeLine(role));
+  // One line a role: whether its agent asks before it acts (the ACP supervision spec §5).
+  for (const role of real.roles ?? []) io.out(supervisionLine(role));
   // One line a role with skills: each by name, its own or imported by agent.skills, and from where.
   for (const role of real.roles ?? []) {
     if (role.skills.length === 0) continue;
@@ -541,6 +543,18 @@ function nativeLine(role: Role): string {
   if (native.ok) return `native: role ${role.name} runs as a ${native.renderer.id} agent package`;
   const refused = refusalOf(role) === undefined ? '' : '; its role.md and skills go in the task prompt';
   return `native: role ${role.name} does not: ${native.reason}${refused}`;
+}
+
+/**
+ * `mt role check`'s line for a role's supervision (the ACP supervision spec §5):
+ * whether its agent asks before it acts, as `agent.unsupervised` declares, and,
+ * for an acp agent, that the declaration is checked against the agent itself.
+ */
+function supervisionLine(role: Role): string {
+  const declared = role.agent.unsupervised
+    ? `supervision: role ${role.name} is unsupervised (agent.unsupervised): its agent acts without approval cards`
+    : `supervision: role ${role.name} is supervised: its agent asks before it acts, with approval cards`;
+  return role.agent.driver === 'acp' ? `${declared}; its agent's approval posture is checked at each start of its session` : declared;
 }
 
 /**
