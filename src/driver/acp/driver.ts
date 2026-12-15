@@ -59,6 +59,13 @@ export interface AcpDriverConfig {
 /** How long the probe before a resume waits for its own `session/close` to be answered. */
 export const PROBE_CLOSE_MS = 10_000;
 
+/**
+ * Why an unsupervised role's new session is not given its earlier prompts
+ * (§3.4): replayed live to an agent that does not ask, they would be carried out
+ * again rather than refused.
+ */
+export const NO_REPLAY = 'no replay for an agent that does not ask for approvals';
+
 /** A resume a supervised role makes with no probe, since the agent cannot close one (§3.2). */
 export const UNCHECKED_RESUME = 'the agent does not offer session/close, so its approval posture was not checked before the resume';
 
@@ -380,7 +387,10 @@ class AcpRuntime implements AgentRuntime {
     // spec §3.2): a refused start closes this session and sends nothing.
     const agentMode = this.#checkPosture(config, reportedMode(created));
 
-    const mode: StartMode = await this.#maybeReplay(opts) ? 'replayed' : 'fresh';
+    // Never for an unsupervised role, on any path to a new session (§3.4).
+    const unreplayed = config.unsupervised === true && (opts.replay ?? []).length > 0;
+    if (unreplayed) refused.push(NO_REPLAY);
+    const mode: StartMode = !unreplayed && (await this.#maybeReplay(opts)) ? 'replayed' : 'fresh';
     return {
       providerSessionId: created.sessionId,
       mode,

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { UNCHECKED_RESUME, createAcpDriver, type AcpDriverConfig } from '../src/driver/acp/driver.js';
+import { NO_REPLAY, UNCHECKED_RESUME, createAcpDriver, type AcpDriverConfig } from '../src/driver/acp/driver.js';
 import { buildDriver } from '../src/driver/build.js';
 import type { AgentRuntime, Driver, StartOptions, StartResult } from '../src/driver/types.js';
 import { MASK, addSecrets, clearSecrets } from '../src/secrets.js';
@@ -228,5 +228,41 @@ describe('ACP posture: a resumed or loaded session', () => {
         'before a resume (it does not offer session/close); remove agent.unsupervised',
     );
     expect(u.log()).toEqual([]);
+  });
+});
+
+describe('ACP posture: no replay without approvals', () => {
+  it('starts an unsupervised role fresh, with no replay and the reason, when it has no stored session', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: BYPASS }, { unsupervised: true });
+    const s = await started(a, { replay: REPLAY });
+    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'fresh', detail: NO_REPLAY, agentMode: BYPASS });
+    expect(a.methods()).toEqual(['session/new']);
+  });
+
+  it('does not replay when the agent can neither resume nor load', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: BYPASS }, { unsupervised: true });
+    const s = await started(a, { providerSessionId: 'sess_prior', replay: REPLAY });
+    expect(s.result).toEqual({
+      providerSessionId: 'sess_fake_1',
+      mode: 'fresh',
+      detail: `the agent offers neither session/resume nor session/load; ${NO_REPLAY}`,
+      agentMode: BYPASS,
+    });
+    expect(a.methods()).toEqual(['session/new']);
+  });
+
+  it('does not replay into the fresh session a refused resume falls back to', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'refuse-resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: BYPASS }, { unsupervised: true });
+    const s = await started(a, { providerSessionId: 'ses_gone', replay: REPLAY });
+    expect(s.result).toMatchObject({ providerSessionId: 'sess_fake_1_2', mode: 'fresh', agentMode: BYPASS });
+    expect(s.result.detail).toMatch(new RegExp(`^session/resume refused .*; session/load refused .*; ${NO_REPLAY}$`));
+    expect(a.methods()).toEqual(['session/new', 'session/close', 'session/resume', 'session/load', 'session/new']);
+  });
+
+  it('still replays for a supervised role', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: 'default' });
+    const s = await started(a, { replay: REPLAY });
+    expect(s.result).toEqual({ providerSessionId: 'sess_fake_1', mode: 'replayed', agentMode: 'default' });
+    expect(a.methods()).toEqual(['session/new', 'session/prompt']);
   });
 });
