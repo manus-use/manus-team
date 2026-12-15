@@ -120,6 +120,13 @@ export interface StartOptions {
    * rather than start an agent without them.
    */
   session?: LaunchSession | undefined;
+  /**
+   * Called when the driver closes the runtime itself, with why: `posture`, for
+   * a supervised session whose agent left approvals while it ran (the ACP
+   * supervision spec §3.2, §3.5). How a switch between turns, which reaches no
+   * turn, is acted on at once. Called at most once; a throw is ignored.
+   */
+  onClosed?: ((reason: 'posture') => void) | undefined;
 }
 
 /**

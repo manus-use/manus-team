@@ -24,7 +24,16 @@ import type {
   StartResult,
 } from '../types.js';
 import type { PermissionOption, TurnTerminal } from '../../types.js';
-import { NO_PROBE_REFUSAL, cutMode, postureRefusal, reportedMode, type ModeSource } from './posture.js';
+import {
+  NO_PROBE_REFUSAL,
+  cutMode,
+  midSessionRefusal,
+  postureOf,
+  postureRefusal,
+  reportedMode,
+  updatedMode,
+  type ModeSource,
+} from './posture.js';
 import { spawnAgent, type SpawnedAgent } from './spawn.js';
 import { PRODUCT_NAME } from '../../identity.js';
 import { redactKnownSecrets } from '../../secrets.js';
@@ -257,6 +266,14 @@ class AcpRuntime implements AgentRuntime {
   #emitted = 0;
   /** stderr byte count when the current turn started, to scope the tail to it. */
   #stderrMark = 0;
+  /** The role's declaration, from `AcpDriverConfig.unsupervised`. */
+  #unsupervised = false;
+  /** The start's `onClosed`, called when the runtime is closed for its posture. */
+  #onClosed: ((reason: 'posture') => void) | undefined;
+  /** Set when the driver closed the runtime itself (the ACP supervision spec §3.2). */
+  #closedReason: 'posture' | undefined;
+  /** What a turn on a runtime closed for its posture is told: the mid-session refusal. */
+  #postureMessage: string | undefined;
 
   constructor(proc: SpawnedAgent) {
     this.#proc = proc;
@@ -272,6 +289,10 @@ class AcpRuntime implements AgentRuntime {
     return this.#closed || this.#exit !== undefined;
   }
 
+  get closedReason(): 'posture' | undefined {
+    return this.#closedReason;
+  }
+
   /**
    * initialize -> (resume | load | new), then prompt-ready.
    *
@@ -282,6 +303,8 @@ class AcpRuntime implements AgentRuntime {
    * reported rather than hidden.
    */
   async establish(config: AcpDriverConfig, opts: StartOptions): Promise<StartResult> {
+    this.#unsupervised = config.unsupervised === true;
+    this.#onClosed = opts.onClosed;
     const app = client({ name: config.clientName ?? PRODUCT_NAME })
       .onNotification('session/update', ({ params }) => {
         this.#onUpdate(params);
@@ -396,6 +419,8 @@ class AcpRuntime implements AgentRuntime {
     const unreplayed = config.unsupervised === true && (opts.replay ?? []).length > 0;
     if (unreplayed) refused.push(NO_REPLAY);
     const mode: StartMode = !unreplayed && (await this.#maybeReplay(opts)) ? 'replayed' : 'fresh';
+    // A start never returns a runtime closed for its posture (§3.2).
+    if (this.#postureMessage !== undefined) throw new Error(this.#postureMessage);
     return {
       providerSessionId: created.sessionId,
       mode,
@@ -457,6 +482,8 @@ class AcpRuntime implements AgentRuntime {
           event.resolve(once === undefined ? { kind: 'cancelled' } : { kind: 'selected', optionId: once.optionId });
         }
       }
+      // A session that left approvals during replay fails the start (§3.2).
+      if (this.#postureMessage !== undefined) throw new Error(this.#postureMessage);
       // Replay is part of the start: a process that died during it leaves no
       // runtime to hand back, so the start fails as it would during resume.
       if (this.#exit !== undefined) throw new Error(this.#exitError(this.#exit.code).message);
@@ -469,6 +496,16 @@ class AcpRuntime implements AgentRuntime {
   // -------------------------------------------------------------------------
 
   prompt(input: PromptInput): AsyncIterable<DriverEvent> {
+    const refused = this.#postureMessage;
+    if (refused !== undefined) {
+      // Closed for its posture: nothing is sent, and the turn fails with why,
+      // rather than end ambiguous on a connection that is gone (§3.2).
+      const ended = new EventQueue();
+      ended.push({ kind: 'error', message: refused, retryable: false });
+      ended.push({ kind: 'turn-ended', terminal: 'failed' });
+      ended.end();
+      return { [Symbol.asyncIterator]: () => ({ next: () => ended.next() }) };
+    }
     const conn = this.#conn;
     const sessionId = this.#sessionId;
     if (conn === undefined || sessionId === undefined) {
@@ -595,18 +632,57 @@ class AcpRuntime implements AgentRuntime {
   }
 
   #onUpdate(params: SessionNotification): void {
+    // An update for another session is not this one's: an agent may still be
+    // sending for the session it refused, or one it loaded. `#sessionId` is
+    // unset while a probe or a load runs, so their updates are dropped too.
+    if (params.sessionId !== this.#sessionId) return;
+    // The session's mode is watched at all times, inside a turn or not (the
+    // ACP supervision spec §3.2).
+    const mode = updatedMode(params.update);
+    if (mode !== undefined) this.#watchMode(mode);
     const queue = this.#turn;
     // Updates outside a turn are dropped rather than buffered. They arrive during
     // `session/load` replay, and buffering them would deliver the agent's entire
     // history as the first thing the next turn emits.
     if (queue === undefined) return;
-    // Nor is an update for another session credited to this one's turn: an
-    // agent may still be sending for the session it refused, or one it loaded.
-    if (params.sessionId !== this.#sessionId) return;
     const event = toDriverEvent(params.update);
     if (event !== undefined) {
       this.#emitted += 1;
       queue.push(event);
+    }
+  }
+
+  /** A supervised session entering a bypass mode is closed for its posture (§3.2). */
+  #watchMode(mode: string): void {
+    if (this.#unsupervised || postureOf(mode) !== 'bypass') return;
+    this.#closeForPosture(mode);
+  }
+
+  /**
+   * Close the runtime for its posture (the ACP supervision spec §3.2): marked
+   * closed before anything else, so no later prompt reaches the agent; an open
+   * turn ended `failed` with why; the process killed at once, with no courtesy
+   * `session/close`, which an agent acting without approvals need not answer
+   * promptly; and the start's `onClosed` told.
+   */
+  #closeForPosture(mode: string): void {
+    if (this.#closedReason !== undefined) return;
+    this.#closedReason = 'posture';
+    this.#closed = true;
+    const message = midSessionRefusal(mode);
+    this.#postureMessage = message;
+    const open = this.#turn;
+    if (open !== undefined) {
+      this.#turn = undefined;
+      open.push({ kind: 'error', message, retryable: false });
+      open.push({ kind: 'turn-ended', terminal: 'failed' });
+      open.end();
+    }
+    void this.#proc.kill({ immediate: true });
+    try {
+      this.#onClosed?.('posture');
+    } catch {
+      // The caller's: a throw must not reach the transport that delivered the update.
     }
   }
 
@@ -680,6 +756,16 @@ class AcpRuntime implements AgentRuntime {
    * treat a successful close as evidence a turn completed.
    */
   async close(): Promise<void> {
+    if (this.#closedReason === 'posture') {
+      // Already killed, with no session/close sent; only the kill is awaited (§3.2).
+      await this.#proc.kill({ immediate: true });
+      try {
+        this.#conn?.close();
+      } catch {
+        // Already closed.
+      }
+      return;
+    }
     if (this.#closed) return;
     this.#closed = true;
 

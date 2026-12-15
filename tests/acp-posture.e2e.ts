@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NO_REPLAY, UNCHECKED_RESUME, createAcpDriver, type AcpDriverConfig } from '../src/driver/acp/driver.js';
 import { buildDriver } from '../src/driver/build.js';
-import type { AgentRuntime, Driver, StartOptions, StartResult } from '../src/driver/types.js';
+import { midSessionRefusal } from '../src/driver/acp/posture.js';
+import type { AgentRuntime, Driver, DriverEvent, StartOptions, StartResult } from '../src/driver/types.js';
 import { MASK, addSecrets, clearSecrets } from '../src/secrets.js';
 
 /**
@@ -277,5 +278,85 @@ describe('ACP runtime: closed', () => {
     const closing = basic.runtime.close();
     expect(basic.runtime.closed).toBe(true);
     await closing;
+  });
+});
+
+describe('ACP posture: while the session lives', () => {
+  /** Wait for `done`, up to 3 s. */
+  async function until(done: () => boolean): Promise<void> {
+    for (let waited = 0; !done(); waited += 20) {
+      if (waited > 3000) throw new Error('timed out');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  const MID = midSessionRefusal(BYPASS);
+
+  it('ends a turn whose supervised session switches to bypass with the mid-session message, closed and killed at once', async () => {
+    const reasons: string[] = [];
+    const a = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_MODE_UPDATE: 'turn' });
+    const s = await started(a, { onClosed: (reason) => reasons.push(reason) });
+    const events: DriverEvent[] = [];
+    for await (const event of s.runtime.prompt({ text: 'go', paths: [] })) events.push(event);
+    expect(events).toEqual([
+      { kind: 'thought-chunk', text: 'thinking' },
+      { kind: 'error', message: MID, retryable: false },
+      { kind: 'turn-ended', terminal: 'failed' },
+    ]);
+    expect(s.runtime.closed).toBe(true);
+    expect(s.runtime.closedReason).toBe('posture');
+    expect(reasons).toEqual(['posture']);
+    await s.runtime.close();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // Killed with SIGKILL before it went on, and sent no session/close, then or at close().
+    expect(a.methods()).toEqual(['session/new', 'session/prompt']);
+  });
+
+  it('closes a supervised session that switches between turns at once, and a later prompt sends nothing and fails with why', async () => {
+    const reasons: string[] = [];
+    const a = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_MODE_UPDATE: 'between' });
+    const s = await started(a, { onClosed: (reason) => reasons.push(reason) });
+    for await (const event of s.runtime.prompt({ text: 'go', paths: [] })) void event;
+    await until(() => s.runtime.closed);
+    expect(s.runtime.closedReason).toBe('posture');
+    expect(reasons).toEqual(['posture']);
+    const events: DriverEvent[] = [];
+    for await (const event of s.runtime.prompt({ text: 'again', paths: [] })) events.push(event);
+    expect(events).toEqual([
+      { kind: 'error', message: MID, retryable: false },
+      { kind: 'turn-ended', terminal: 'failed' },
+    ]);
+    await s.runtime.close();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(a.methods()).toEqual(['session/new', 'session/prompt']);
+  });
+
+  it('fails the start with the mid-session message when the switch comes during replay', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_MODE_UPDATE: 'turn' });
+    await expect(a.driver.start({ cwd: a.cwd, replay: REPLAY })).rejects.toThrow(`ACP session failed to start: ${MID}`);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(a.methods()).toEqual(['session/new', 'session/prompt']);
+  });
+
+  it('leaves the tracked mode as it was for updates during a probe or a load', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'load', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_MODE_UPDATE: 'start' });
+    const s = await started(a, { providerSessionId: 'sess_prior' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', agentMode: 'default' });
+    const events: DriverEvent[] = [];
+    for await (const event of s.runtime.prompt({ text: 'go', paths: [] })) events.push(event);
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
+    expect(s.runtime.closed).toBe(false);
+  });
+
+  it('leaves an unsupervised session that leaves bypass running: its agent will ask', async () => {
+    const a = agent(
+      { FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: BYPASS, FAKE_AGENT_MODE_UPDATE: 'turn', FAKE_AGENT_UPDATE_TO: 'default' },
+      { unsupervised: true },
+    );
+    const s = await started(a);
+    const events: DriverEvent[] = [];
+    for await (const event of s.runtime.prompt({ text: 'go', paths: [] })) events.push(event);
+    expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
+    expect(s.runtime.closed).toBe(false);
   });
 });
