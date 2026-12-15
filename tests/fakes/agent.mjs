@@ -36,9 +36,12 @@
  *               config option and as `modes`: none when unset or `none`
  *   FAKE_AGENT_CLOSE  `yes` advertises `sessionCapabilities.close`; `refuse`
  *               advertises it and answers `session/close` with an error;
- *               `silent` advertises it and never answers. Unset, it is not
+ *               `silent` advertises it and never answers; `die` advertises
+ *               it and exits, unanswered, on `session/close`. Unset, it is not
  *               advertised, and `session/close` is still answered
  *   FAKE_AGENT_STDERR  written to stderr at start-up
+ *   FAKE_AGENT_RESUMED_MODE  a mode `session/resume` and `session/load`
+ *               answer with, as `session/new` does; none when unset
  *
  * Each `session/new` mints its own id: `FAKE_AGENT_SESSION_ID` (`sess_fake_1`)
  * the first time, then that id with `_2`, `_3` and so on.
@@ -57,6 +60,7 @@ const LOG = process.env['FAKE_AGENT_LOG'];
 const SESSION_ID = process.env['FAKE_AGENT_SESSION_ID'] ?? 'sess_fake_1';
 const REPORTED_MODE = process.env['FAKE_AGENT_REPORTED_MODE'] ?? 'none';
 const CLOSE = process.env['FAKE_AGENT_CLOSE'];
+const RESUMED_MODE = process.env['FAKE_AGENT_RESUMED_MODE'] ?? 'none';
 /** The session being served: a new one's, or the one resumed or loaded. */
 let current = SESSION_ID;
 /** How many sessions `session/new` has made, so each gets its own id. */
@@ -314,7 +318,7 @@ async function handle(message) {
         return;
       }
       current = params.sessionId;
-      result(id, {});
+      result(id, modeFields(RESUMED_MODE));
       return;
 
     case 'session/load':
@@ -324,7 +328,7 @@ async function handle(message) {
         return;
       }
       current = params.sessionId;
-      result(id, {});
+      result(id, modeFields(RESUMED_MODE));
       return;
 
     case 'session/prompt':
@@ -343,6 +347,7 @@ async function handle(message) {
     case 'session/close':
       record({ method, sessionId: params.sessionId });
       if (CLOSE === 'silent') return;
+      if (CLOSE === 'die') process.exit(3);
       if (CLOSE === 'refuse') {
         failure(id, 'cannot close');
         return;

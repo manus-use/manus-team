@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createAcpDriver, type AcpDriverConfig } from '../src/driver/acp/driver.js';
+import { UNCHECKED_RESUME, createAcpDriver, type AcpDriverConfig } from '../src/driver/acp/driver.js';
 import { buildDriver } from '../src/driver/build.js';
 import type { AgentRuntime, Driver, StartOptions, StartResult } from '../src/driver/types.js';
 import { MASK, addSecrets, clearSecrets } from '../src/secrets.js';
@@ -145,5 +145,88 @@ describe('ACP posture: a new session', () => {
       maskExempt: [],
     });
     await expect(driver.start({ cwd })).rejects.toThrow(/agent\.unsupervised is set, but the agent asks for approvals/);
+  });
+});
+
+describe('ACP posture: a resumed or loaded session', () => {
+  const PROBE = (cwd: string) => [
+    { method: 'session/new', cwd },
+    { method: 'session/close', sessionId: 'sess_fake_1' },
+  ];
+
+  it('probes before a resume, a new session closed at once, and resumes when its mode passes', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default' });
+    const s = await started(a, { providerSessionId: 'sess_prior' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', agentMode: 'default' });
+    expect(a.log()).toEqual([...PROBE(a.cwd), { method: 'session/resume', sessionId: 'sess_prior' }]);
+    const texts: string[] = [];
+    for await (const event of s.runtime.prompt({ text: 'next', paths: [] })) if (event.kind === 'message-chunk') texts.push(event.text);
+    expect(texts.join('')).toBe('hello world (next)');
+  });
+
+  it('probes before a load the same way', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'load', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: BYPASS }, { unsupervised: true });
+    const s = await started(a, { providerSessionId: 'sess_prior' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', agentMode: BYPASS });
+    expect(a.log()).toEqual([...PROBE(a.cwd), { method: 'session/load', sessionId: 'sess_prior' }]);
+  });
+
+  it("refuses the resume when the probe's mode does not match, and sends no resume", async () => {
+    const bypass = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: BYPASS });
+    await expect(bypass.driver.start({ cwd: bypass.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      /approval posture mismatch: the agent runs without approvals \(mode "bypass_permissions"\)/,
+    );
+    expect(bypass.log()).toEqual(PROBE(bypass.cwd));
+    const asks = agent({ FAKE_AGENT_MODE: 'load', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default' }, { unsupervised: true });
+    await expect(asks.driver.start({ cwd: asks.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      /approval posture mismatch: agent\.unsupervised is set, but the agent asks for approvals \(mode "default"\)/,
+    );
+    expect(asks.log()).toEqual(PROBE(asks.cwd));
+  });
+
+  it('checks a mode the resume answers with too, and closes the resumed session it refuses', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_RESUMED_MODE: BYPASS });
+    await expect(a.driver.start({ cwd: a.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      /approval posture mismatch: the agent runs without approvals \(mode "bypass_permissions"\)/,
+    );
+    expect(a.log()).toEqual([
+      ...PROBE(a.cwd),
+      { method: 'session/resume', sessionId: 'sess_prior' },
+      { method: 'session/close', sessionId: 'sess_prior' },
+    ]);
+  });
+
+  it('fails the start when the probe cannot be closed, and never falls through to a resume or a fresh session', async () => {
+    const refused = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'refuse', FAKE_AGENT_REPORTED_MODE: 'default' });
+    await expect(refused.driver.start({ cwd: refused.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      'ACP session failed to start: the posture probe could not be closed: session/close refused (-32603): cannot close',
+    );
+    expect(refused.log()).toEqual(PROBE(refused.cwd));
+    const silent = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'silent', FAKE_AGENT_REPORTED_MODE: 'default' }, { probeCloseMs: 200 });
+    await expect(silent.driver.start({ cwd: silent.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      "ACP session failed to start: the posture probe's session/close was not answered within 0.2 s",
+    );
+    expect(silent.log()).toEqual(PROBE(silent.cwd));
+  });
+
+  it("fails the start when the probe's process dies, and sends no resume", async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'die', FAKE_AGENT_REPORTED_MODE: 'default' });
+    await expect(a.driver.start({ cwd: a.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      'ACP session failed to start: ACP connection closed',
+    );
+    expect(a.log()).toEqual(PROBE(a.cwd));
+  });
+
+  it('resumes a supervised role unchecked when the agent offers no session/close, saying so, and refuses an unsupervised one', async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_REPORTED_MODE: 'default' });
+    const s = await started(a, { providerSessionId: 'sess_prior' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', detail: UNCHECKED_RESUME });
+    expect(a.log()).toEqual([{ method: 'session/resume', sessionId: 'sess_prior' }]);
+    const u = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_REPORTED_MODE: BYPASS }, { unsupervised: true });
+    await expect(u.driver.start({ cwd: u.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      'ACP session failed to start: approval posture mismatch: agent.unsupervised is set, but the agent cannot be checked ' +
+        'before a resume (it does not offer session/close); remove agent.unsupervised',
+    );
+    expect(u.log()).toEqual([]);
   });
 });

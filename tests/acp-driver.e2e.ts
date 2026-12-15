@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createAcpDriver } from '../src/driver/acp/driver.js';
+import { UNCHECKED_RESUME, createAcpDriver } from '../src/driver/acp/driver.js';
 import type { AgentRuntime, DriverEvent, StartResult } from '../src/driver/types.js';
 
 /**
@@ -119,7 +119,8 @@ describe('ACP driver: establishing a session', () => {
 
   it('resumes natively when the agent advertises it', async () => {
     const s = await start('resume', { providerSessionId: 'sess_prior' });
-    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed' });
+    // The fake offers no session/close, so no probe checks the posture first.
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', detail: UNCHECKED_RESUME });
     const methods = s.log().map((e) => e['method']);
     expect(methods).toEqual(['initialize', 'session/resume']);
     // No fresh session: creating one would abandon the state we just resumed.
@@ -230,7 +231,7 @@ describe('ACP driver: establishing a session', () => {
 
   it('loads the session when resume is refused but load is accepted', async () => {
     const s = await start('refuse-resume-only', { providerSessionId: 'sess_prior' });
-    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', detail: UNCHECKED_RESUME });
     expect(s.log().map((e) => e['method'])).toEqual(['initialize', 'session/resume', 'session/load']);
   });
 

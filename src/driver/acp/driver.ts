@@ -24,7 +24,7 @@ import type {
   StartResult,
 } from '../types.js';
 import type { PermissionOption, TurnTerminal } from '../../types.js';
-import { cutMode, postureRefusal, reportedMode } from './posture.js';
+import { NO_PROBE_REFUSAL, cutMode, postureRefusal, reportedMode, type ModeSource } from './posture.js';
 import { spawnAgent, type SpawnedAgent } from './spawn.js';
 import { PRODUCT_NAME } from '../../identity.js';
 import { redactKnownSecrets } from '../../secrets.js';
@@ -52,7 +52,15 @@ export interface AcpDriverConfig {
    * mode the agent reports at every start of a session. Absent, false.
    */
   unsupervised?: boolean;
+  /** How long the probe before a resume waits for its `session/close` (§3.2). Absent, 10 s. */
+  probeCloseMs?: number;
 }
+
+/** How long the probe before a resume waits for its own `session/close` to be answered. */
+export const PROBE_CLOSE_MS = 10_000;
+
+/** A resume a supervised role makes with no probe, since the agent cannot close one (§3.2). */
+export const UNCHECKED_RESUME = 'the agent does not offer session/close, so its approval posture was not checked before the resume';
 
 /**
  * Undefined once `request` succeeds; the agent's answer, as one line, when it
@@ -60,9 +68,14 @@ export interface AcpDriverConfig {
  * rethrown.
  */
 async function refusal(method: string, request: Promise<unknown>): Promise<string | undefined> {
+  const answer = await answerTo(method, request);
+  return 'refused' in answer ? answer.refused : undefined;
+}
+
+/** As `refusal`, keeping what the agent answered when it succeeds. */
+async function answerTo<T>(method: string, request: Promise<T>): Promise<{ value: T } | { refused: string }> {
   try {
-    await request;
-    return undefined;
+    return { value: await request };
   } catch (error) {
     if (!(error instanceof RequestError)) throw error;
     // An object's reason is kept too, as JSON: the cut below bounds it.
@@ -70,7 +83,25 @@ async function refusal(method: string, request: Promise<unknown>): Promise<strin
       typeof error.data === 'string' ? `: ${error.data}` : error.data === undefined ? '' : `: ${safeJson(error.data)}`;
     // The agent's words, bound for the log and an event: masked, on one line.
     const line = `${method} refused (${error.code}): ${error.message}${data}`;
-    return redactKnownSecrets(line).replace(/\s+/g, ' ').trim().slice(0, 500);
+    return { refused: redactKnownSecrets(line).replace(/\s+/g, ' ').trim().slice(0, 500) };
+  }
+}
+
+/** What `within` gives for a promise that did not settle in time. */
+const TIMED_OUT = Symbol('timed out');
+
+/** `promise`, or `TIMED_OUT` once `ms` have passed; a later rejection is not left unhandled. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  promise.catch(() => undefined);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -274,6 +305,7 @@ class AcpRuntime implements AgentRuntime {
     const caps = init.agentCapabilities ?? {};
     const canResume = caps.sessionCapabilities?.resume != null;
     const canLoad = caps.loadSession === true;
+    const canClose = caps.sessionCapabilities?.close != null;
 
     // An agent may refuse the id: one another agent made, before the role changed
     // agents, or one its own store no longer has. A refusal is an error response,
@@ -284,9 +316,22 @@ class AcpRuntime implements AgentRuntime {
     // The skill selection on every way in: it does not survive a resume or a
     // load on its own (traex renderer spec §2, §5).
     const meta = opts.session === undefined ? {} : { _meta: { trae: { options: { skills: [...opts.session.skills] } } } };
-    if (opts.providerSessionId !== undefined) {
+    if (opts.providerSessionId !== undefined && (canResume || canLoad)) {
+      // A resume or a load reports no mode, so the posture is read from a probe
+      // in the same process first (the ACP supervision spec §3.2), and the
+      // resume or load is sent only if it passes.
+      let probed: string | undefined;
+      let unchecked: { detail?: string } = {};
+      if (canClose) probed = await this.#probe(conn, config, opts.cwd);
+      else if (config.unsupervised === true) throw new Error(NO_PROBE_REFUSAL);
+      else unchecked = { detail: UNCHECKED_RESUME };
+      // The mode a resume or load answers with, if any, is checked too.
+      const resumed = (answer: ModeSource, id: string): StartResult => {
+        this.#sessionId = id;
+        return { providerSessionId: id, mode: 'resumed', ...unchecked, ...this.#checkPosture(config, reportedMode(answer) ?? probed) };
+      };
       if (canResume) {
-        const answer = await refusal(
+        const answer = await answerTo(
           'session/resume',
           conn.agent.request('session/resume', {
             sessionId: opts.providerSessionId,
@@ -294,18 +339,15 @@ class AcpRuntime implements AgentRuntime {
             ...meta,
           }),
         );
-        if (answer === undefined) {
-          this.#sessionId = opts.providerSessionId;
-          return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
-        }
-        refused.push(answer);
+        if ('value' in answer) return resumed(answer.value, opts.providerSessionId);
+        refused.push(answer.refused);
       }
       if (canLoad) {
         // `session/load` replays the agent's own history back at us as
         // notifications. We deliberately do not forward them: the log is the
         // system of record, and re-emitting history as if it were new output
         // would duplicate everything the user has already read.
-        const answer = await refusal(
+        const answer = await answerTo(
           'session/load',
           conn.agent.request('session/load', {
             sessionId: opts.providerSessionId,
@@ -314,11 +356,8 @@ class AcpRuntime implements AgentRuntime {
             ...meta,
           }),
         );
-        if (answer === undefined) {
-          this.#sessionId = opts.providerSessionId;
-          return { providerSessionId: opts.providerSessionId, mode: 'resumed' };
-        }
-        refused.push(answer);
+        if ('value' in answer) return resumed(answer.value, opts.providerSessionId);
+        refused.push(answer.refused);
       }
     }
 
@@ -348,6 +387,24 @@ class AcpRuntime implements AgentRuntime {
       ...(refused.length === 0 ? {} : { detail: refused.join('; ') }),
       ...agentMode,
     };
+  }
+
+  /**
+   * The probe before a resume or a load (the ACP supervision spec §3.2): a new
+   * session with the session's `cwd` and nothing else, its mode read, and the
+   * session closed, then the rule applied to that mode. A probe that cannot be
+   * made or closed fails the start: it never falls through to a resume or a
+   * fresh session. `#sessionId` is unset meanwhile, so its updates are dropped.
+   */
+  async #probe(conn: ClientConnection, config: AcpDriverConfig, cwd: string): Promise<string | undefined> {
+    const probe: NewSessionResponse = await conn.agent.request('session/new', { cwd, mcpServers: [] });
+    const reported = reportedMode(probe);
+    const ms = config.probeCloseMs ?? PROBE_CLOSE_MS;
+    const closed = await within(refusal('session/close', conn.agent.request('session/close', { sessionId: probe.sessionId })), ms);
+    if (closed === TIMED_OUT) throw new Error(`the posture probe's session/close was not answered within ${ms / 1000} s`);
+    if (closed !== undefined) throw new Error(`the posture probe could not be closed: ${closed}`);
+    this.#checkPosture(config, reported);
+    return reported;
   }
 
   /**
