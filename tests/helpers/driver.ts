@@ -80,6 +80,9 @@ export class FakeRuntime implements AgentRuntime {
   closes = 0;
   /** Set to make the next `prompt()` throw before emitting anything. */
   failPromptWith: unknown = undefined;
+  /** Whether the runtime has closed: set by `close()`, or by a test, as a process that died between turns. */
+  closed = false;
+  closedReason: 'posture' | undefined = undefined;
 
   readonly #driver: FakeDriver;
   readonly #env: Readonly<Record<string, string>> | undefined;
@@ -146,6 +149,7 @@ export class FakeRuntime implements AgentRuntime {
 
   async close(): Promise<void> {
     this.closes += 1;
+    this.closed = true;
     await this.#driver.onClose?.();
   }
 }

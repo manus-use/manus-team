@@ -165,6 +165,23 @@ export interface AgentRuntime {
   readonly providerSessionId: string;
 
   /**
+   * Whether the runtime can take no more prompts (the ACP supervision spec
+   * §3.5): the session actor then tears it down and starts a new one, rather
+   * than send the next prompt to it. Each driver says when: the ACP runtime once
+   * `close()` has begun or its process has exited; the CLI runtime, whose
+   * process lives for one turn, only once `close()` has been called.
+   */
+  readonly closed: boolean;
+
+  /**
+   * Why the driver closed the runtime itself, when it did: `posture` for a
+   * session whose agent left approvals while it ran (§3.2). The session actor
+   * then clears the session's provider session id, so the next start makes a
+   * new session rather than resuming that one.
+   */
+  readonly closedReason?: 'posture' | undefined;
+
+  /**
    * Send a prompt and stream the results.
    *
    * The async iterator ends after `turn-ended` or a terminal `error`. Consuming

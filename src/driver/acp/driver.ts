@@ -267,6 +267,11 @@ class AcpRuntime implements AgentRuntime {
     return this.#sessionId;
   }
 
+  /** Closed once `close()` has begun or the process has exited (the ACP supervision spec §3.5). */
+  get closed(): boolean {
+    return this.#closed || this.#exit !== undefined;
+  }
+
   /**
    * initialize -> (resume | load | new), then prompt-ready.
    *

@@ -266,3 +266,16 @@ describe('ACP posture: no replay without approvals', () => {
     expect(a.methods()).toEqual(['session/new', 'session/prompt']);
   });
 });
+
+describe('ACP runtime: closed', () => {
+  it('is open once started, closed once its process has exited, and closed once close() has begun', async () => {
+    const crash = await started(agent({ FAKE_AGENT_MODE: 'crash' }));
+    expect(crash.runtime.closed).toBe(false);
+    for await (const event of crash.runtime.prompt({ text: 'x', paths: [] })) void event;
+    expect(crash.runtime.closed).toBe(true);
+    const basic = await started(agent({ FAKE_AGENT_MODE: 'basic' }));
+    const closing = basic.runtime.close();
+    expect(basic.runtime.closed).toBe(true);
+    await closing;
+  });
+});

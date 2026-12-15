@@ -924,6 +924,16 @@ describe('presence', () => {
     await h.actor.close();
     expect(h.actor.presence).toBe('cold');
   });
+
+  it('is not live while the runtime attached has closed, and status says the session is suspended', async () => {
+    const h = harness();
+    await h.submit();
+    const runtime = h.driver.lastRuntime;
+    if (runtime === undefined) throw new Error('no runtime');
+    runtime.closed = true;
+    expect(h.actor.presence).toBe('cold');
+    expect(h.actor.status().label).toBe('suspended');
+  });
 });
 
 describe('status', () => {

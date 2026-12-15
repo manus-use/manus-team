@@ -302,6 +302,14 @@ describe('CLI driver: establishing a session', () => {
 });
 
 describe('CLI driver: a turn', () => {
+  it("stays open when a turn's process ends, and is closed once close() is called", async () => {
+    const s = await start('basic');
+    await collect(s.runtime.prompt(said('go')));
+    expect(s.runtime.closed).toBe(false);
+    await s.runtime.close();
+    expect(s.runtime.closed).toBe(true);
+  });
+
   it('normalizes the stream into driver events, ending with a terminal', async () => {
     const s = await start('basic');
     const events = await collect(s.runtime.prompt(said('go')));

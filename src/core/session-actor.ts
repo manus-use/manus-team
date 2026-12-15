@@ -836,7 +836,10 @@ export class SessionActor {
   }
 
   get presence(): RuntimePresence {
-    if (this.#runtime !== undefined) return 'live';
+    const runtime = this.#runtime;
+    // A runtime that has closed is not live (the ACP supervision spec §3.5): the
+    // session is there, its agent is not, and the next message starts one.
+    if (runtime !== undefined) return runtime.closed ? 'cold' : 'live';
     return this.#requireSession().state === 'cold' ? 'cold' : 'absent';
   }
 
