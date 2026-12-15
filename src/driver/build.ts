@@ -22,6 +22,7 @@ export function buildDriver(agent: AgentConfig): Driver {
         args: agent.args,
         env: agent.env,
         clientName: PRODUCT_NAME,
+        unsupervised: agent.unsupervised,
       });
     case 'structured-cli':
       return createCliDriver({ command: agent.command, args: agent.args, env: agent.env });

@@ -160,6 +160,8 @@ export class FakeDriver implements Driver {
   mode: StartMode = 'fresh';
   /** The start result's `detail`, when set. */
   detail: string | undefined = undefined;
+  /** The start result's `agentMode`, when set. */
+  agentMode: string | undefined = undefined;
   failStartWith: unknown = undefined;
   /** Runs inside `start`, before the runtime exists. Lets a test move state mid-start. */
   onStart: (() => Promise<void> | void) | undefined = undefined;
@@ -181,6 +183,7 @@ export class FakeDriver implements Driver {
     this.runtimes.push(runtime);
     const result: StartResult = { providerSessionId: this.providerSessionId, mode: this.mode };
     if (this.detail !== undefined) result.detail = this.detail;
+    if (this.agentMode !== undefined) result.agentMode = this.agentMode;
     return { runtime, result };
   }
 

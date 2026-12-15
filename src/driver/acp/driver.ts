@@ -24,6 +24,7 @@ import type {
   StartResult,
 } from '../types.js';
 import type { PermissionOption, TurnTerminal } from '../../types.js';
+import { cutMode, postureRefusal, reportedMode } from './posture.js';
 import { spawnAgent, type SpawnedAgent } from './spawn.js';
 import { PRODUCT_NAME } from '../../identity.js';
 import { redactKnownSecrets } from '../../secrets.js';
@@ -45,6 +46,12 @@ export interface AcpDriverConfig {
   /** Injected at spawn. Where credentials go; never a file in the workspace. */
   env?: Readonly<Record<string, string>>;
   clientName?: string;
+  /**
+   * The role's declaration that its agent acts without asking, from its
+   * `agent.unsupervised` (the ACP supervision spec §3.1): checked against the
+   * mode the agent reports at every start of a session. Absent, false.
+   */
+  unsupervised?: boolean;
 }
 
 /**
@@ -127,10 +134,14 @@ async function startAcpSession(
     // A half-established runtime must never escape. Two-phase start means the
     // caller gets a usable runtime or an error, never something it has to probe.
     await runtime.close();
+    // The agent's words, bound for the log and the turn's card: masked, the
+    // whole message, since an exit's error carries a slice of its stderr too.
     const tail = proc.stderrTail().trim();
     throw new Error(
-      `ACP session failed to start: ${err instanceof Error ? err.message : String(err)}` +
-        (tail === '' ? '' : `\nagent stderr:\n${tail}`),
+      redactKnownSecrets(
+        `ACP session failed to start: ${err instanceof Error ? err.message : String(err)}` +
+          (tail === '' ? '' : `\nagent stderr:\n${tail}`),
+      ),
       { cause: err },
     );
   }
@@ -326,11 +337,28 @@ class AcpRuntime implements AgentRuntime {
       ...prompt,
     });
     this.#sessionId = created.sessionId;
+    // Checked before any prompt, a replayed one included (the ACP supervision
+    // spec §3.2): a refused start closes this session and sends nothing.
+    const agentMode = this.#checkPosture(config, reportedMode(created));
 
     const mode: StartMode = await this.#maybeReplay(opts) ? 'replayed' : 'fresh';
-    return refused.length === 0
-      ? { providerSessionId: created.sessionId, mode }
-      : { providerSessionId: created.sessionId, mode, detail: refused.join('; ') };
+    return {
+      providerSessionId: created.sessionId,
+      mode,
+      ...(refused.length === 0 ? {} : { detail: refused.join('; ') }),
+      ...agentMode,
+    };
+  }
+
+  /**
+   * Refuse a session whose agent's mode is not the posture the role declares
+   * (the ACP supervision spec §3.1), by throwing; else the mode, as the start
+   * note gives it, for `StartResult.agentMode`.
+   */
+  #checkPosture(config: AcpDriverConfig, reported: string | undefined): { agentMode?: string } {
+    const refusal = postureRefusal(config.unsupervised === true, reported);
+    if (refusal !== undefined) throw new Error(refusal);
+    return reported === undefined ? {} : { agentMode: cutMode(reported) };
   }
 
   /**

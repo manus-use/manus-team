@@ -186,6 +186,13 @@ describe('a turn that goes well', () => {
     expect(h.notes).toContain(`runtime replayed (fake): ${detail}`);
   });
 
+  it('writes the mode the agent reported in the start note, quoted', async () => {
+    const h = harness();
+    h.driver.agentMode = 'bypass_permissions';
+    await h.submit();
+    expect(h.notes).toContain('runtime fresh (fake, mode "bypass_permissions")');
+  });
+
   it('hands each plan on once it is in the log, and a hook that throws does not touch the turn', async () => {
     const seen: unknown[] = [];
     const h = harness({

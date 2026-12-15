@@ -30,6 +30,19 @@
  *               for another session
  *   bad-init    reject `initialize`, having written to stderr first
  *
+ * Beside the mode, for the approval posture (the ACP supervision spec §7):
+ *
+ *   FAKE_AGENT_REPORTED_MODE  the mode each `session/new` reports, as a `mode`
+ *               config option and as `modes`: none when unset or `none`
+ *   FAKE_AGENT_CLOSE  `yes` advertises `sessionCapabilities.close`; `refuse`
+ *               advertises it and answers `session/close` with an error;
+ *               `silent` advertises it and never answers. Unset, it is not
+ *               advertised, and `session/close` is still answered
+ *   FAKE_AGENT_STDERR  written to stderr at start-up
+ *
+ * Each `session/new` mints its own id: `FAKE_AGENT_SESSION_ID` (`sess_fake_1`)
+ * the first time, then that id with `_2`, `_3` and so on.
+ *
  * Every method it handles is appended to `FAKE_AGENT_LOG` as one JSON line, which
  * is how a test observes what the driver actually called -- including the replayed
  * prompts, whose output the driver deliberately discards. A session's `_meta` and
@@ -42,8 +55,14 @@ import { createInterface } from 'node:readline';
 const MODE = process.env['FAKE_AGENT_MODE'] ?? 'basic';
 const LOG = process.env['FAKE_AGENT_LOG'];
 const SESSION_ID = process.env['FAKE_AGENT_SESSION_ID'] ?? 'sess_fake_1';
+const REPORTED_MODE = process.env['FAKE_AGENT_REPORTED_MODE'] ?? 'none';
+const CLOSE = process.env['FAKE_AGENT_CLOSE'];
 /** The session being served: a new one's, or the one resumed or loaded. */
 let current = SESSION_ID;
+/** How many sessions `session/new` has made, so each gets its own id. */
+let made = 0;
+
+if (process.env['FAKE_AGENT_STDERR'] !== undefined) process.stderr.write(`${process.env['FAKE_AGENT_STDERR']}\n`);
 
 /** Set while a prompt is in flight, so `session/cancel` has something to answer. */
 let pendingPrompt = null;
@@ -92,7 +111,24 @@ function update(update) {
   notify('session/update', { sessionId: current, update });
 }
 
+/** A mode as a session's response gives it: a `mode` config option and `modes`, or nothing for none. */
+function modeFields(mode) {
+  if (mode === 'none') return {};
+  return {
+    modes: { currentModeId: mode, availableModes: [{ id: mode, name: mode }] },
+    configOptions: [
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: mode, name: mode }] },
+    ],
+  };
+}
+
 function capabilities() {
+  const caps = modeCapabilities();
+  if (CLOSE === undefined) return caps;
+  return { ...caps, sessionCapabilities: { ...(caps.sessionCapabilities ?? {}), close: {} } };
+}
+
+function modeCapabilities() {
   switch (MODE) {
     case 'resume':
       // The shape the driver probes for: `sessionCapabilities.resume != null`.
@@ -265,8 +301,9 @@ async function handle(message) {
 
     case 'session/new':
       record({ method, cwd: params.cwd, ...sessionFields(params) });
-      current = SESSION_ID;
-      result(id, { sessionId: SESSION_ID });
+      made += 1;
+      current = made === 1 ? SESSION_ID : `${SESSION_ID}_${made}`;
+      result(id, { sessionId: current, ...modeFields(REPORTED_MODE) });
       return;
 
     case 'session/resume':
@@ -304,7 +341,12 @@ async function handle(message) {
       return;
 
     case 'session/close':
-      record({ method });
+      record({ method, sessionId: params.sessionId });
+      if (CLOSE === 'silent') return;
+      if (CLOSE === 'refuse') {
+        failure(id, 'cannot close');
+        return;
+      }
       result(id, {});
       return;
 

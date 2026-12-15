@@ -145,6 +145,12 @@ export interface StartResult {
    * its error code and message.
    */
   detail?: string;
+  /**
+   * The mode the agent reported for the session, as the start note writes it
+   * (the ACP supervision spec §3.1): masked and cut. Absent when it reported
+   * none, or its driver reads none.
+   */
+  agentMode?: string;
 }
 
 /**

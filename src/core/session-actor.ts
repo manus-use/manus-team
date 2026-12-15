@@ -924,8 +924,11 @@ export class SessionActor {
           ...(result.detail === undefined ? {} : { detail: result.detail }),
         },
       });
+      // The mode the agent reported, so that an agent whose no-approval mode is
+      // not one the gateway knows can be seen (the ACP supervision spec §3.1).
+      const agentMode = result.agentMode === undefined ? '' : `, mode ${JSON.stringify(result.agentMode)}`;
       this.#note(
-        `runtime ${result.mode} (${this.#driver.id})` + (result.detail === undefined ? '' : `: ${result.detail}`),
+        `runtime ${result.mode} (${this.#driver.id}${agentMode})` + (result.detail === undefined ? '' : `: ${result.detail}`),
       );
       return runtime;
     } catch (err) {
