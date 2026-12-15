@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SessionRegistry } from '../src/core/registry.js';
 import { CRON_OFF, Router } from '../src/core/router.js';
@@ -8,6 +11,7 @@ import { CronService } from '../src/cron/service.js';
 import { notePerson } from '../src/db/people.js';
 import { PeopleDirectory } from '../src/kanban/people.js';
 import { Authorizer, defaultAuthConfig } from '../src/policy/auth.js';
+import { loadRoleDir, type Role } from '../src/roles.js';
 import { MASK, addSecrets, clearSecrets } from '../src/secrets.js';
 import type { InboundMessage, Principal } from '../src/types.js';
 import { FakeChannel } from './helpers/channel.js';
@@ -38,10 +42,10 @@ afterEach(() => {
   h.close();
 });
 
-function router(cronOn = true, withPeople = false): Router {
+function router(cronOn = true, withPeople = false, roles: ReadonlyMap<string, Role> = new Map([['worker', role('worker')]])): Router {
   const config = defaultAuthConfig(OWNER.openId);
   const authorizer = new Authorizer({ ...config, allowTalk: [OWNER.openId, TALKER.openId] });
-  const service = new CronService({ db: h.db, roles: new Map([['worker', role('worker')]]), workspaces: new Set(['default']), zone: 'Asia/Shanghai', clock: new ManualClock(NOW) });
+  const service = new CronService({ db: h.db, roles, workspaces: new Set(['default']), zone: 'Asia/Shanghai', clock: new ManualClock(NOW) });
   const registry = new SessionRegistry({
     db: h.db,
     drivers: new Map([['default', new FakeDriver()]]),
@@ -125,6 +129,19 @@ describe('/cron', () => {
     const [job] = listJobs(h.db);
     expect(job).toMatchObject({ createdBy: 'lark:on_owner', delivery: { chat: 'oc_team', thread: '' }, idempotencyKey: expect.stringMatching(/^lark:om_cron_/) });
     expect(await say(r, '/cron list')).toMatch(/^`c_[0-9a-z]+` \*Daily PRs\*: every weekday 09:00 \(Asia\/Shanghai\), active, next 2026-11-18 09:00, last none yet$/);
+  });
+
+  it('adds a job for an unsupervised acp role, loaded from its config.yaml as the gateway loads it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mt-cron-acp-'));
+    try {
+      writeFileSync(join(dir, 'config.yaml'), 'agent:\n  driver: acp\n  command: traex\n  args: [acp, serve]\n  unsupervised: true\n');
+      const { role: trae } = loadRoleDir('trae', dir, {}, new Set(['default']));
+      const reply = await say(router(true, false, new Map([['trae', trae]])), '/cron add "every 2h" trae Check the open PRs.');
+      expect(reply).toMatch(/^Added `c_[0-9a-z]+`, .* as trae, posting here\.$/);
+      expect(listJobs(h.db).map((j) => j.role)).toEqual(['trae']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('posts a job made in a thread to that thread, replying to its root', async () => {

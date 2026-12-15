@@ -65,10 +65,11 @@ export interface AgentConfig {
   /**
    * The operator has accepted that the agent acts without asking.
    *
-   * Required by `structured-cli`, which has no permission protocol, and refused
-   * by every driver that does. It is a written acknowledgement rather than a
-   * switch: a driver that quietly stops showing approval cards is a security
-   * posture nobody chose.
+   * Required by `structured-cli`, which has no permission protocol. On `acp` it
+   * declares that the agent runs without asking, which the driver checks at each
+   * start of its session against the mode the agent reports. It is a written
+   * acknowledgement rather than a switch: a driver that quietly stops showing
+   * approval cards is a security posture nobody chose.
    */
   unsupervised: boolean;
   /** Variable names forwarded from the gateway's environment. */
@@ -781,28 +782,22 @@ export function driverOf(value: string, variable?: string): KnownDriver {
 const UNSUPERVISED_DRIVERS: readonly KnownDriver[] = ['structured-cli'];
 
 /**
- * The driver's supervision and the operator's acknowledgement have to agree.
+ * A driver with no approvals needs the operator's acknowledgement.
  *
- * Both directions are errors. A driver with no approvals that nobody signed off on
- * would silently stop showing approval cards -- the `operate` tier would still read
- * as enforced in the config while enforcing nothing. And an acknowledgement next to
- * a driver that *does* ask describes a system that is not the one running, which is
- * how a config comes to be trusted for something it never said.
+ * A driver with no approvals that nobody signed off on would silently stop
+ * showing approval cards -- the `operate` tier would still read as enforced in
+ * the config while enforcing nothing. The acknowledgement is not refused on the
+ * acp driver: whether an ACP agent asks is its own configuration's, and is known
+ * only when its session starts, where the driver checks the declaration against
+ * the mode the agent reports (the ACP supervision spec §3, §4).
  */
 export function requireSupervisionMatch(driver: KnownDriver, unsupervised: boolean): void {
-  const needed = UNSUPERVISED_DRIVERS.includes(driver);
-  if (needed && !unsupervised) {
+  if (UNSUPERVISED_DRIVERS.includes(driver) && !unsupervised) {
     throw new ConfigError(
       `the ${driver} driver runs the agent through its command line, which has no way to ` +
         'ask for permission: it will edit files and run commands without an approval card, ' +
         'and the operate allowlist will no longer gate tool use. Set agent.unsupervised: true ' +
-        'to accept that, or use the acp driver, which asks.',
-    );
-  }
-  if (!needed && unsupervised) {
-    throw new ConfigError(
-      `agent.unsupervised has no meaning for the ${driver} driver, which asks before acting. ` +
-        'Remove it, so the file does not claim a posture the gateway is not in.',
+        'to accept that, or use the acp driver, which can show approval cards.',
     );
   }
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ROLES_MAX, renderRoles, rolesReply, type RolesView } from '../src/core/roles-chat.js';
 import { KanbanService } from '../src/kanban/service.js';
-import { ROLE_MD_PREFIX_BYTES, ROLE_MD_UNREADABLE, roleMdFirstLine, wholeUtf8, type Role } from '../src/roles.js';
+import { ROLE_MD_PREFIX_BYTES, ROLE_MD_UNREADABLE, loadRoleDir, roleMdFirstLine, wholeUtf8, type Role } from '../src/roles.js';
 import { MASK, addSecrets, clearSecrets, redactKnownSecrets } from '../src/secrets.js';
 import { testDb, type TestDb } from './helpers/db.js';
 import { role } from './helpers/dispatch.js';
@@ -113,6 +113,13 @@ describe('renderRoles', () => {
       '**watched**: – · can be given work: no (supervised; the board is off) · workspace any (default) · running –',
       '**worker**: – · can be given work: yes · workspace worker · running –',
     ]);
+  });
+
+  it('says an unsupervised acp role, loaded from its config.yaml, can be given work', () => {
+    mkdirSync(join(dir, 'trae'));
+    writeFileSync(join(dir, 'trae', 'config.yaml'), 'agent:\n  driver: acp\n  command: traex\n  args: [acp, serve]\n  unsupervised: true\n');
+    const { role: trae } = loadRoleDir('trae', join(dir, 'trae'), {}, new Set(['default']));
+    expect(renderRoles([trae], view())).toBe('**trae**: – · can be given work: yes · workspace any (default) · running 0');
   });
 
   it('sorts by localeCompare, cuts at 30 lines with exactly its last line, masks a description, and never shows the agent', () => {
