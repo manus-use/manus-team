@@ -367,7 +367,8 @@ export class SessionActor {
           actor: 'gateway',
           turnId,
           generation,
-          payload: { terminal: 'cancelled', detail: 'superseded before delivery' },
+          // Never sent, so never replayed (the ACP supervision spec §3.4).
+          payload: { terminal: 'cancelled', detail: 'superseded before delivery', delivered: false },
         });
         return 'cancelled';
       }
@@ -388,7 +389,7 @@ export class SessionActor {
       // contracted to emit one, so its absence means the iterator was torn down
       // under us and we do not know whether the work happened.
       const outcome = terminal ?? 'ambiguous';
-      await this.#finishTurn(turnId, generation, outcome, terminal === undefined);
+      await this.#finishTurn(turnId, generation, outcome, terminal === undefined, promptSent);
       return outcome;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -406,7 +407,7 @@ export class SessionActor {
       // means we cannot tell whether the agent consumed the instruction -- and
       // guessing either way is worse than admitting it.
       const outcome: TurnTerminal = promptSent && !sawEvent ? 'ambiguous' : 'failed';
-      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous');
+      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous', promptSent);
 
       if (err instanceof SessionHeld || err instanceof MailboxFull) throw err;
       return outcome;
@@ -419,12 +420,16 @@ export class SessionActor {
    * `quarantine` is passed rather than derived from `terminal` so the caller keeps
    * the decision: not every ambiguous terminal has the same cause, and holding a
    * session is a heavy enough consequence to be explicit at the call site.
+   *
+   * `delivered` is whether the prompt was sent: a turn ended without it is
+   * marked `delivered: false`, and left out of a later replay (`#replayInputs`).
    */
   async #finishTurn(
     turnId: string,
     generation: number,
     terminal: TurnTerminal,
     quarantine: boolean,
+    delivered: boolean,
   ): Promise<void> {
     // Anything still blocked belongs to a turn that is over. Left unresolved, the
     // agent waits forever on a decision nobody will now be asked for.
@@ -437,7 +442,7 @@ export class SessionActor {
       actor: 'gateway',
       turnId,
       generation,
-      payload: { terminal },
+      payload: { terminal, ...(delivered ? {} : { delivered: false }) },
     });
 
     if (quarantine) {
@@ -981,10 +986,19 @@ export class SessionActor {
    */
   #replayInputs(excludeTurnId?: string): PromptInput[] {
     const events = readEvents(this.#db, this.sessionId, 0, lastSeq(this.#db, this.sessionId));
+    // A turn whose prompt never reached the agent is not replayed as a live one
+    // (the ACP supervision spec §3.4): its turn_ended says `delivered: false`. A
+    // log written before the marker has none, and replays as it did.
+    const undelivered = new Set<string>();
+    for (const event of events) {
+      if (event.type !== 'turn_ended' || event.turnId === null) continue;
+      if ((event.payload as { delivered?: unknown } | null)?.delivered === false) undelivered.add(event.turnId);
+    }
     const inputs: PromptInput[] = [];
     for (const event of events) {
       if (event.type !== 'turn_submitted') continue;
       if (excludeTurnId !== undefined && event.turnId === excludeTurnId) continue;
+      if (event.turnId !== null && undelivered.has(event.turnId)) continue;
       const payload = event.payload as { text?: unknown; paths?: unknown } | null;
       const text = typeof payload?.text === 'string' ? payload.text : '';
       const paths = Array.isArray(payload?.paths)

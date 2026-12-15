@@ -414,6 +414,8 @@ describe('idempotency and ordering', () => {
     setState(h.db.db, 's_1', 'quarantined', NOW);
     await expect(h.submit()).rejects.toBeInstanceOf(SessionHeld);
     expect(h.driver.starts).toHaveLength(0);
+    // Never sent, so never replayed.
+    expect(h.events().find((e) => e.type === 'turn_ended')?.payload).toEqual({ terminal: 'failed', delivered: false });
   });
 
   it('cancels a turn whose generation moved while the runtime was starting', async () => {
@@ -426,7 +428,7 @@ describe('idempotency and ordering', () => {
     expect(await h.submit()).toBe('cancelled');
     expect(h.driver.lastRuntime?.prompts).toHaveLength(0);
     const ended = h.events().find((e) => e.type === 'turn_ended');
-    expect((ended?.payload as { detail?: string }).detail).toContain('superseded');
+    expect(ended?.payload).toEqual({ terminal: 'cancelled', detail: 'superseded before delivery', delivered: false });
   });
 
   it('rejects a submit after close', async () => {
@@ -977,6 +979,47 @@ describe('replay', () => {
 
     expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['first']);
     await revived.close();
+  });
+
+  it('leaves out of a later replay a turn whose prompt never reached the agent, marked so in its turn_ended', async () => {
+    const h = harness();
+    h.driver.failStartWith = new Error('approval posture mismatch: the agent runs without approvals (mode "bypass_permissions")');
+    expect(await h.submit('refused', 'om_1')).toBe('failed');
+    h.driver.failStartWith = undefined;
+    expect(await h.submit('delivered', 'om_2')).toBe('completed');
+    expect(h.driver.starts.at(-1)?.replay).toBeUndefined();
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([
+      { terminal: 'failed', delivered: false },
+      { terminal: 'completed' },
+    ]);
+    await h.actor.close();
+
+    const revived = new SessionActor({
+      db: h.db.db,
+      sessionId: 's_1',
+      driver: h.driver,
+      channel: h.channel,
+      key: KEY,
+      target: { chatId: KEY.conversationId, threadId: KEY.threadId },
+      cwd: '/tmp/workspace',
+      clock: h.clock,
+    });
+    await revived.submit({ messageId: 'om_3', appId: KEY.appId, input: { text: 'third', paths: [] } });
+    expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['delivered']);
+    await revived.close();
+  });
+
+  it('replays the turns of a log written before the marker, whose turn_ended has none', async () => {
+    const h = harness();
+    const insert = h.db.db.prepare(
+      `INSERT INTO events (session_id, seq, ts, generation, turn_id, type, actor, payload)
+       VALUES (?, ?, ?, 0, ?, ?, ?, jsonb(?))`,
+    );
+    insert.run('s_1', 1, NOW, 't_old', 'turn_submitted', 'user', JSON.stringify({ text: 'old', paths: [] }));
+    insert.run('s_1', 2, NOW, 't_old', 'turn_ended', 'gateway', JSON.stringify({ terminal: 'failed' }));
+    h.db.db.prepare('UPDATE sessions SET last_seq = ? WHERE id = ?').run(2, 's_1');
+    await h.submit('now', 'om_now');
+    expect(h.driver.starts[0]?.replay?.map((p) => p.text)).toEqual(['old']);
   });
 
   it('passes no replay for a session with no history', async () => {
