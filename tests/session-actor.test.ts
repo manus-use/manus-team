@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_MAILBOX_DEPTH,
   MailboxFull,
+  POSTURE_CLOSED,
   REPLAY_MAX_TURNS,
   SessionActor,
   SessionHeld,
@@ -16,7 +17,7 @@ import type { BindingKey, Event, Principal } from '../src/types.js';
 import { ChannelError } from '../src/channel/types.js';
 import { MASK, addSecrets, clearSecrets } from '../src/secrets.js';
 import { FakeChannel } from './helpers/channel.js';
-import { FakeDriver, type TurnControl } from './helpers/driver.js';
+import { FakeDriver, type FakeRuntime, type TurnControl } from './helpers/driver.js';
 import { ManualClock, settle, testDb, type TestDb } from './helpers/db.js';
 
 const NOW = 1_760_000_000_000;
@@ -933,6 +934,62 @@ describe('presence', () => {
     runtime.closed = true;
     expect(h.actor.presence).toBe('cold');
     expect(h.actor.status().label).toBe('suspended');
+  });
+});
+
+describe('a runtime that has closed', () => {
+  /** The runtime the harness's last start made. */
+  function runtimeOf(h: Harness): FakeRuntime {
+    const runtime = h.driver.lastRuntime;
+    if (runtime === undefined) throw new Error('no runtime');
+    return runtime;
+  }
+
+  it('is torn down before the next message, which is delivered to a new runtime, not superseded', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    first.closed = true;
+    expect(await h.submit('second', 'om_2')).toBe('completed');
+    expect(h.driver.runtimes).toHaveLength(2);
+    expect(first.closes).toBe(1);
+    expect(h.driver.runtimes[1]?.prompts.map((p) => p.text)).toEqual(['second']);
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([{ terminal: 'completed' }, { terminal: 'completed' }]);
+    // A process that died keeps its provider session, which the next start resumes.
+    expect(h.driver.starts[1]?.providerSessionId).toBe('prov_fake_1');
+  });
+
+  it('is torn down at the end of the turn it closed during, leaving the session cold', async () => {
+    const h = harness();
+    h.driver.scripts = [
+      (ctl) => {
+        runtimeOf(h).closed = true;
+        ctl.end('completed');
+      },
+    ];
+    expect(await h.submit()).toBe('completed');
+    expect(runtimeOf(h).closes).toBe(1);
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', generation: 1 });
+    expect(h.actor.presence).toBe('cold');
+  });
+
+  it('closed for its posture, has its provider session cleared when the next message tears it down, so the next start is new', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    expect(getSession(h.db.db, 's_1')?.providerSessionId).toBe('prov_fake_1');
+    Object.assign(runtimeOf(h), { closed: true, closedReason: 'posture' });
+    await h.submit('second', 'om_2');
+    expect(h.driver.starts[1]?.providerSessionId).toBeUndefined();
+    expect(h.notes).toContain('runtime closed for its approval posture: the provider session is dropped, and the next start makes a new session');
+    expect(h.events().filter((e) => e.type === 'session_state_changed').map((e) => e.payload)).toContainEqual({ state: 'cold', reason: POSTURE_CLOSED });
+  });
+
+  it('closed for its posture, has its provider session cleared when a release tears it down', async () => {
+    const h = harness();
+    await h.submit();
+    Object.assign(runtimeOf(h), { closed: true, closedReason: 'posture' });
+    await h.actor.close();
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', providerSessionId: null });
   });
 });
 

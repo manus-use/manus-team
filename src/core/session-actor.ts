@@ -3,6 +3,7 @@ import type { Db } from '../db/open.js';
 import { appendEvent, lastSeq, readEvents } from '../db/events.js';
 import {
   bumpGeneration,
+  clearProviderSessionId,
   getSession,
   observeProviderSessionId,
   setExecution,
@@ -68,6 +69,9 @@ import { systemClock } from '../time.js';
 
 /** Prompts replayed when the agent cannot resume natively. See `#replayInputs`. */
 export const REPLAY_MAX_TURNS = 50;
+
+/** Why a session went cold when its runtime was closed for its posture (the ACP supervision spec §3.5). */
+export const POSTURE_CLOSED = 'approval posture mismatch: the agent left approvals while it ran, so the next start makes a new session';
 
 /** Queued prompts per session before submission is refused outright. */
 export const MAX_MAILBOX_DEPTH = 32;
@@ -302,6 +306,11 @@ export class SessionActor {
   }
 
   async #runTurn(req: SubmitRequest): Promise<TurnTerminal> {
+    // A runtime that has closed since the last turn, its process gone or closed
+    // by its driver, is torn down before the turn is made (the ACP supervision
+    // spec §3.5): the turn is then made at the new generation, and starts a new
+    // runtime, rather than be sent to one that cannot take it.
+    if (this.#runtime?.closed === true) await this.#dropClosedRuntime();
     const session = this.#requireSession();
     const idempotencyKey = turnIdempotencyKey(req.appId, req.messageId);
 
@@ -475,6 +484,10 @@ export class SessionActor {
         setState(this.#db, this.sessionId, 'idle', now);
       }
     }
+
+    // A runtime that closed during the turn is torn down now, not at the next
+    // message, and the session left cold (the ACP supervision spec §3.5).
+    if (this.#runtime?.closed === true) await this.#dropClosedRuntime();
   }
 
   // -------------------------------------------------------------------------
@@ -960,6 +973,8 @@ export class SessionActor {
     const runtime = this.#runtime;
     if (runtime === undefined) return;
     this.#runtime = undefined;
+    // Read before the close, whichever path tears it down (§3.5).
+    const posture = runtime.closedReason === 'posture';
 
     const generation = bumpGeneration(this.#db, this.sessionId);
     this.#append({
@@ -968,12 +983,42 @@ export class SessionActor {
       generation,
       payload: { generation, reason: 'runtime teardown' },
     });
+    if (posture) this.#forgetPostureSession(generation);
 
     try {
       await runtime.close();
     } catch (err) {
       this.#note(`runtime close failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /** A runtime that has closed (§3.5) torn down, and the session left cold unless it is held or over. */
+  async #dropClosedRuntime(): Promise<void> {
+    await this.#teardownRuntime();
+    const state = this.#requireSession().state;
+    if (state !== 'cold' && state !== 'quarantined' && state !== 'archived' && state !== 'terminated') {
+      setState(this.#db, this.sessionId, 'cold', this.#clock.now());
+    }
+  }
+
+  /**
+   * After a runtime closed for its posture (the ACP supervision spec §3.2,
+   * §3.5): the provider session id cleared, so the next start makes a new,
+   * checked session rather than resume the one that left approvals, and the
+   * reason noted and logged, the session cold unless it is held or over.
+   */
+  #forgetPostureSession(generation: number): void {
+    clearProviderSessionId(this.#db, this.sessionId);
+    this.#note('runtime closed for its approval posture: the provider session is dropped, and the next start makes a new session');
+    const state = this.#requireSession().state;
+    if (state === 'quarantined' || state === 'archived' || state === 'terminated') return;
+    setState(this.#db, this.sessionId, 'cold', this.#clock.now());
+    this.#append({
+      type: 'session_state_changed',
+      actor: 'gateway',
+      generation,
+      payload: { state: 'cold', reason: POSTURE_CLOSED },
+    });
   }
 
   /**
