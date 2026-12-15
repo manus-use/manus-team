@@ -779,8 +779,8 @@ agent:
 ```
 
 Its board runs and cron fires then get the skill: in its bytesec agent package, or listed in the
-prompt when the role is not rendered. A TRAE CLI role's board runs get it in their session's skills;
-such a role cannot have a cron job yet, since cron runs only unsupervised roles. A role that does
+prompt when the role is not rendered. A TRAE CLI role's board runs get it in their session's skills,
+and so do its cron fires, which only an unsupervised TRAE CLI role can have. A role that does
 not list it gets nothing new from the gateway. `mt role check` names each role's skills,
 `mt-kanban (from /Users/you/.agents/skills/mt-kanban)` among them, or, for a rendered TRAE CLI role,
 `mt-kanban (imported, from /Users/you/.agents/skills/mt-kanban)`, and refuses a role that lists it
