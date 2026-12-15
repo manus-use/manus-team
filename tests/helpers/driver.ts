@@ -8,6 +8,7 @@ import type {
   StartOptions,
   StartResult,
 } from '../../src/driver/types.js';
+import { midSessionRefusal } from '../../src/driver/acp/posture.js';
 import type { PermissionOption, TurnTerminal } from '../../src/types.js';
 
 /**
@@ -86,10 +87,24 @@ export class FakeRuntime implements AgentRuntime {
 
   readonly #driver: FakeDriver;
   readonly #env: Readonly<Record<string, string>> | undefined;
+  readonly #onClosed: ((reason: 'posture') => void) | undefined;
 
-  constructor(driver: FakeDriver, env?: Readonly<Record<string, string>>) {
+  constructor(driver: FakeDriver, env?: Readonly<Record<string, string>>, onClosed?: (reason: 'posture') => void) {
     this.#driver = driver;
     this.#env = env;
+    this.#onClosed = onClosed;
+  }
+
+  /**
+   * Close it from outside, as its driver would: `exit`, as a process that died;
+   * `posture`, as the ACP driver closes a session that left approvals, which
+   * also fires the start's `onClosed`.
+   */
+  closeFor(reason: 'exit' | 'posture'): void {
+    this.closed = true;
+    if (reason === 'exit') return;
+    this.closedReason = 'posture';
+    this.#onClosed?.('posture');
   }
 
   get providerSessionId(): string {
@@ -97,6 +112,14 @@ export class FakeRuntime implements AgentRuntime {
   }
 
   prompt(input: PromptInput): AsyncIterable<DriverEvent> {
+    if (this.closedReason === 'posture') {
+      // As the ACP driver: nothing sent, and the turn failed with why.
+      const closed = new Queue();
+      closed.push({ kind: 'error', message: midSessionRefusal('bypass_permissions'), retryable: false });
+      closed.push({ kind: 'turn-ended', terminal: 'failed' });
+      closed.end();
+      return { [Symbol.asyncIterator]: () => ({ next: () => closed.next() }) };
+    }
     this.prompts.push(input);
 
     const failure = this.failPromptWith;
@@ -183,7 +206,7 @@ export class FakeDriver implements Driver {
       const err = this.failStartWith;
       throw err instanceof Error ? err : new Error(String(err));
     }
-    const runtime = new FakeRuntime(this, opts.env);
+    const runtime = new FakeRuntime(this, opts.env, opts.onClosed);
     this.runtimes.push(runtime);
     const result: StartResult = { providerSessionId: this.providerSessionId, mode: this.mode };
     if (this.detail !== undefined) result.detail = this.detail;

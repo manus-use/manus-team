@@ -356,6 +356,8 @@ export class SessionActor {
     });
 
     let promptSent = false;
+    // False for a runtime closed for its posture, whose prompt() sends nothing (§3.2, §3.4).
+    let delivered = true;
     let sawEvent = false;
 
     try {
@@ -388,6 +390,7 @@ export class SessionActor {
       this.#callback('onPrompted', () => req.onPrompted?.());
 
       let terminal: TurnTerminal | undefined;
+      delivered = runtime.closedReason !== 'posture';
       for await (const event of runtime.prompt(req.input)) {
         sawEvent = true;
         const seen = await this.#onDriverEvent(event, turnId, generation);
@@ -398,7 +401,7 @@ export class SessionActor {
       // contracted to emit one, so its absence means the iterator was torn down
       // under us and we do not know whether the work happened.
       const outcome = terminal ?? 'ambiguous';
-      await this.#finishTurn(turnId, generation, outcome, terminal === undefined, promptSent);
+      await this.#finishTurn(turnId, generation, outcome, terminal === undefined, promptSent && delivered);
       return outcome;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -416,7 +419,7 @@ export class SessionActor {
       // means we cannot tell whether the agent consumed the instruction -- and
       // guessing either way is worse than admitting it.
       const outcome: TurnTerminal = promptSent && !sawEvent ? 'ambiguous' : 'failed';
-      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous', promptSent);
+      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous', promptSent && delivered);
 
       if (err instanceof SessionHeld || err instanceof MailboxFull) throw err;
       return outcome;
@@ -922,6 +925,7 @@ export class SessionActor {
         env: this.#env,
         args: this.#args,
         session: this.#session,
+        onClosed: (reason) => this.#onRuntimeClosed(reason),
       });
       this.#runtime = runtime;
 
@@ -990,6 +994,25 @@ export class SessionActor {
     } catch (err) {
       this.#note(`runtime close failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * A runtime its driver closed itself (the ACP supervision spec §3.5), most
+   * often between turns, where no turn sees it: the provider session id cleared
+   * at once, then a task on the mailbox tears the runtime down, if the one
+   * attached when it runs is still closed: a turn queued before it may already
+   * have started a newer, healthy one. A refused queueing, the actor closed or
+   * its mailbox full, is caught: the next turn's check, or the release, tears
+   * the runtime down instead.
+   */
+  #onRuntimeClosed(reason: 'posture'): void {
+    if (reason === 'posture') clearProviderSessionId(this.#db, this.sessionId);
+    this.#enqueue(async () => {
+      const stillClosed = this.#runtime?.closed === true;
+      if (stillClosed) await this.#dropClosedRuntime();
+    }).catch((err: unknown) => {
+      this.#note(`closed runtime left for the next turn or the release: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   /** A runtime that has closed (§3.5) torn down, and the session left cold unless it is held or over. */

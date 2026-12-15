@@ -8,6 +8,7 @@ import {
   SessionHeld,
 } from '../src/core/session-actor.js';
 import { approvalNonce } from '../src/core/ids.js';
+import { midSessionRefusal } from '../src/driver/acp/posture.js';
 import { createSession, getSession, observeProviderSessionId, setState } from '../src/db/sessions.js';
 import { bindSession, resolveBinding } from '../src/db/bindings.js';
 import { createTurn, openTurns } from '../src/db/turns.js';
@@ -982,6 +983,89 @@ describe('a runtime that has closed', () => {
     expect(h.driver.starts[1]?.providerSessionId).toBeUndefined();
     expect(h.notes).toContain('runtime closed for its approval posture: the provider session is dropped, and the next start makes a new session');
     expect(h.events().filter((e) => e.type === 'session_state_changed').map((e) => e.payload)).toContainEqual({ state: 'cold', reason: POSTURE_CLOSED });
+  });
+
+  it('closed for its posture between turns, is torn down at once by its onClosed task, its provider session cleared', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    first.closeFor('posture');
+    // Cleared at once, before the task runs.
+    expect(getSession(h.db.db, 's_1')?.providerSessionId).toBeNull();
+    await settle();
+    expect(first.closes).toBe(1);
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', generation: 1 });
+    await h.submit('second', 'om_2');
+    expect(h.driver.starts[1]?.providerSessionId).toBeUndefined();
+    expect(h.driver.runtimes[1]?.prompts.map((p) => p.text)).toEqual(['second']);
+  });
+
+  it('leaves alone a newer runtime that a turn queued before its onClosed task started', async () => {
+    const h = harness();
+    h.driver.scripts = [
+      (ctl) => {
+        runtimeOf(h).closeFor('posture');
+        ctl.end('completed');
+      },
+    ];
+    const one = h.submit('one', 'om_1');
+    const two = h.submit('two', 'om_2');
+    await Promise.all([one, two]);
+    await settle();
+    expect(h.driver.runtimes).toHaveLength(2);
+    expect(h.driver.runtimes[0]?.closes).toBe(1);
+    expect(h.driver.runtimes[1]?.closes).toBe(0);
+    expect(h.actor.presence).toBe('live');
+  });
+
+  it('catches a refused queueing of its onClosed task, and the end of the turn tears the runtime down instead', async () => {
+    const h = harness();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.driver.scripts = [
+      async (ctl) => {
+        await gate;
+        ctl.end('completed');
+      },
+    ];
+    const inFlight: Array<Promise<string>> = [];
+    for (let i = 0; i < MAX_MAILBOX_DEPTH; i += 1) inFlight.push(h.submit(`p${i}`, `om_${i}`));
+    while (h.driver.lastRuntime === undefined) await settle();
+    runtimeOf(h).closeFor('posture');
+    await settle();
+    expect(h.notes).toContain(`closed runtime left for the next turn or the release: session s_1 has ${MAX_MAILBOX_DEPTH} prompts queued; refusing more`);
+    release();
+    await Promise.all(inFlight);
+    expect(h.driver.runtimes[0]?.closes).toBe(1);
+  });
+
+  it('closed for its posture just before its prompt, fails the turn with why, not ambiguous, and is torn down', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    const terminal = await h.actor.submit({
+      messageId: 'om_2',
+      appId: KEY.appId,
+      input: { text: 'second', paths: [] },
+      // Just after the turn is made, past the check at the top of the turn.
+      onTurn: () => first.closeFor('posture'),
+    });
+    expect(terminal).toBe('failed');
+    expect(first.prompts.map((p) => p.text)).toEqual(['first']);
+    expect(h.events().filter((e) => e.type === 'agent_error').map((e) => (e.payload as { message: string }).message)).toEqual([
+      midSessionRefusal('bypass_permissions'),
+    ]);
+    expect(first.closes).toBe(1);
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', providerSessionId: null });
+    // Its prompt never reached the agent, so it is marked and left out of the next start's replay.
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([
+      { terminal: 'completed' },
+      { terminal: 'failed', delivered: false },
+    ]);
+    await h.submit('third', 'om_3');
+    expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['first']);
   });
 
   it('closed for its posture, has its provider session cleared when a release tears it down', async () => {
