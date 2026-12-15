@@ -28,6 +28,8 @@ const CASES: ReadonlyArray<[TurnTerminal, string, FailureClass]> = [
   ['failed', 'ModelNotReadyException: Model is temporarily unavailable, please retry', 'rate_limited'],
   ['failed', "AccessDeniedException: You don't have access to the model with the specified model ID.", 'terminal_provider'],
   ['failed', 'ExpiredTokenException: The security token included in the request is expired', 'terminal_provider'],
+  // An ACP agent whose approvals are not its role's: refused at every start until put right.
+  ['failed', 'ACP session failed to start: approval posture mismatch: the agent runs without approvals (mode "bypass_permissions")', 'terminal_provider'],
   // The 400 of 2026-11-02: every request refused for three minutes, then fine.
   ['failed', 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Bad request"}}', 'failed'],
   // Not a provider wall either way: a 400 that killed the agent is a crash.
