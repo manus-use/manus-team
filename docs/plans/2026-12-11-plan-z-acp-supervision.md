@@ -10,7 +10,7 @@
 - **Phase 2, the posture check** (Tasks 3, 4): `src/driver/acp/posture.ts`, with `BYPASS_MODES`, the mode read from a response or an update, the table and the messages, masked, cut and quoted; `AcpDriverConfig.unsupervised` from `buildDriver`; the check of a new session before any prompt; `StartResult.agentMode` and the start note; the stderr tail masked; the fake agent's reported mode, its distinct session ids, its `session/close` log line and its `close` capability (Task 3); the probe before a resume or a load, its rules, the mode a resume answers with checked, and no probe without `close` (Task 4).
 - **Phase 3, replay** (Tasks 5, 6): no replay for an unsupervised role, on any path to a new session, with its `detail` (Task 5); `turn_ended.payload.delivered: false` for a turn ended without its prompt sent, and `#replayInputs` leaving such turns out (Task 6).
 - **Phase 4, a runtime that has closed** (Tasks 7, 8): `AgentRuntime.closed` and `closedReason`, defined per driver, and presence (Task 7); the session actor's checks at the top of `#runTurn` and the end of `#finishTurn`, and `#teardownRuntime` clearing the provider session id of a runtime closed for its posture, through `clearProviderSessionId`, with a note and an event (Task 8).
-- **Phase 5, the live watch** (Tasks 9, 10): the mode tracked after the session-id filter, the posture close (`closedReason` and `#closed` first, the turn ended, an immediate `SIGKILL` through `kill({ immediate: true })`, `onClosed`), `prompt()` on a runtime closed for its posture, the mismatch during replay failing the start, and `StartOptions.onClosed` (Task 9); the session actor's answer to `onClosed`: the provider id cleared at once and a guarded task on the mailbox, its refusal caught (Task 10).
+- **Phase 5, the live watch** (Tasks 9, 10): the mode tracked after the session-id filter, the posture close (`closedReason` and `#closed` first, the turn ended, an immediate `SIGKILL` through `kill({ immediate: true })`, `onClosed`), `prompt()` on a runtime closed for its posture, the mismatch during replay failing the start, and `StartOptions.onClosed` (Task 9); the session actor's answer to `onClosed`: the provider id cleared at once and a guarded task on the mailbox, its refusal caught, and a prompt to a posture-closed runtime marked `delivered: false` (Task 10).
 - **Phase 6, the board, the docs and the checks** (Tasks 11 to 13): `approval posture mismatch` among `TERMINAL_PROVIDER`'s patterns (Task 11); §8's docs (Task 12); the full checks, the controller's real check, the release note and what the final review looks at (Task 13).
 
 **Tech Stack:** TypeScript (Node 22, ESM/NodeNext, strict, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`), vitest, better-sqlite3 11, `@agentclientprotocol/sdk` 1.4.0. No new dependency, no migration.
@@ -24,23 +24,23 @@
 - **Merging.** The branch `supervision-guard` merges into `main` whole, once Phase 6 is done. Each phase ends green; none is merged alone.
 - **Where to work.** The worktree `/Users/x/Develop/manus/prime-gateway-wt3`, on the branch `supervision-guard`, which holds the spec and this plan, on top of `c4891aa`. Never edit the main checkout `/Users/x/Develop/manus/prime-gateway`: the live gateway runs from it. Never start the gateway, reach Lark or the network, run the real `traex` or `bytesec`, or read or write `~/.manus-team`, `~/.agents`, `~/.trae` or the launchd service (Task 13's real TRAE CLI check, §7's last bullet, is the controller's, by hand). Every test makes its own home in a temporary directory; the ACP tests run `tests/fakes/agent.mjs`, the CLI ones `tests/fakes/cli-agent.mjs`.
 - **Commits.** One a task, test first, named files only; never `git add -A`. `node_modules` is an untracked symlink to another checkout's and stays untracked. Plain-English messages: no trailer and no attribution line of any kind, no mention of Claude or AI, no Chinese text, no long dash (U+2014; in code, write `'\u2014'`). The letters `p`, `g`, `w` in that order, in any case, must not appear in anything written. No plan letter in a word a person sees: a code string, a message, a document.
-- **Node 22.** `export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH` before every npm, npx or vitest command. The default Node 23 breaks `better-sqlite3`.
+- **Node 22, in the worktree.** `export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH` before every npm, npx or vitest command. The default Node 23 breaks `better-sqlite3`. A shell keeps no state from one command to the next for an agent working this plan, so every command block below begins with that line and `cd /Users/x/Develop/manus/prime-gateway-wt3`; a mutation check's command and its undo are run the same way, after those two lines.
 - **Baseline.** At `c4891aa`, `npx tsc --noEmit -p .` is clean, `npx vitest run --project unit --maxWorkers=4` gives `Tests  4002 passed (4002)` and `npx vitest run --project e2e --maxWorkers=2` gives `Tests  251 passed (251)`. Tests that time child processes (`tests/update-run.test.ts`, `tests/install-sh.test.ts`) can fail on a loaded machine: run the file again alone before looking for a cause. The ACP posture tests wait up to 3 s for an agent's switch between turns, and 400 ms after a kill; on a loaded machine run `tests/acp-posture.e2e.ts` alone the same way.
 - **Disk space** is tight. A throwaway copy is a `git worktree` with a `node_modules` symlink, never a copy of `node_modules`, and is removed with its branch when done.
 - **Finding edits.** Each edit is a block of whole lines, found by its quoted text, which appears exactly once in its file at the point the step applies it. Apply a step's edits in the order given. A step that runs tests says what they give.
-- **How this plan was checked.** Every step was applied in that order, from `c4891aa`, in a throwaway worktree, its blocks taken from this text by a script, and gave the counts and failures it states: each "see it fail" step run with that task's test edits on the tree of the task before, each "pass" step on the task's whole tree, and each mutation check on the committed task. The whole plan was then applied again, step by step, to a second fresh worktree, which came out byte for byte the first one's tree, and that tree is the one the code blocks were taken from, task by task.
+- **How this plan was checked.** Every step was applied in that order, from `c4891aa`, in a throwaway worktree, its blocks taken from this text by a script, and gave the counts and failures it states: each "see it fail" step run with that task's test edits on the tree of the task before, each "pass" step on the task's whole tree, and each mutation check on the committed task. The whole plan was then applied again, step by step, to a second fresh worktree, which came out byte for byte the first one's tree, commit by commit, and whose last tree is the development tree the code blocks were taken from.
 - **Paths in failures.** A failure quoted below may name a temporary directory (`/private/var/folders/…/mt-…`) or a time: those differ on each run.
 
 ## Decisions
 
 Each tied to the spec.
 
-1. **The posture is pure, in its own file** (§3.1, §3.3). `src/driver/acp/posture.ts` holds `BYPASS_MODES`, `POSTURE_MISMATCH`, `reportedMode` (a response's), `updatedMode` (an update's), `modeOption`, `postureOf`, `postureRefusal` (the table, as the message or undefined), `NO_PROBE_REFUSAL`, `midSessionRefusal` and `cutMode`. A mode id in a message is masked with `redactKnownSecrets`, cut to 80 characters, then JSON-quoted; `StartResult.agentMode` is the masked, cut id, and the session actor quotes it in its note.
+1. **The posture is pure, in its own file** (§3.1, §3.3). `src/driver/acp/posture.ts` holds `BYPASS_MODES`, `POSTURE_MISMATCH`, `reportedMode` (a response's), `updatedMode` (an update's), `modeOption`, `postureOf`, `postureRefusal` (the table, as the message or undefined), `NO_PROBE_REFUSAL`, `midSessionRefusal` and `cutMode`. A mode id in a message is masked with `redactKnownSecrets`, cut to 80 characters, then JSON-quoted; `StartResult.agentMode` is the masked, cut id, and the session actor quotes it in its note. `startAcpSession`'s failure masks its whole message, the inner one (whose exit error carries a slice of the agent's stderr) as well as the stderr tail.
 2. **The declaration rides on the driver's config** (§3.1). `AcpDriverConfig.unsupervised`, set by `buildDriver` from `agent.unsupervised`, for every role, `default` included.
 3. **One check, three places** (§3.2). `#checkPosture(config, mode)` throws the refusal or gives `{agentMode}`: after `session/new` (a refused resume's fresh session included) before `#maybeReplay`; in the probe, after its `session/close`; and on a resume or load's answer, its own mode or else the probe's.
-4. **The probe** (§3.2). `#probe` sends `session/new` with `{cwd, mcpServers: []}` only, reads its mode, closes it through `refusal('session/close', …)` raced against `AcpDriverConfig.probeCloseMs` (10 s, `PROBE_CLOSE_MS`, a test option), and fails the start on a refused or unanswered close, then applies the rule. Without `sessionCapabilities.close` there is no probe: a supervised role resumes with `detail` `UNCHECKED_RESUME`, an unsupervised one is refused with `NO_PROBE_REFUSAL`. `refusal` is kept, beside `answerTo`, which keeps the answer, so the mode in a resume's answer can be read.
+4. **The probe** (§3.2). `#probe` sends `session/new` with `{cwd, mcpServers: []}` only, reads its mode, closes it through `refusal('session/close', …)` raced against `AcpDriverConfig.probeCloseMs` (10 s, `PROBE_CLOSE_MS`, a test option), and fails the start on a refused or unanswered close, or a process that dies before it answers, then applies the rule. Without `sessionCapabilities.close` there is no probe: a supervised role resumes with `detail` `UNCHECKED_RESUME`, an unsupervised one is refused with `NO_PROBE_REFUSAL`. `refusal` is kept, beside `answerTo`, which keeps the answer, so the mode in a resume's answer can be read.
 5. **No replay without approvals** (§3.4). For an unsupervised role with prompts to replay, `#maybeReplay` is not called; the start is `fresh` and `NO_REPLAY` joins its `detail`.
-6. **The delivered marker** (§3.4). `#finishTurn` takes `delivered`, `#runTurn`'s `promptSent`, and writes `delivered: false` only when false; the superseded path writes it on its own `turn_ended`. `#replayInputs` reads the log once for the marked turn ids, then skips their `turn_submitted`.
+6. **The delivered marker** (§3.4). `#finishTurn` takes `delivered`, `#runTurn`'s `promptSent` (and, from Task 10, `promptSent && delivered`, `delivered` read as `runtime.closedReason !== 'posture'` just before `runtime.prompt()`, since a runtime closed for its posture sends nothing), and writes `delivered: false` only when false; the superseded path writes it on its own `turn_ended`. `#replayInputs` reads the log once for the marked turn ids, then skips their `turn_submitted`.
 7. **Closed, per driver** (§3.5). `AgentRuntime.closed` is required and `closedReason` optional. The ACP runtime: `#closed || #exit !== undefined`; the CLI runtime: `#closed`; `FakeRuntime`: a field, set by `close()`, with `closeFor('exit' | 'posture')`, which for `posture` sets `closedReason` and fires the start's `onClosed`, and a `prompt()` that, once closed for its posture, answers as the ACP runtime does.
 8. **The actor's two checks, one teardown** (§3.5). `#dropClosedRuntime()` is `#teardownRuntime()` and then `cold` unless the session is cold, quarantined, archived or terminated. `#teardownRuntime` reads `closedReason` before the close, and for `posture` calls `#forgetPostureSession`: `clearProviderSessionId`, a note, and, unless the session is quarantined, archived or terminated, `cold` and a `session_state_changed` event `{state: 'cold', reason: POSTURE_CLOSED}`.
 9. **The posture close** (§3.2). `#onUpdate` filters by session id first, then reads `updatedMode`, then checks for an open turn. `#closeForPosture` sets `#closedReason` and `#closed`, records `#postureMessage`, ends an open turn with the message and `failed`, calls `kill({ immediate: true })` without awaiting it, and calls `onClosed`, a throw caught. `prompt()` and `#maybeReplay` read `#postureMessage`; `establish` checks it before it returns; `close()` of such a runtime awaits the kill only.
@@ -62,7 +62,7 @@ Each tied to the spec.
 
 ## Known limitations
 
-From §2, §3 and §9, kept as the spec says: a no-approval mode outside `BYPASS_MODES` counts as supervised; an agent that switches to bypass without announcing it is caught at its next start; a gateway that crashes before clearing a posture-closed session's provider id resumes it at the next start, checked by the probe only; the narrow window in which an ACP connection has closed but its process's exit has not been seen still ends a turn `ambiguous`; each cold start of a resumed session pays a probe's set-up, about 4 s for TRAE CLI, and a session-start hook of the agent's own runs once more.
+From §2, §3 and §9, kept as the spec says: a no-approval mode outside `BYPASS_MODES` counts as supervised; an agent that switches to bypass without announcing it is caught at its next start; a gateway that crashes before clearing a posture-closed session's provider id resumes it at the next start, checked by the probe only; the narrow window in which an ACP connection has closed but its process's exit has not been seen still ends a turn `ambiguous`; each cold start of a resumed session pays a probe's set-up, about 4 s for TRAE CLI, and a session-start hook of the agent's own runs once more. And the immediate `SIGKILL` of a posture close reaches only the agent's own process, not the tool subprocesses it started: a kill of its process group is not in the spec.
 
 ## File map
 
@@ -76,7 +76,7 @@ From §2, §3 and §9, kept as the spec says: a no-approval mode outside `BYPASS
 | `src/driver/build.ts` | `unsupervised` to the ACP driver | 3 |
 | `src/driver/acp/spawn.ts` | `kill({ immediate })` | 9 |
 | `src/driver/cli/driver.ts` | `closed` | 7 |
-| `src/core/session-actor.ts` | the start note's mode (3); `delivered` (6); `presence` (7); the two checks, `#dropClosedRuntime`, `#forgetPostureSession`, `POSTURE_CLOSED` (8); `onClosed`, `#onRuntimeClosed` (10) | 3, 6, 7, 8, 10 |
+| `src/core/session-actor.ts` | the start note's mode (3); `delivered` (6); `presence` (7); the two checks, `#dropClosedRuntime`, `#forgetPostureSession`, `POSTURE_CLOSED` (8); `onClosed`, `#onRuntimeClosed`, `delivered` for a posture-closed runtime (10) | 3, 6, 7, 8, 10 |
 | `src/db/sessions.ts` | `clearProviderSessionId` | 8 |
 | `src/kanban/classify.ts` | the phrase in `TERMINAL_PROVIDER` | 11 |
 | `docs/configuration.md`, `README.md`, `docs/kanban-guide.md` | §8 | 12 |
@@ -84,7 +84,7 @@ From §2, §3 and §9, kept as the spec says: a no-approval mode outside `BYPASS
 | `tests/mt-role.test.ts` | the `supervision:` line | 2 |
 | `tests/acp-posture.test.ts` | new: the table and the messages | 3 |
 | `tests/acp-posture.e2e.ts` | new (3); the probe (4); no replay (5); `closed` (7); the live watch (9) | 3, 4, 5, 7, 9 |
-| `tests/fakes/agent.mjs` | `FAKE_AGENT_REPORTED_MODE`, `FAKE_AGENT_CLOSE`, `FAKE_AGENT_STDERR`, distinct ids, the close log line (3); `FAKE_AGENT_RESUMED_MODE` (4); `FAKE_AGENT_MODE_UPDATE`, `FAKE_AGENT_UPDATE_TO` (9) | 3, 4, 9 |
+| `tests/fakes/agent.mjs` | `FAKE_AGENT_REPORTED_MODE`, `FAKE_AGENT_CLOSE`, `FAKE_AGENT_STDERR`, distinct ids, the close log line (3); `FAKE_AGENT_RESUMED_MODE`, `FAKE_AGENT_CLOSE: 'die'` (4); `FAKE_AGENT_MODE_UPDATE`, `FAKE_AGENT_UPDATE_TO` (9) | 3, 4, 9 |
 | `tests/helpers/driver.ts` | `FakeDriver.agentMode` (3); `FakeRuntime.closed`, `closedReason` (7); `closeFor`, `onClosed`, the posture `prompt()` (10) | 3, 7, 10 |
 | `tests/session-actor.test.ts` | the start note (3); the marker (6); presence (7); a runtime that has closed (8, 10) | 3, 6, 7, 8, 10 |
 | `tests/acp-driver.e2e.ts` | `UNCHECKED_RESUME` on a resume with no probe | 4 |
@@ -294,6 +294,7 @@ with:
 
 ```bash
 export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/config.test.ts tests/roles.test.ts tests/mt-agent-shell.test.ts tests/cron-chat.test.ts tests/roles-chat.test.ts
 ```
 
@@ -379,6 +380,8 @@ with:
 - [ ] **Step 1.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/config.test.ts tests/roles.test.ts tests/mt-agent-shell.test.ts tests/cron-chat.test.ts tests/roles-chat.test.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
@@ -389,6 +392,8 @@ Expected: `Test Files  5 passed (5)`, `Tests  146 passed (146)`; the typecheck i
 - [ ] **Step 1.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/config.test.ts tests/cron-chat.test.ts tests/mt-agent-shell.test.ts tests/roles-chat.test.ts tests/roles.test.ts src/config.ts
 git commit -m "Accept agent.unsupervised on the acp driver, whose agent is checked when its session starts, and still require it on the structured CLI driver"
 ```
@@ -437,6 +442,8 @@ with:
 - [ ] **Step 2.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/mt-role.test.ts
 ```
 
@@ -489,6 +496,8 @@ function supervisionLine(role: Role): string {
 - [ ] **Step 2.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/mt-role.test.ts tests/traex-check.test.ts tests/mt-agent-shell.test.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
@@ -499,6 +508,8 @@ Expected: `Test Files  3 passed (3)`, `Tests  67 passed (67)`; the typecheck is 
 - [ ] **Step 2.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/mt-role.test.ts src/cli/role.ts
 git commit -m "Say in mt role check whether each role's agent asks before it acts, and that an acp agent's posture is checked at each start of its session"
 ```
@@ -516,7 +527,7 @@ Tasks 3 and 4. §3.1 to §3.3: the mode an agent reports read and checked at eve
 - Create: `src/driver/acp/posture.ts`, `tests/acp-posture.e2e.ts`, `tests/acp-posture.test.ts`
 - Modify: `src/core/session-actor.ts`, `src/driver/acp/driver.ts`, `src/driver/build.ts`, `src/driver/types.ts`, `tests/fakes/agent.mjs`, `tests/helpers/driver.ts`, `tests/session-actor.test.ts`
 
-§3.1, §3.3, the new-session half of §3.2. `src/driver/acp/posture.ts` holds the rule and the messages, pure and unit-tested. The driver is given `unsupervised` by `buildDriver`; right after `session/new` returns and `#sessionId` is set, before `#maybeReplay`, `#checkPosture` throws the refusal, which `startAcpSession`'s catch turns into `ACP session failed to start: …` after closing the session, or gives `agentMode`, which the session actor writes in its start note. The fresh session a refused resume falls back to is checked the same way. The stderr tail of every failed start is masked. The fake agent gains `FAKE_AGENT_REPORTED_MODE`, as a `mode` config option and as `modes`; a distinct id for each `session/new`; the session id in its `session/close` log line; `FAKE_AGENT_CLOSE`, whether it advertises `close` and how it answers one; and `FAKE_AGENT_STDERR`. `FakeDriver` gains `agentMode`. The driver tests are an e2e file: they spawn the fake agent.
+§3.1, §3.3, the new-session half of §3.2. `src/driver/acp/posture.ts` holds the rule and the messages, pure and unit-tested. The driver is given `unsupervised` by `buildDriver`; right after `session/new` returns and `#sessionId` is set, before `#maybeReplay`, `#checkPosture` throws the refusal, which `startAcpSession`'s catch turns into `ACP session failed to start: …` after closing the session, or gives `agentMode`, which the session actor writes in its start note. The fresh session a refused resume falls back to is checked the same way. The whole message of every failed start is masked, the stderr tail and any slice of it the inner message carries (an exit's). The fake agent gains `FAKE_AGENT_REPORTED_MODE`, as a `mode` config option and as `modes`; a distinct id for each `session/new`; the session id in its `session/close` log line; `FAKE_AGENT_CLOSE`, whether it advertises `close` and how it answers one; and `FAKE_AGENT_STDERR`. `FakeDriver` gains `agentMode`. The driver tests are an e2e file: they spawn the fake agent.
 
 - [ ] **Step 3.1: Write the failing test.**
 
@@ -646,6 +657,14 @@ describe('ACP posture: a new session', () => {
     );
     expect(err?.message).toContain(`agent stderr:\nkey ${MASK} loaded`);
     expect(err?.message).not.toContain('sk-live');
+    // An agent that dies during replay: the slice of its stderr in the inner message is masked too.
+    const died = agent({ FAKE_AGENT_MODE: 'crash', FAKE_AGENT_STDERR: 'key sk-live-1234567890 loaded' });
+    const crash = await died.driver.start({ cwd: died.cwd, replay: REPLAY }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(crash?.message).toContain(`agent process exited (code 7) mid-turn: key ${MASK} loaded`);
+    expect(crash?.message).not.toContain('sk-live');
   });
 
   it("is given the role's declaration by buildDriver", async () => {
@@ -951,6 +970,8 @@ with:
 - [ ] **Step 3.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/acp-posture.test.ts tests/session-actor.test.ts
 npx vitest run --project e2e tests/acp-posture.e2e.ts
 ```
@@ -1018,14 +1039,27 @@ In `src/driver/acp/driver.ts`, replace:
 ```ts
     await runtime.close();
     const tail = proc.stderrTail().trim();
+    throw new Error(
+      `ACP session failed to start: ${err instanceof Error ? err.message : String(err)}` +
+        (tail === '' ? '' : `\nagent stderr:\n${tail}`),
+      { cause: err },
+    );
 ```
 
 with:
 
 ```ts
     await runtime.close();
-    // The agent's words, bound for the log and the turn's card: masked.
-    const tail = redactKnownSecrets(proc.stderrTail()).trim();
+    // The agent's words, bound for the log and the turn's card: masked, the
+    // whole message, since an exit's error carries a slice of its stderr too.
+    const tail = proc.stderrTail().trim();
+    throw new Error(
+      redactKnownSecrets(
+        `ACP session failed to start: ${err instanceof Error ? err.message : String(err)}` +
+          (tail === '' ? '' : `\nagent stderr:\n${tail}`),
+      ),
+      { cause: err },
+    );
 ```
 
 In `src/driver/acp/driver.ts`, replace:
@@ -1245,6 +1279,8 @@ with:
 - [ ] **Step 3.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/acp-posture.test.ts tests/session-actor.test.ts
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/acp-driver.e2e.ts tests/acp-session-fields.e2e.ts
 npx tsc --noEmit -p .
@@ -1257,6 +1293,8 @@ Expected: the unit run `Test Files  2 passed (2)`, `Tests  73 passed (73)`, and 
 - [ ] **Step 3.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/acp-posture.e2e.ts tests/acp-posture.test.ts tests/fakes/agent.mjs tests/helpers/driver.ts tests/session-actor.test.ts src/core/session-actor.ts src/driver/acp/driver.ts src/driver/acp/posture.ts src/driver/build.ts src/driver/types.ts
 git commit -m "Check the mode an ACP agent reports for a new session against the posture its role declares, before any prompt, and write the mode in the start note"
 ```
@@ -1269,9 +1307,37 @@ git commit -m "Check the mode an ACP agent reports for a new session against the
 
 - Modify: `src/driver/acp/driver.ts`, `tests/acp-driver.e2e.ts`, `tests/acp-posture.e2e.ts`, `tests/fakes/agent.mjs`
 
-§3.2. With a provider session id and a way to resume or load it, the driver first makes a probe, when the agent advertises `sessionCapabilities.close`: `session/new` with the session's `cwd` and `mcpServers: []` only, its mode read, the session closed, the close bounded by `probeCloseMs` (10 s), then the rule applied. A probe whose close is refused or unanswered fails the start, before any resume. The resume or load is sent only if the probe passes, and a mode in its answer is checked too, the resumed session closed if it is refused. Without `close`, a supervised role resumes unchecked with `UNCHECKED_RESUME` as its `detail`, and an unsupervised one is refused with `NO_PROBE_REFUSAL`. The fake agent gains `FAKE_AGENT_RESUMED_MODE`. The existing resume tests, on a fake that offers no `close`, gain the `detail`.
+§3.2. With a provider session id and a way to resume or load it, the driver first makes a probe, when the agent advertises `sessionCapabilities.close`: `session/new` with the session's `cwd` and `mcpServers: []` only, its mode read, the session closed, the close bounded by `probeCloseMs` (10 s), then the rule applied. A probe whose close is refused or unanswered, or whose process dies, fails the start, before any resume. The resume or load is sent only if the probe passes, and a mode in its answer is checked too, the resumed session closed if it is refused. Without `close`, a supervised role resumes unchecked with `UNCHECKED_RESUME` as its `detail`, and an unsupervised one is refused with `NO_PROBE_REFUSAL`. The fake agent gains `FAKE_AGENT_RESUMED_MODE`, and `FAKE_AGENT_CLOSE: 'die'`, which exits on `session/close`. The existing resume tests, on a fake that offers no `close`, gain the `detail`.
 
 - [ ] **Step 4.1: Write the failing test.**
+
+In `tests/fakes/agent.mjs`, replace:
+
+```js
+ *               `silent` advertises it and never answers. Unset, it is not
+ *               advertised, and `session/close` is still answered
+```
+
+with:
+
+```js
+ *               `silent` advertises it and never answers; `die` advertises
+ *               it and exits, unanswered, on `session/close`. Unset, it is not
+ *               advertised, and `session/close` is still answered
+```
+
+In `tests/fakes/agent.mjs`, replace:
+
+```js
+      if (CLOSE === 'silent') return;
+```
+
+with:
+
+```js
+      if (CLOSE === 'silent') return;
+      if (CLOSE === 'die') process.exit(3);
+```
 
 In `tests/acp-driver.e2e.ts`, replace:
 
@@ -1406,6 +1472,14 @@ describe('ACP posture: a resumed or loaded session', () => {
     expect(silent.log()).toEqual(PROBE(silent.cwd));
   });
 
+  it("fails the start when the probe's process dies, and sends no resume", async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'die', FAKE_AGENT_REPORTED_MODE: 'default' });
+    await expect(a.driver.start({ cwd: a.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      'ACP session failed to start: ACP connection closed',
+    );
+    expect(a.log()).toEqual(PROBE(a.cwd));
+  });
+
   it('resumes a supervised role unchecked when the agent offers no session/close, saying so, and refuses an unsupervised one', async () => {
     const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_REPORTED_MODE: 'default' });
     const s = await started(a, { providerSessionId: 'sess_prior' });
@@ -1493,10 +1567,12 @@ with:
 - [ ] **Step 4.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/acp-driver.e2e.ts
 ```
 
-Expected: `Test Files  1 failed | 1 passed (2)`, `Tests  6 failed | 40 passed (46)`: the probe before a resume and before a load, `expected { …(2) } to deeply equal { …(3) }`, as no probe gives a mode; and the four that should be refused (the probe's mode, the resume's answer, the probe that cannot be closed, the unsupervised role with no `session/close`), `promise resolved "{ runtime: AcpRuntime{}, …(1) }" instead of rejecting`. `tests/acp-driver.e2e.ts` passes already: `UNCHECKED_RESUME` is not exported yet, and `toEqual` takes a `detail` of `undefined` as none.
+Expected: `Test Files  1 failed | 1 passed (2)`, `Tests  7 failed | 40 passed (47)`: the probe before a resume and before a load, `expected { …(2) } to deeply equal { …(3) }`, as no probe gives a mode; and the five that should be refused (the probe's mode, the resume's answer, the probe that cannot be closed, the probe whose process dies, the unsupervised role with no `session/close`), `promise resolved "{ runtime: AcpRuntime{}, …(1) }" instead of rejecting`. `tests/acp-driver.e2e.ts` passes already: `UNCHECKED_RESUME` is not exported yet, and `toEqual` takes a `detail` of `undefined` as none.
 
 - [ ] **Step 4.3: Probe before a resume or a load.**
 
@@ -1730,22 +1806,26 @@ with:
 - [ ] **Step 4.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/acp-driver.e2e.ts tests/acp-session-fields.e2e.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: `Test Files  3 passed (3)`, `Tests  52 passed (52)`; the typecheck is clean; unit `Tests  4015 passed (4015)`, as many as before; e2e `Tests  264 passed (264)`, six new.
+Expected: `Test Files  3 passed (3)`, `Tests  53 passed (53)`; the typecheck is clean; unit `Tests  4015 passed (4015)`, as many as before; e2e `Tests  265 passed (265)`, seven new.
 
 - [ ] **Step 4.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/acp-driver.e2e.ts tests/acp-posture.e2e.ts tests/fakes/agent.mjs src/driver/acp/driver.ts
 git commit -m "Probe an ACP agent's posture in a session of its own before a resume or a load, and check a mode the resume answers with"
 ```
 
-- [ ] **Step 4.6: Check the mode a resume answers with is checked.** With `...this.#checkPosture(config, reportedMode(answer) ?? probed)` in `src/driver/acp/driver.ts` replaced by `...this.#checkPosture(config, probed)`, so that only the probe's mode is checked, `npx vitest run --project e2e tests/acp-posture.e2e.ts` gives `Test Files  1 failed (1)`, `Tests  1 failed | 12 passed (13)`: the mode the resume answers with, `promise resolved "{ runtime: AcpRuntime{}, …(1) }" instead of rejecting`. Undo it with `git checkout src/driver/acp/driver.ts`.
+- [ ] **Step 4.6: Check the mode a resume answers with is checked.** With `...this.#checkPosture(config, reportedMode(answer) ?? probed)` in `src/driver/acp/driver.ts` replaced by `...this.#checkPosture(config, probed)`, so that only the probe's mode is checked, `npx vitest run --project e2e tests/acp-posture.e2e.ts` gives `Test Files  1 failed (1)`, `Tests  1 failed | 13 passed (14)`: the mode the resume answers with, `promise resolved "{ runtime: AcpRuntime{}, …(1) }" instead of rejecting`. Undo it with `git checkout src/driver/acp/driver.ts`.
 
 ---
 
@@ -1832,10 +1912,12 @@ describe('ACP posture: no replay without approvals', () => {
 - [ ] **Step 5.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run --project e2e tests/acp-posture.e2e.ts
 ```
 
-Expected: `Test Files  1 failed (1)`, `Tests  3 failed | 14 passed (17)`: the three paths of an unsupervised role, each replayed today, `expected { …(3) } to deeply equal { …(4) }` (no stored session), `expected { …(4) } to deeply equal { …(4) }` (neither resume nor load) and `expected { …(4) } to match object { …(3) }` (the refused resume). The supervised role's replay passes already.
+Expected: `Test Files  1 failed (1)`, `Tests  3 failed | 15 passed (18)`: the three paths of an unsupervised role, each replayed today, `expected { …(3) } to deeply equal { …(4) }` (no stored session), `expected { …(4) } to deeply equal { …(4) }` (neither resume nor load) and `expected { …(4) } to match object { …(3) }` (the refused resume). The supervised role's replay passes already.
 
 - [ ] **Step 5.3: Leave replay out.**
 
@@ -1880,17 +1962,21 @@ with:
 - [ ] **Step 5.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/acp-driver.e2e.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: `Test Files  2 passed (2)`, `Tests  50 passed (50)`; the typecheck is clean; unit `Tests  4015 passed (4015)`, as many as before; e2e `Tests  268 passed (268)`, four new.
+Expected: `Test Files  2 passed (2)`, `Tests  51 passed (51)`; the typecheck is clean; unit `Tests  4015 passed (4015)`, as many as before; e2e `Tests  269 passed (269)`, four new.
 
 - [ ] **Step 5.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/acp-posture.e2e.ts src/driver/acp/driver.ts
 git commit -m "Never replay earlier prompts into an unsupervised role's new ACP session, and say why in the start's detail"
 ```
@@ -1993,6 +2079,8 @@ with:
 - [ ] **Step 6.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 ```
 
@@ -2129,6 +2217,8 @@ with:
 - [ ] **Step 6.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
@@ -2139,6 +2229,8 @@ Expected: `Test Files  1 passed (1)`, `Tests  67 passed (67)`; the typecheck is 
 - [ ] **Step 6.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/session-actor.test.ts src/core/session-actor.ts
 git commit -m "Mark a turn ended without its prompt sent as not delivered, and leave such turns out of a later replay"
 ```
@@ -2273,11 +2365,13 @@ with:
 - [ ] **Step 7.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/cli-driver.e2e.ts
 ```
 
-Expected: the unit run gives `Test Files  1 failed (1)`, `Tests  1 failed | 67 passed (68)`: presence, `expected 'live' to be 'cold' // Object.is equality`. The e2e run gives `Test Files  2 failed (2)`, `Tests  2 failed | 109 passed (111)`: the ACP runtime and the CLI runtime, each `expected undefined to be false // Object.is equality`, as neither has `closed`.
+Expected: the unit run gives `Test Files  1 failed (1)`, `Tests  1 failed | 67 passed (68)`: presence, `expected 'live' to be 'cold' // Object.is equality`. The e2e run gives `Test Files  2 failed (2)`, `Tests  2 failed | 110 passed (112)`: the ACP runtime and the CLI runtime, each `expected undefined to be false // Object.is equality`, as neither has `closed`.
 
 - [ ] **Step 7.3: Say it.**
 
@@ -2374,6 +2468,8 @@ with:
 - [ ] **Step 7.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/cli-driver.e2e.ts
 npx tsc --noEmit -p .
@@ -2381,11 +2477,13 @@ npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: the unit run `Test Files  1 passed (1)`, `Tests  68 passed (68)`, and the e2e run `Test Files  2 passed (2)`, `Tests  111 passed (111)`; the typecheck is clean; unit `Tests  4018 passed (4018)`, one new; e2e `Tests  270 passed (270)`, two new.
+Expected: the unit run `Test Files  1 passed (1)`, `Tests  68 passed (68)`, and the e2e run `Test Files  2 passed (2)`, `Tests  112 passed (112)`; the typecheck is clean; unit `Tests  4018 passed (4018)`, one new; e2e `Tests  271 passed (271)`, two new.
 
 - [ ] **Step 7.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/acp-posture.e2e.ts tests/cli-driver.e2e.ts tests/helpers/driver.ts tests/session-actor.test.ts src/core/session-actor.ts src/driver/acp/driver.ts src/driver/cli/driver.ts src/driver/types.ts
 git commit -m "Say when an agent runtime has closed, each driver in its own way, and show a session whose runtime has closed as not live"
 ```
@@ -2570,6 +2668,8 @@ describe('a session on the CLI driver', () => {
 - [ ] **Step 8.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 npx vitest run --project e2e tests/session-runtime-closed.e2e.ts
 ```
@@ -2762,6 +2862,8 @@ export function clearProviderSessionId(db: Db, id: string): void {
 - [ ] **Step 8.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 npx vitest run --project e2e tests/session-runtime-closed.e2e.ts
 npx tsc --noEmit -p .
@@ -2769,11 +2871,13 @@ npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: the unit run `Test Files  1 passed (1)`, `Tests  72 passed (72)`, and the e2e run `Test Files  1 passed (1)`, `Tests  1 passed (1)`; the typecheck is clean; unit `Tests  4022 passed (4022)`, four new; e2e `Tests  271 passed (271)`, one new.
+Expected: the unit run `Test Files  1 passed (1)`, `Tests  72 passed (72)`, and the e2e run `Test Files  1 passed (1)`, `Tests  1 passed (1)`; the typecheck is clean; unit `Tests  4022 passed (4022)`, four new; e2e `Tests  272 passed (272)`, one new.
 
 - [ ] **Step 8.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/session-actor.test.ts tests/session-runtime-closed.e2e.ts src/core/session-actor.ts src/db/sessions.ts
 git commit -m "Tear down a runtime that has closed before the next turn or at the end of the turn it closed during, and drop the provider session of one closed for its posture"
 ```
@@ -3083,10 +3187,12 @@ with:
 - [ ] **Step 9.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run --project e2e tests/acp-posture.e2e.ts
 ```
 
-Expected: `Test Files  1 failed (1)`, `Tests  3 failed | 20 passed (23)`: the switch during a turn, `expected [ …(6) ] to deeply equal [ …(3) ]`, the turn running on; the switch between turns, `Error: timed out`, from the test's own `until`, as the runtime never closes; and the switch during replay, `promise resolved "{ runtime: AcpRuntime{}, …(1) }" instead of rejecting`. The two that leave a session running (updates during a probe or a load, an unsupervised session leaving bypass) pass already.
+Expected: `Test Files  1 failed (1)`, `Tests  3 failed | 21 passed (24)`: the switch during a turn, `expected [ …(6) ] to deeply equal [ …(3) ]`, the turn running on; the switch between turns, `Error: timed out`, from the test's own `until`, as the runtime never closes; and the switch during replay, `promise resolved "{ runtime: AcpRuntime{}, …(1) }" instead of rejecting`. The two that leave a session running (updates during a probe or a load, an unsupervised session leaving bypass) pass already.
 
 - [ ] **Step 9.3: Watch the mode.**
 
@@ -3419,22 +3525,26 @@ with:
 - [ ] **Step 9.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run --project e2e tests/acp-posture.e2e.ts tests/acp-driver.e2e.ts tests/acp-session-fields.e2e.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 ```
 
-Expected: `Test Files  3 passed (3)`, `Tests  62 passed (62)`; the typecheck is clean; unit `Tests  4022 passed (4022)`, as many as before; e2e `Tests  276 passed (276)`, five new.
+Expected: `Test Files  3 passed (3)`, `Tests  63 passed (63)`; the typecheck is clean; unit `Tests  4022 passed (4022)`, as many as before; e2e `Tests  277 passed (277)`, five new.
 
 - [ ] **Step 9.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/acp-posture.e2e.ts tests/fakes/agent.mjs src/driver/acp/driver.ts src/driver/acp/spawn.ts src/driver/types.ts
 git commit -m "Watch an ACP session's mode while it lives, and close a supervised session that leaves approvals at once: its turn failed with why, its agent killed, and its start told"
 ```
 
-- [ ] **Step 9.6: Check the kill is immediate.** With `void this.#proc.kill({ immediate: true });` in `src/driver/acp/driver.ts` replaced by `void this.#proc.kill();`, so that the agent gets SIGTERM and a grace, `npx vitest run --project e2e tests/acp-posture.e2e.ts` gives `Test Files  1 failed (1)`, `Tests  2 failed | 21 passed (23)`: the switch during a turn and the switch between turns, each `expected [ 'session/new', …(2) ] to deeply equal [ 'session/new', 'session/prompt' ]`, the third entry `sigterm`: the agent, sent `SIGTERM` and given a grace, logs it before it dies. Undo it with `git checkout src/driver/acp/driver.ts`.
+- [ ] **Step 9.6: Check the kill is immediate.** With `void this.#proc.kill({ immediate: true });` in `src/driver/acp/driver.ts` replaced by `void this.#proc.kill();`, so that the agent gets SIGTERM and a grace, `npx vitest run --project e2e tests/acp-posture.e2e.ts` gives `Test Files  1 failed (1)`, `Tests  2 failed | 22 passed (24)`: the switch during a turn and the switch between turns, each `expected [ 'session/new', …(2) ] to deeply equal [ 'session/new', 'session/prompt' ]`, the third entry `sigterm`: the agent, sent `SIGTERM` and given a grace, logs it before it dies. Undo it with `git checkout src/driver/acp/driver.ts`.
 
 ### Task 10: The actor's answer to `onClosed`
 
@@ -3442,7 +3552,7 @@ git commit -m "Watch an ACP session's mode while it lives, and close a supervise
 
 - Modify: `src/core/session-actor.ts`, `tests/helpers/driver.ts`, `tests/session-actor.test.ts`
 
-§3.5's fourth bullet. The session actor passes every start an `onClosed`, which clears the provider session id at once and queues a task on the mailbox that tears the runtime down only if the one attached is still closed when it runs, so a newer runtime a queued turn started is left alone; a refused queueing, the actor closed or its mailbox full, is caught and noted. `FakeRuntime` gains `closeFor('exit' | 'posture')`, which for `posture` sets `closedReason` and fires `onClosed`, and, once closed for its posture, a `prompt()` that answers as the ACP runtime does: the turn reaching it ends `failed` with the message, not `ambiguous`, and is torn down by `#finishTurn`'s check.
+§3.5's fourth bullet. The session actor passes every start an `onClosed`, which clears the provider session id at once and queues a task on the mailbox that tears the runtime down only if the one attached is still closed when it runs, so a newer runtime a queued turn started is left alone; a refused queueing, the actor closed or its mailbox full, is caught and noted. `FakeRuntime` gains `closeFor('exit' | 'posture')`, which for `posture` sets `closedReason` and fires `onClosed`, and, once closed for its posture, a `prompt()` that answers as the ACP runtime does: the turn reaching it ends `failed` with the message, not `ambiguous`, and is torn down by `#finishTurn`'s check. Since that prompt reached no agent, `#runTurn` reads `runtime.closedReason !== 'posture'` just before `runtime.prompt()` and passes `promptSent && delivered` to `#finishTurn`, so the turn is marked `delivered: false` and left out of the next start's replay (§3.4).
 
 - [ ] **Step 10.1: Write the failing test.**
 
@@ -3631,6 +3741,13 @@ with:
     ]);
     expect(first.closes).toBe(1);
     expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', providerSessionId: null });
+    // Its prompt never reached the agent, so it is marked and left out of the next start's replay.
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([
+      { terminal: 'completed' },
+      { terminal: 'failed', delivered: false },
+    ]);
+    await h.submit('third', 'om_3');
+    expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['first']);
   });
 
   it('closed for its posture, has its provider session cleared when a release tears it down', async () => {
@@ -3639,10 +3756,12 @@ with:
 - [ ] **Step 10.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 ```
 
-Expected: `Test Files  1 failed (1)`, `Tests  2 failed | 74 passed (76)`: the close between turns, `expected 'prov_fake_1' to be null`, as nothing answers `onClosed`; and the refused queueing, `expected [ 'runtime fresh (fake)' ] to include 'closed runtime left for the next turn…'`. The newer runtime left alone passes already, with no task to tear it down (Step 10.6 shows the guard), and so does the prompt that reaches a posture-closed runtime, which the end of its turn tears down since Task 8.
+Expected: `Test Files  1 failed (1)`, `Tests  3 failed | 73 passed (76)`: the close between turns, `expected 'prov_fake_1' to be null`, as nothing answers `onClosed`; the refused queueing, `expected [ 'runtime fresh (fake)' ] to include 'closed runtime left for the next turn…'`; and the prompt that reaches a posture-closed runtime, `expected [ { terminal: 'completed' }, …(1) ] to deeply equal [ { terminal: 'completed' }, …(1) ]`, its `turn_ended` with no `delivered: false`, though it fails with the message and is torn down already, since Task 8. The newer runtime left alone passes already, with no task to tear it down (Step 10.6 shows the guard).
 
 - [ ] **Step 10.3: Answer it.**
 
@@ -3694,9 +3813,66 @@ with:
   /** A runtime that has closed (§3.5) torn down, and the session left cold unless it is held or over. */
 ```
 
+In `src/core/session-actor.ts`, replace:
+
+```ts
+    let promptSent = false;
+    let sawEvent = false;
+```
+
+with:
+
+```ts
+    let promptSent = false;
+    // False for a runtime closed for its posture, whose prompt() sends nothing (§3.2, §3.4).
+    let delivered = true;
+    let sawEvent = false;
+```
+
+In `src/core/session-actor.ts`, replace:
+
+```ts
+      let terminal: TurnTerminal | undefined;
+      for await (const event of runtime.prompt(req.input)) {
+```
+
+with:
+
+```ts
+      let terminal: TurnTerminal | undefined;
+      delivered = runtime.closedReason !== 'posture';
+      for await (const event of runtime.prompt(req.input)) {
+```
+
+In `src/core/session-actor.ts`, replace:
+
+```ts
+      await this.#finishTurn(turnId, generation, outcome, terminal === undefined, promptSent);
+```
+
+with:
+
+```ts
+      await this.#finishTurn(turnId, generation, outcome, terminal === undefined, promptSent && delivered);
+```
+
+In `src/core/session-actor.ts`, replace:
+
+```ts
+      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous', promptSent);
+```
+
+with:
+
+```ts
+      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous', promptSent && delivered);
+```
+
 - [ ] **Step 10.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/session-actor.test.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
@@ -3707,8 +3883,10 @@ Expected: `Test Files  1 passed (1)`, `Tests  76 passed (76)`; the typecheck is 
 - [ ] **Step 10.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/helpers/driver.ts tests/session-actor.test.ts src/core/session-actor.ts
-git commit -m "Tear a session's runtime down as soon as its driver closes it for its posture, and leave a newer runtime alone"
+git commit -m "Tear a session's runtime down as soon as its driver closes it for its posture, leave a newer runtime alone, and leave a prompt it never sent out of a later replay"
 ```
 
 - [ ] **Step 10.6: Check the task leaves a newer runtime alone.** With `const stillClosed = this.#runtime?.closed === true;` in `src/core/session-actor.ts` replaced by `const stillClosed = this.#runtime !== undefined;`, so that the task tears down whatever runtime is attached, `npx vitest run tests/session-actor.test.ts` gives `Test Files  1 failed (1)`, `Tests  1 failed | 75 passed (76)`: the newer runtime, `expected 1 to be +0 // Object.is equality`, torn down by the task. Undo it with `git checkout src/core/session-actor.ts`.
@@ -3777,6 +3955,8 @@ with:
 - [ ] **Step 11.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/kanban-classify.test.ts tests/kanban-dispatch-failure.test.ts
 ```
 
@@ -3804,6 +3984,8 @@ with:
 - [ ] **Step 11.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/kanban-classify.test.ts tests/kanban-dispatch-failure.test.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
@@ -3814,6 +3996,8 @@ Expected: `Test Files  2 passed (2)`, `Tests  95 passed (95)`; the typecheck is 
 - [ ] **Step 11.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/kanban-classify.test.ts tests/kanban-dispatch-failure.test.ts src/kanban/classify.ts
 git commit -m "Block a board run refused for its agent's approval posture at once, rather than retry it"
 ```
@@ -3939,6 +4123,8 @@ with:
 - [ ] **Step 12.2: Run it and see it fail.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/docs-supervision.test.ts tests/docs-traex.test.ts
 ```
 
@@ -4122,6 +4308,8 @@ and so do its cron fires, which only an unsupervised TRAE CLI role can have. A r
 - [ ] **Step 12.4: Run it and see it pass, then everything.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx vitest run tests/docs-supervision.test.ts tests/docs-traex.test.ts tests/docs-configuration.test.ts
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
@@ -4132,6 +4320,8 @@ Expected: `Test Files  3 passed (3)`, `Tests  22 passed (22)`; the typecheck is 
 - [ ] **Step 12.5: Commit.**
 
 ```bash
+export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 git add tests/docs-supervision.test.ts tests/docs-traex.test.ts README.md docs/configuration.md docs/kanban-guide.md
 git commit -m "Say in the docs that an ACP agent's approvals are checked at every start of its session, and that an unsupervised TRAE CLI role can have cron jobs"
 ```
@@ -4144,13 +4334,14 @@ git commit -m "Say in the docs that an ACP agent's approvals are checked at ever
 
 ```bash
 export PATH=~/.nvm/versions/node/v22.15.0/bin:$PATH
+cd /Users/x/Develop/manus/prime-gateway-wt3
 npx tsc --noEmit -p .
 npx vitest run --project unit --maxWorkers=4
 npx vitest run --project e2e --maxWorkers=2
 git status --short
 ```
 
-Expected: the typecheck is clean; unit `Tests  4034 passed (4034)`, 32 more than the baseline; e2e `Tests  276 passed (276)`, 25 more; `git status` shows only `?? node_modules`. Check the branch's text too: `git diff c4891aa | grep '^+' | grep -c "$(printf '\342\200\224')"` (the long dash) and `git diff c4891aa | grep '^+' | grep -ic 'p''gw'` both print `0`.
+Expected: the typecheck is clean; unit `Tests  4034 passed (4034)`, 32 more than the baseline; e2e `Tests  277 passed (277)`, 26 more; `git status` shows only `?? node_modules`. Check the branch's text too: `git diff c4891aa | grep '^+' | grep -c "$(printf '\342\200\224')"` (the long dash) and `git diff c4891aa | grep '^+' | grep -ic 'p''gw'` both print `0`.
 
 - [ ] **Step 13.2: The real TRAE CLI check (for the controller, by hand; not in a throwaway copy, and not by an agent working this plan).**
 
@@ -4178,9 +4369,9 @@ Put this in the merge's release note (the commit or the announcement that ships 
 - [ ] **Step 13.4: What the final review looks at.**
 
 - **The rule** (`src/driver/acp/posture.ts`): the five rows of §3.1's table; a category-`mode` select over an id-`mode` one, over `modes.currentModeId`, booleans ignored; every message beginning `approval posture mismatch:`, its mode masked, cut to 80 and quoted.
-- **The check** (`src/driver/acp/driver.ts`): before any prompt on every new session, a refused resume's fresh one included; the probe before a resume or a load, with `{cwd, mcpServers: []}` only, closed within `probeCloseMs`, never falling through; a resume's own mode checked; no probe without `close`; no replay for an unsupervised role on any path; the stderr tail masked.
+- **The check** (`src/driver/acp/driver.ts`): before any prompt on every new session, a refused resume's fresh one included; the probe before a resume or a load, with `{cwd, mcpServers: []}` only, closed within `probeCloseMs`, never falling through; a resume's own mode checked; a probe whose close is refused, unanswered or whose process dies failing the start; no probe without `close`; no replay for an unsupervised role on any path; the whole message of a failed start masked, the inner message as well as the stderr tail.
 - **The watch**: the session-id filter before the mode, the mode before the open-turn check; `closedReason` and `#closed` set before anything else; `SIGKILL` at once, no `session/close` then or at `close()`; `prompt()` on a posture-closed runtime sending nothing; replay's mismatch failing the start; `onClosed` called once, a throw caught.
-- **The actor** (`src/core/session-actor.ts`): the checks at the top of `#runTurn` and the end of `#finishTurn`, never in `#ensureRuntime`; `#teardownRuntime` clearing the provider id for `posture` on every path; the `onClosed` task guarded by `this.#runtime?.closed`, its rejection caught; `delivered: false` on every turn ended unsent, and `#replayInputs` skipping them; `presence` not live for a closed runtime.
+- **The actor** (`src/core/session-actor.ts`): the checks at the top of `#runTurn` and the end of `#finishTurn`, never in `#ensureRuntime`; `#teardownRuntime` clearing the provider id for `posture` on every path; the `onClosed` task guarded by `this.#runtime?.closed`, its rejection caught; `delivered: false` on every turn ended unsent, a prompt to a posture-closed runtime included, and `#replayInputs` skipping them; `presence` not live for a closed runtime.
 - **The drivers' `closed`**: the ACP runtime's `#closed || #exit !== undefined`, the CLI runtime's `#closed` only.
 - **Configuration and the board**: `requireSupervisionMatch` still requiring the declaration on `structured-cli`; the phrase in `TERMINAL_PROVIDER`.
 - **The tests**: the mutation checks of Steps 1.6, 3.6, 4.6, 6.6, 8.6, 9.6 and 10.6 still fail as stated; every test of §7 present.
