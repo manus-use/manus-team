@@ -211,7 +211,8 @@ approvals`; set `agent.unsupervised: true` to accept that, or turn the agent's a
 own configuration. A role that sets it on `acp` is refused unless its agent reports one of those
 two modes. A resumed session is checked by a short session of the agent's own, made and closed
 first (about 4 s for TRAE CLI); an agent that cannot close one resumes unchecked for a supervised
-role, and is refused for an unsupervised one. Such a role's new session is never given its earlier
+role, and is refused for an unsupervised one.
+An unsupervised role's new session is never given its earlier
 prompts again. A session that leaves approvals while it runs is stopped at once, its turn failed
 with why, and the next message starts a new session.
 

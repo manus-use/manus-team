@@ -43,7 +43,7 @@
  *   FAKE_AGENT_RESUMED_MODE  a mode `session/resume` and `session/load`
  *               answer with, as `session/new` does; none when unset
  *   FAKE_AGENT_RESUME_NULL  `yes` answers `session/resume` and `session/load`
- *               with a `null` result, which the protocol allows
+ *               with a `null` result, which some agents send
  *   FAKE_AGENT_NEW  `refuse` answers every `session/new` with an error; `die`
  *               exits, unanswered, on it. Unset, it is answered as above
  *   FAKE_AGENT_MODE_UPDATE  an unprompted `config_option_update` to
