@@ -44,6 +44,8 @@
  *               answer with, as `session/new` does; none when unset
  *   FAKE_AGENT_RESUME_NULL  `yes` answers `session/resume` and `session/load`
  *               with a `null` result, which the protocol allows
+ *   FAKE_AGENT_NEW  `refuse` answers every `session/new` with an error; `die`
+ *               exits, unanswered, on it. Unset, it is answered as above
  *   FAKE_AGENT_MODE_UPDATE  an unprompted `config_option_update` to
  *               FAKE_AGENT_UPDATE_TO (`bypass_permissions`): `turn` during a
  *               basic turn, after its first update; `between` 50 ms after a
@@ -72,6 +74,7 @@ const REPORTED_MODE = process.env['FAKE_AGENT_REPORTED_MODE'] ?? 'none';
 const CLOSE = process.env['FAKE_AGENT_CLOSE'];
 const RESUMED_MODE = process.env['FAKE_AGENT_RESUMED_MODE'] ?? 'none';
 const RESUME_NULL = process.env['FAKE_AGENT_RESUME_NULL'] === 'yes';
+const NEW = process.env['FAKE_AGENT_NEW'];
 const MODE_UPDATE = process.env['FAKE_AGENT_MODE_UPDATE'];
 const UPDATE_TO = process.env['FAKE_AGENT_UPDATE_TO'] ?? 'bypass_permissions';
 /** The session being served: a new one's, or the one resumed or loaded. */
@@ -346,6 +349,11 @@ async function handle(message) {
 
     case 'session/new':
       record({ method, cwd: params.cwd, ...sessionFields(params) });
+      if (NEW === 'die') process.exit(3);
+      if (NEW === 'refuse') {
+        failure(id, 'cannot make a session');
+        return;
+      }
       made += 1;
       current = made === 1 ? SESSION_ID : `${SESSION_ID}_${made}`;
       if (MODE_UPDATE === 'start') switchMode(current);

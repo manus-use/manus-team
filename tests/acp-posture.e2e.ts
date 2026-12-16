@@ -231,6 +231,22 @@ describe('ACP posture: a resumed or loaded session', () => {
     expect(a.log()).toEqual(PROBE(a.cwd));
   });
 
+  it("fails the start when the probe's session/new is refused, and sends no resume", async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_NEW: 'refuse' });
+    await expect(a.driver.start({ cwd: a.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      /^ACP session failed to start: .*cannot make a session/,
+    );
+    expect(a.log()).toEqual([{ method: 'session/new', cwd: a.cwd }]);
+  });
+
+  it("fails the start when the process exits before the probe's session/new answers, and sends no resume", async () => {
+    const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_NEW: 'die' });
+    await expect(a.driver.start({ cwd: a.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(
+      'ACP session failed to start: ACP connection closed',
+    );
+    expect(a.log()).toEqual([{ method: 'session/new', cwd: a.cwd }]);
+  });
+
   it('resumes a supervised role unchecked when the agent offers no session/close, saying so, and refuses an unsupervised one', async () => {
     const a = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_REPORTED_MODE: 'default' });
     const s = await started(a, { providerSessionId: 'sess_prior' });
