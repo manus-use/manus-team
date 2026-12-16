@@ -386,11 +386,13 @@ export class SessionActor {
 
       setTurnState(this.#db, this.sessionId, turnId, 'running');
       promptSent = true;
-      // The prompt reaches the runtime here: the waker counts its wake delivered (wake spec §5.5).
-      this.#callback('onPrompted', () => req.onPrompted?.());
+      // A runtime closed for its posture sends nothing (the ACP supervision spec §3.5).
+      delivered = runtime.closedReason !== 'posture';
+      // The prompt reaches the runtime here: the waker counts its wake delivered
+      // (wake spec §5.5), and only when the runtime will send it on.
+      if (delivered) this.#callback('onPrompted', () => req.onPrompted?.());
 
       let terminal: TurnTerminal | undefined;
-      delivered = runtime.closedReason !== 'posture';
       for await (const event of runtime.prompt(req.input)) {
         sawEvent = true;
         const seen = await this.#onDriverEvent(event, turnId, generation);

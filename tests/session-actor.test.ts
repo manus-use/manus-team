@@ -1068,6 +1068,25 @@ describe('a runtime that has closed', () => {
     expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['first']);
   });
 
+  it('closed for its posture just before its prompt, does not count the prompt as delivered to a waker', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    let prompted = 0;
+    const terminal = await h.actor.submit({
+      messageId: 'om_2',
+      appId: KEY.appId,
+      input: { text: 'second', paths: [] },
+      onTurn: () => first.closeFor('posture'),
+      onPrompted: () => (prompted += 1),
+    });
+    expect(terminal).toBe('failed');
+    expect(prompted).toBe(0);
+    // A turn whose prompt does reach the agent is counted.
+    await h.actor.submit({ messageId: 'om_3', appId: KEY.appId, input: { text: 'third', paths: [] }, onPrompted: () => (prompted += 1) });
+    expect(prompted).toBe(1);
+  });
+
   it('closed for its posture, has its provider session cleared when a release tears it down', async () => {
     const h = harness();
     await h.submit();
