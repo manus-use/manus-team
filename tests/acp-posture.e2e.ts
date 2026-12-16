@@ -172,6 +172,19 @@ describe('ACP posture: a resumed or loaded session', () => {
     expect(a.log()).toEqual([...PROBE(a.cwd), { method: 'session/load', sessionId: 'sess_prior' }]);
   });
 
+  it("resumes or loads with the probe's mode when the agent answers with null", async () => {
+    const resume = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_RESUME_NULL: 'yes' });
+    const s = await started(resume, { providerSessionId: 'sess_prior' });
+    expect(s.result).toEqual({ providerSessionId: 'sess_prior', mode: 'resumed', agentMode: 'default' });
+    expect(resume.log()).toEqual([...PROBE(resume.cwd), { method: 'session/resume', sessionId: 'sess_prior' }]);
+    const load = agent({ FAKE_AGENT_MODE: 'load', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: 'default', FAKE_AGENT_RESUME_NULL: 'yes' });
+    expect((await started(load, { providerSessionId: 'sess_prior' })).result).toEqual({
+      providerSessionId: 'sess_prior',
+      mode: 'resumed',
+      agentMode: 'default',
+    });
+  });
+
   it("refuses the resume when the probe's mode does not match, and sends no resume", async () => {
     const bypass = agent({ FAKE_AGENT_MODE: 'resume', FAKE_AGENT_CLOSE: 'yes', FAKE_AGENT_REPORTED_MODE: BYPASS });
     await expect(bypass.driver.start({ cwd: bypass.cwd, providerSessionId: 'sess_prior' })).rejects.toThrow(

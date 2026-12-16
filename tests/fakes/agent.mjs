@@ -42,6 +42,8 @@
  *   FAKE_AGENT_STDERR  written to stderr at start-up
  *   FAKE_AGENT_RESUMED_MODE  a mode `session/resume` and `session/load`
  *               answer with, as `session/new` does; none when unset
+ *   FAKE_AGENT_RESUME_NULL  `yes` answers `session/resume` and `session/load`
+ *               with a `null` result, which the protocol allows
  *   FAKE_AGENT_MODE_UPDATE  an unprompted `config_option_update` to
  *               FAKE_AGENT_UPDATE_TO (`bypass_permissions`): `turn` during a
  *               basic turn, after its first update; `between` 50 ms after a
@@ -69,6 +71,7 @@ const SESSION_ID = process.env['FAKE_AGENT_SESSION_ID'] ?? 'sess_fake_1';
 const REPORTED_MODE = process.env['FAKE_AGENT_REPORTED_MODE'] ?? 'none';
 const CLOSE = process.env['FAKE_AGENT_CLOSE'];
 const RESUMED_MODE = process.env['FAKE_AGENT_RESUMED_MODE'] ?? 'none';
+const RESUME_NULL = process.env['FAKE_AGENT_RESUME_NULL'] === 'yes';
 const MODE_UPDATE = process.env['FAKE_AGENT_MODE_UPDATE'];
 const UPDATE_TO = process.env['FAKE_AGENT_UPDATE_TO'] ?? 'bypass_permissions';
 /** The session being served: a new one's, or the one resumed or loaded. */
@@ -358,7 +361,7 @@ async function handle(message) {
         return;
       }
       current = params.sessionId;
-      result(id, modeFields(RESUMED_MODE));
+      result(id, RESUME_NULL ? null : modeFields(RESUMED_MODE));
       return;
 
     case 'session/load':
@@ -369,7 +372,7 @@ async function handle(message) {
         return;
       }
       current = params.sessionId;
-      result(id, modeFields(RESUMED_MODE));
+      result(id, RESUME_NULL ? null : modeFields(RESUMED_MODE));
       return;
 
     case 'session/prompt':

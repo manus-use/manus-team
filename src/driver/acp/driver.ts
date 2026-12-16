@@ -360,10 +360,12 @@ class AcpRuntime implements AgentRuntime {
       if (canClose) probed = await this.#probe(conn, config, opts.cwd);
       else if (config.unsupervised === true) throw new Error(NO_PROBE_REFUSAL);
       else unchecked = { detail: UNCHECKED_RESUME };
-      // The mode a resume or load answers with, if any, is checked too.
-      const resumed = (answer: ModeSource, id: string): StartResult => {
+      // The mode a resume or load answers with, if any, is checked too. An
+      // agent may answer either with a null result, which carries no mode.
+      const resumed = (answer: ModeSource | null, id: string): StartResult => {
         this.#sessionId = id;
-        return { providerSessionId: id, mode: 'resumed', ...unchecked, ...this.#checkPosture(config, reportedMode(answer) ?? probed) };
+        const reported = reportedMode(answer ?? {}) ?? probed;
+        return { providerSessionId: id, mode: 'resumed', ...unchecked, ...this.#checkPosture(config, reported) };
       };
       if (canResume) {
         const answer = await answerTo(
