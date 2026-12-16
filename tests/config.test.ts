@@ -496,13 +496,11 @@ describe('loadConfig: which driver, and on what terms', () => {
     );
   });
 
-  it('refuses an acknowledgement next to a driver that does ask', () => {
-    // Harmless in effect and dangerous as a document: it describes a system that is
-    // not the one running, which is how a config comes to be trusted for something
-    // it never said.
-    expect(() => load({}, yamlFile({ agent: { unsupervised: true } }))).toThrow(
-      /has no meaning for the acp driver/,
-    );
+  it('accepts an acknowledgement on the acp driver, whose agent is checked when its session starts', () => {
+    // Whether an ACP agent asks is its own configuration's: the driver checks the
+    // declaration against the mode the agent reports (the ACP supervision spec §4).
+    expect(load({}, yamlFile({ agent: { unsupervised: true } })).agent).toMatchObject({ driver: 'acp', unsupervised: true });
+    expect(load({ MT_AGENT_UNSUPERVISED: '1' }).agent).toMatchObject({ driver: 'acp', unsupervised: true });
   });
 
   it('lets the environment turn supervision back on over a file that gave it up', () => {

@@ -74,10 +74,11 @@ describe('the README and the guide', () => {
     expect(guide).toContain("appear in its working directory as `.trae/skills/mt-<role>-<skill>-<hash>/`\nwhile it runs");
   });
 
-  it("speaks of a traex role's board runs only, and gives mt role check's own words for its imported skill", () => {
+  it("speaks of a traex role's board runs and an unsupervised one's cron fires, and gives mt role check's own words for its imported skill", () => {
     const guide = section('docs/kanban-guide.md', '## 7. Follow-ups an agent creates');
-    expect(guide).not.toMatch(/cron fires[^.]*TRAE CLI/);
-    expect(guide).toContain("A TRAE CLI role's board runs get it in their session's skills");
+    expect(guide).toContain(
+      "A TRAE CLI role's board runs get it in their session's skills,\nand so do its cron fires, which only an unsupervised TRAE CLI role can have.",
+    );
     expect(guide).toContain('`mt-kanban (imported, from /Users/you/.agents/skills/mt-kanban)`');
   });
 

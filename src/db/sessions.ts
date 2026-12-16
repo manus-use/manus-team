@@ -102,6 +102,18 @@ export function observeProviderSessionId(db: Db, id: string, providerSessionId: 
 }
 
 /**
+ * Forget the provider session id (the ACP supervision spec §3.5): for a session
+ * whose agent left approvals while it ran, so that the next start makes a new
+ * session, checked, rather than resume that one, which may keep the mode it
+ * switched to. Synchronous, so it is recorded the moment it is known.
+ */
+export function clearProviderSessionId(db: Db, id: string): void {
+  txImmediate(db, (d) => {
+    d.prepare('UPDATE sessions SET provider_session_id = NULL WHERE id = ?').run(id);
+  });
+}
+
+/**
  * Bump the generation and return the new value.
  *
  * The generation is a fencing token: it is bumped BEFORE teardown, so any

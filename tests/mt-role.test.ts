@@ -581,6 +581,21 @@ describe('mt role check', () => {
     ]);
   });
 
+  it("says, a line a role, whether its agent asks before it acts, and that an acp agent's posture is checked at each start", async () => {
+    fx = mtFixture();
+    roleDir('careful', ACP_AGENT);
+    roleDir('trae', 'agent:\n  driver: acp\n  command: traex\n  args: [acp, serve]\n  unsupervised: true\n');
+    const r = await fx.run(['role', 'check']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out.split('\n').filter((l) => l.startsWith('supervision: '))).toEqual([
+      'supervision: role careful is supervised: its agent asks before it acts, with approval cards; ' +
+        "its agent's approval posture is checked at each start of its session",
+      'supervision: role default is unsupervised (agent.unsupervised): its agent acts without approval cards',
+      'supervision: role trae is unsupervised (agent.unsupervised): its agent acts without approval cards; ' +
+        "its agent's approval posture is checked at each start of its session",
+    ]);
+  });
+
   it('says, a line a role, whether its runs get role.md and skills as a native agent package', async () => {
     fx = mtFixture();
     roleDir('implementer', 'agent:\n  driver: structured-cli\n  command: bytesec\n  args: [run]\n  unsupervised: true\n');

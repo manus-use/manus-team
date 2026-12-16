@@ -30,6 +30,34 @@
  *               for another session
  *   bad-init    reject `initialize`, having written to stderr first
  *
+ * Beside the mode, for the approval posture (the ACP supervision spec §7):
+ *
+ *   FAKE_AGENT_REPORTED_MODE  the mode each `session/new` reports, as a `mode`
+ *               config option and as `modes`: none when unset or `none`
+ *   FAKE_AGENT_CLOSE  `yes` advertises `sessionCapabilities.close`; `refuse`
+ *               advertises it and answers `session/close` with an error;
+ *               `silent` advertises it and never answers; `die` advertises
+ *               it and exits, unanswered, on `session/close`. Unset, it is not
+ *               advertised, and `session/close` is still answered
+ *   FAKE_AGENT_STDERR  written to stderr at start-up
+ *   FAKE_AGENT_RESUMED_MODE  a mode `session/resume` and `session/load`
+ *               answer with, as `session/new` does; none when unset
+ *   FAKE_AGENT_RESUME_NULL  `yes` answers `session/resume` and `session/load`
+ *               with a `null` result, which some agents send
+ *   FAKE_AGENT_NEW  `refuse` answers every `session/new` with an error; `die`
+ *               exits, unanswered, on it. Unset, it is answered as above
+ *   FAKE_AGENT_MODE_UPDATE  an unprompted `config_option_update` to
+ *               FAKE_AGENT_UPDATE_TO (`bypass_permissions`): `turn` during a
+ *               basic turn, after its first update; `between` 50 ms after a
+ *               basic turn ends; `start` for the session concerned before
+ *               answering `session/new`, `session/resume` or `session/load`.
+ *               With `turn` or `between`, `after-switch` is logged 200 ms
+ *               after the update, and SIGTERM is ignored, so only an
+ *               immediate kill keeps the agent from going on
+ *
+ * Each `session/new` mints its own id: `FAKE_AGENT_SESSION_ID` (`sess_fake_1`)
+ * the first time, then that id with `_2`, `_3` and so on.
+ *
  * Every method it handles is appended to `FAKE_AGENT_LOG` as one JSON line, which
  * is how a test observes what the driver actually called -- including the replayed
  * prompts, whose output the driver deliberately discards. A session's `_meta` and
@@ -42,8 +70,21 @@ import { createInterface } from 'node:readline';
 const MODE = process.env['FAKE_AGENT_MODE'] ?? 'basic';
 const LOG = process.env['FAKE_AGENT_LOG'];
 const SESSION_ID = process.env['FAKE_AGENT_SESSION_ID'] ?? 'sess_fake_1';
+const REPORTED_MODE = process.env['FAKE_AGENT_REPORTED_MODE'] ?? 'none';
+const CLOSE = process.env['FAKE_AGENT_CLOSE'];
+const RESUMED_MODE = process.env['FAKE_AGENT_RESUMED_MODE'] ?? 'none';
+const RESUME_NULL = process.env['FAKE_AGENT_RESUME_NULL'] === 'yes';
+const NEW = process.env['FAKE_AGENT_NEW'];
+const MODE_UPDATE = process.env['FAKE_AGENT_MODE_UPDATE'];
+const UPDATE_TO = process.env['FAKE_AGENT_UPDATE_TO'] ?? 'bypass_permissions';
 /** The session being served: a new one's, or the one resumed or loaded. */
 let current = SESSION_ID;
+/** How many sessions `session/new` has made, so each gets its own id. */
+let made = 0;
+
+if (process.env['FAKE_AGENT_STDERR'] !== undefined) process.stderr.write(`${process.env['FAKE_AGENT_STDERR']}\n`);
+// An agent acting without approvals need not stop when asked: only SIGKILL stops this one.
+if (MODE_UPDATE === 'turn' || MODE_UPDATE === 'between') process.on('SIGTERM', () => record({ method: 'sigterm' }));
 
 /** Set while a prompt is in flight, so `session/cancel` has something to answer. */
 let pendingPrompt = null;
@@ -92,7 +133,39 @@ function update(update) {
   notify('session/update', { sessionId: current, update });
 }
 
+/** The unprompted mode update, for `sessionId`, as TRAE CLI announces a mode change. */
+function switchMode(sessionId) {
+  notify('session/update', {
+    sessionId,
+    update: {
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: UPDATE_TO, options: [{ value: UPDATE_TO, name: UPDATE_TO }] },
+      ],
+    },
+  });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A mode as a session's response gives it: a `mode` config option and `modes`, or nothing for none. */
+function modeFields(mode) {
+  if (mode === 'none') return {};
+  return {
+    modes: { currentModeId: mode, availableModes: [{ id: mode, name: mode }] },
+    configOptions: [
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: mode, name: mode }] },
+    ],
+  };
+}
+
 function capabilities() {
+  const caps = modeCapabilities();
+  if (CLOSE === undefined) return caps;
+  return { ...caps, sessionCapabilities: { ...(caps.sessionCapabilities ?? {}), close: {} } };
+}
+
+function modeCapabilities() {
   switch (MODE) {
     case 'resume':
       // The shape the driver probes for: `sessionCapabilities.resume != null`.
@@ -211,6 +284,11 @@ async function runPrompt(id, params) {
 
     default:
       update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
+      if (MODE_UPDATE === 'turn') {
+        switchMode(current);
+        await sleep(200);
+        record({ method: 'after-switch' });
+      }
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello ' } });
       update({
         sessionUpdate: 'tool_call',
@@ -229,6 +307,12 @@ async function runPrompt(id, params) {
       });
       pendingPrompt = null;
       result(id, { stopReason: 'end_turn' });
+      if (MODE_UPDATE === 'between') {
+        setTimeout(() => {
+          switchMode(current);
+          setTimeout(() => record({ method: 'after-switch' }), 200);
+        }, 50);
+      }
       return;
   }
 }
@@ -265,29 +349,38 @@ async function handle(message) {
 
     case 'session/new':
       record({ method, cwd: params.cwd, ...sessionFields(params) });
-      current = SESSION_ID;
-      result(id, { sessionId: SESSION_ID });
+      if (NEW === 'die') process.exit(3);
+      if (NEW === 'refuse') {
+        failure(id, 'cannot make a session');
+        return;
+      }
+      made += 1;
+      current = made === 1 ? SESSION_ID : `${SESSION_ID}_${made}`;
+      if (MODE_UPDATE === 'start') switchMode(current);
+      result(id, { sessionId: current, ...modeFields(REPORTED_MODE) });
       return;
 
     case 'session/resume':
       record({ method, sessionId: params.sessionId, ...sessionFields(params) });
+      if (MODE_UPDATE === 'start') switchMode(params.sessionId);
       if (MODE === 'die-on-resume') process.exit(3);
       if (MODE === 'refuse-resume' || MODE === 'refuse-resume-only') {
         failure(id, 'Internal error');
         return;
       }
       current = params.sessionId;
-      result(id, {});
+      result(id, RESUME_NULL ? null : modeFields(RESUMED_MODE));
       return;
 
     case 'session/load':
       record({ method, sessionId: params.sessionId, ...sessionFields(params) });
+      if (MODE_UPDATE === 'start') switchMode(params.sessionId);
       if (MODE === 'refuse-resume') {
         failure(id, 'Resource not found', { details: 'no thread ses_from_another_agent' });
         return;
       }
       current = params.sessionId;
-      result(id, {});
+      result(id, RESUME_NULL ? null : modeFields(RESUMED_MODE));
       return;
 
     case 'session/prompt':
@@ -304,7 +397,13 @@ async function handle(message) {
       return;
 
     case 'session/close':
-      record({ method });
+      record({ method, sessionId: params.sessionId });
+      if (CLOSE === 'silent') return;
+      if (CLOSE === 'die') process.exit(3);
+      if (CLOSE === 'refuse') {
+        failure(id, 'cannot close');
+        return;
+      }
       result(id, {});
       return;
 

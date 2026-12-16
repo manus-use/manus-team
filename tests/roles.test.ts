@@ -107,6 +107,11 @@ describe('loadRoleDir: config.yaml', () => {
     expect(() => load('r')).toThrow(/has no way to ask for permission/);
   });
 
+  it('accepts agent.unsupervised on an acp role, whose agent is checked when its session starts', () => {
+    role('trae', 'agent:\n  driver: acp\n  command: traex\n  args: [acp, serve]\n  unsupervised: true\n');
+    expect(load('trae').role.agent).toMatchObject({ driver: 'acp', unsupervised: true });
+  });
+
   it('reads agent.native, which only a role directory has', () => {
     role('plain', AGENT);
     role('injected', `${AGENT}  native: false\n`);

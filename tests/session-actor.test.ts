@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_MAILBOX_DEPTH,
   MailboxFull,
+  POSTURE_CLOSED,
   REPLAY_MAX_TURNS,
   SessionActor,
   SessionHeld,
 } from '../src/core/session-actor.js';
 import { approvalNonce } from '../src/core/ids.js';
+import { midSessionRefusal } from '../src/driver/acp/posture.js';
 import { createSession, getSession, observeProviderSessionId, setState } from '../src/db/sessions.js';
 import { bindSession, resolveBinding } from '../src/db/bindings.js';
 import { createTurn, openTurns } from '../src/db/turns.js';
@@ -16,7 +18,7 @@ import type { BindingKey, Event, Principal } from '../src/types.js';
 import { ChannelError } from '../src/channel/types.js';
 import { MASK, addSecrets, clearSecrets } from '../src/secrets.js';
 import { FakeChannel } from './helpers/channel.js';
-import { FakeDriver, type TurnControl } from './helpers/driver.js';
+import { FakeDriver, type FakeRuntime, type TurnControl } from './helpers/driver.js';
 import { ManualClock, settle, testDb, type TestDb } from './helpers/db.js';
 
 const NOW = 1_760_000_000_000;
@@ -184,6 +186,13 @@ describe('a turn that goes well', () => {
     const live = h.events().find((e) => e.type === 'session_state_changed' && (e.payload as { state?: string }).state === 'live');
     expect(live?.payload).toEqual({ state: 'live', mode: 'replayed', driver: 'fake', detail });
     expect(h.notes).toContain(`runtime replayed (fake): ${detail}`);
+  });
+
+  it('writes the mode the agent reported in the start note, quoted', async () => {
+    const h = harness();
+    h.driver.agentMode = 'bypass_permissions';
+    await h.submit();
+    expect(h.notes).toContain('runtime fresh (fake, mode "bypass_permissions")');
   });
 
   it('hands each plan on once it is in the log, and a hook that throws does not touch the turn', async () => {
@@ -407,6 +416,8 @@ describe('idempotency and ordering', () => {
     setState(h.db.db, 's_1', 'quarantined', NOW);
     await expect(h.submit()).rejects.toBeInstanceOf(SessionHeld);
     expect(h.driver.starts).toHaveLength(0);
+    // Never sent, so never replayed.
+    expect(h.events().find((e) => e.type === 'turn_ended')?.payload).toEqual({ terminal: 'failed', delivered: false });
   });
 
   it('cancels a turn whose generation moved while the runtime was starting', async () => {
@@ -419,7 +430,7 @@ describe('idempotency and ordering', () => {
     expect(await h.submit()).toBe('cancelled');
     expect(h.driver.lastRuntime?.prompts).toHaveLength(0);
     const ended = h.events().find((e) => e.type === 'turn_ended');
-    expect((ended?.payload as { detail?: string }).detail).toContain('superseded');
+    expect(ended?.payload).toEqual({ terminal: 'cancelled', detail: 'superseded before delivery', delivered: false });
   });
 
   it('rejects a submit after close', async () => {
@@ -915,6 +926,174 @@ describe('presence', () => {
     await h.actor.close();
     expect(h.actor.presence).toBe('cold');
   });
+
+  it('is not live while the runtime attached has closed, and status says the session is suspended', async () => {
+    const h = harness();
+    await h.submit();
+    const runtime = h.driver.lastRuntime;
+    if (runtime === undefined) throw new Error('no runtime');
+    runtime.closed = true;
+    expect(h.actor.presence).toBe('cold');
+    expect(h.actor.status().label).toBe('suspended');
+  });
+});
+
+describe('a runtime that has closed', () => {
+  /** The runtime the harness's last start made. */
+  function runtimeOf(h: Harness): FakeRuntime {
+    const runtime = h.driver.lastRuntime;
+    if (runtime === undefined) throw new Error('no runtime');
+    return runtime;
+  }
+
+  it('is torn down before the next message, which is delivered to a new runtime, not superseded', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    first.closed = true;
+    expect(await h.submit('second', 'om_2')).toBe('completed');
+    expect(h.driver.runtimes).toHaveLength(2);
+    expect(first.closes).toBe(1);
+    expect(h.driver.runtimes[1]?.prompts.map((p) => p.text)).toEqual(['second']);
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([{ terminal: 'completed' }, { terminal: 'completed' }]);
+    // A process that died keeps its provider session, which the next start resumes.
+    expect(h.driver.starts[1]?.providerSessionId).toBe('prov_fake_1');
+  });
+
+  it('is torn down at the end of the turn it closed during, leaving the session cold', async () => {
+    const h = harness();
+    h.driver.scripts = [
+      (ctl) => {
+        runtimeOf(h).closed = true;
+        ctl.end('completed');
+      },
+    ];
+    expect(await h.submit()).toBe('completed');
+    expect(runtimeOf(h).closes).toBe(1);
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', generation: 1 });
+    expect(h.actor.presence).toBe('cold');
+  });
+
+  it('closed for its posture, has its provider session cleared when the next message tears it down, so the next start is new', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    expect(getSession(h.db.db, 's_1')?.providerSessionId).toBe('prov_fake_1');
+    Object.assign(runtimeOf(h), { closed: true, closedReason: 'posture' });
+    await h.submit('second', 'om_2');
+    expect(h.driver.starts[1]?.providerSessionId).toBeUndefined();
+    expect(h.notes).toContain('runtime closed for its approval posture: the provider session is dropped, and the next start makes a new session');
+    expect(h.events().filter((e) => e.type === 'session_state_changed').map((e) => e.payload)).toContainEqual({ state: 'cold', reason: POSTURE_CLOSED });
+  });
+
+  it('closed for its posture between turns, is torn down at once by its onClosed task, its provider session cleared', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    first.closeFor('posture');
+    // Cleared at once, before the task runs.
+    expect(getSession(h.db.db, 's_1')?.providerSessionId).toBeNull();
+    await settle();
+    expect(first.closes).toBe(1);
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', generation: 1 });
+    await h.submit('second', 'om_2');
+    expect(h.driver.starts[1]?.providerSessionId).toBeUndefined();
+    expect(h.driver.runtimes[1]?.prompts.map((p) => p.text)).toEqual(['second']);
+  });
+
+  it('leaves alone a newer runtime that a turn queued before its onClosed task started', async () => {
+    const h = harness();
+    h.driver.scripts = [
+      (ctl) => {
+        runtimeOf(h).closeFor('posture');
+        ctl.end('completed');
+      },
+    ];
+    const one = h.submit('one', 'om_1');
+    const two = h.submit('two', 'om_2');
+    await Promise.all([one, two]);
+    await settle();
+    expect(h.driver.runtimes).toHaveLength(2);
+    expect(h.driver.runtimes[0]?.closes).toBe(1);
+    expect(h.driver.runtimes[1]?.closes).toBe(0);
+    expect(h.actor.presence).toBe('live');
+  });
+
+  it('catches a refused queueing of its onClosed task, and the end of the turn tears the runtime down instead', async () => {
+    const h = harness();
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.driver.scripts = [
+      async (ctl) => {
+        await gate;
+        ctl.end('completed');
+      },
+    ];
+    const inFlight: Array<Promise<string>> = [];
+    for (let i = 0; i < MAX_MAILBOX_DEPTH; i += 1) inFlight.push(h.submit(`p${i}`, `om_${i}`));
+    while (h.driver.lastRuntime === undefined) await settle();
+    runtimeOf(h).closeFor('posture');
+    await settle();
+    expect(h.notes).toContain(`closed runtime left for the next turn or the release: session s_1 has ${MAX_MAILBOX_DEPTH} prompts queued; refusing more`);
+    release();
+    await Promise.all(inFlight);
+    expect(h.driver.runtimes[0]?.closes).toBe(1);
+  });
+
+  it('closed for its posture just before its prompt, fails the turn with why, not ambiguous, and is torn down', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    const terminal = await h.actor.submit({
+      messageId: 'om_2',
+      appId: KEY.appId,
+      input: { text: 'second', paths: [] },
+      // Just after the turn is made, past the check at the top of the turn.
+      onTurn: () => first.closeFor('posture'),
+    });
+    expect(terminal).toBe('failed');
+    expect(first.prompts.map((p) => p.text)).toEqual(['first']);
+    expect(h.events().filter((e) => e.type === 'agent_error').map((e) => (e.payload as { message: string }).message)).toEqual([
+      midSessionRefusal('bypass_permissions'),
+    ]);
+    expect(first.closes).toBe(1);
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', providerSessionId: null });
+    // Its prompt never reached the agent, so it is marked and left out of the next start's replay.
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([
+      { terminal: 'completed' },
+      { terminal: 'failed', delivered: false },
+    ]);
+    await h.submit('third', 'om_3');
+    expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['first']);
+  });
+
+  it('closed for its posture just before its prompt, does not count the prompt as delivered to a waker', async () => {
+    const h = harness();
+    await h.submit('first', 'om_1');
+    const first = runtimeOf(h);
+    let prompted = 0;
+    const terminal = await h.actor.submit({
+      messageId: 'om_2',
+      appId: KEY.appId,
+      input: { text: 'second', paths: [] },
+      onTurn: () => first.closeFor('posture'),
+      onPrompted: () => (prompted += 1),
+    });
+    expect(terminal).toBe('failed');
+    expect(prompted).toBe(0);
+    // A turn whose prompt does reach the agent is counted.
+    await h.actor.submit({ messageId: 'om_3', appId: KEY.appId, input: { text: 'third', paths: [] }, onPrompted: () => (prompted += 1) });
+    expect(prompted).toBe(1);
+  });
+
+  it('closed for its posture, has its provider session cleared when a release tears it down', async () => {
+    const h = harness();
+    await h.submit();
+    Object.assign(runtimeOf(h), { closed: true, closedReason: 'posture' });
+    await h.actor.close();
+    expect(getSession(h.db.db, 's_1')).toMatchObject({ state: 'cold', providerSessionId: null });
+  });
 });
 
 describe('status', () => {
@@ -970,6 +1149,47 @@ describe('replay', () => {
 
     expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['first']);
     await revived.close();
+  });
+
+  it('leaves out of a later replay a turn whose prompt never reached the agent, marked so in its turn_ended', async () => {
+    const h = harness();
+    h.driver.failStartWith = new Error('approval posture mismatch: the agent runs without approvals (mode "bypass_permissions")');
+    expect(await h.submit('refused', 'om_1')).toBe('failed');
+    h.driver.failStartWith = undefined;
+    expect(await h.submit('delivered', 'om_2')).toBe('completed');
+    expect(h.driver.starts.at(-1)?.replay).toBeUndefined();
+    expect(h.events().filter((e) => e.type === 'turn_ended').map((e) => e.payload)).toEqual([
+      { terminal: 'failed', delivered: false },
+      { terminal: 'completed' },
+    ]);
+    await h.actor.close();
+
+    const revived = new SessionActor({
+      db: h.db.db,
+      sessionId: 's_1',
+      driver: h.driver,
+      channel: h.channel,
+      key: KEY,
+      target: { chatId: KEY.conversationId, threadId: KEY.threadId },
+      cwd: '/tmp/workspace',
+      clock: h.clock,
+    });
+    await revived.submit({ messageId: 'om_3', appId: KEY.appId, input: { text: 'third', paths: [] } });
+    expect(h.driver.starts.at(-1)?.replay?.map((p) => p.text)).toEqual(['delivered']);
+    await revived.close();
+  });
+
+  it('replays the turns of a log written before the marker, whose turn_ended has none', async () => {
+    const h = harness();
+    const insert = h.db.db.prepare(
+      `INSERT INTO events (session_id, seq, ts, generation, turn_id, type, actor, payload)
+       VALUES (?, ?, ?, 0, ?, ?, ?, jsonb(?))`,
+    );
+    insert.run('s_1', 1, NOW, 't_old', 'turn_submitted', 'user', JSON.stringify({ text: 'old', paths: [] }));
+    insert.run('s_1', 2, NOW, 't_old', 'turn_ended', 'gateway', JSON.stringify({ terminal: 'failed' }));
+    h.db.db.prepare('UPDATE sessions SET last_seq = ? WHERE id = ?').run(2, 's_1');
+    await h.submit('now', 'om_now');
+    expect(h.driver.starts[0]?.replay?.map((p) => p.text)).toEqual(['old']);
   });
 
   it('passes no replay for a session with no history', async () => {

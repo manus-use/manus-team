@@ -57,6 +57,9 @@ const TERMINAL_PROVIDER: readonly RegExp[] = [
   /\bissue with the selected model\b/i,
   /\bmodel identifier is invalid\b/i,
   /\bon-demand throughput isn['’]?t supported\b/i,
+  // An ACP agent whose approvals are not what its role declares (the ACP
+  // supervision spec §5): every start is refused until its configuration is put right.
+  /\bapproval posture mismatch\b/,
 ];
 
 /** Throttling, or a provider that is down for now. */

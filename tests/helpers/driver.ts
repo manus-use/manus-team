@@ -8,6 +8,7 @@ import type {
   StartOptions,
   StartResult,
 } from '../../src/driver/types.js';
+import { midSessionRefusal } from '../../src/driver/acp/posture.js';
 import type { PermissionOption, TurnTerminal } from '../../src/types.js';
 
 /**
@@ -80,13 +81,30 @@ export class FakeRuntime implements AgentRuntime {
   closes = 0;
   /** Set to make the next `prompt()` throw before emitting anything. */
   failPromptWith: unknown = undefined;
+  /** Whether the runtime has closed: set by `close()`, or by a test, as a process that died between turns. */
+  closed = false;
+  closedReason: 'posture' | undefined = undefined;
 
   readonly #driver: FakeDriver;
   readonly #env: Readonly<Record<string, string>> | undefined;
+  readonly #onClosed: ((reason: 'posture') => void) | undefined;
 
-  constructor(driver: FakeDriver, env?: Readonly<Record<string, string>>) {
+  constructor(driver: FakeDriver, env?: Readonly<Record<string, string>>, onClosed?: (reason: 'posture') => void) {
     this.#driver = driver;
     this.#env = env;
+    this.#onClosed = onClosed;
+  }
+
+  /**
+   * Close it from outside, as its driver would: `exit`, as a process that died;
+   * `posture`, as the ACP driver closes a session that left approvals, which
+   * also fires the start's `onClosed`.
+   */
+  closeFor(reason: 'exit' | 'posture'): void {
+    this.closed = true;
+    if (reason === 'exit') return;
+    this.closedReason = 'posture';
+    this.#onClosed?.('posture');
   }
 
   get providerSessionId(): string {
@@ -94,6 +112,14 @@ export class FakeRuntime implements AgentRuntime {
   }
 
   prompt(input: PromptInput): AsyncIterable<DriverEvent> {
+    if (this.closedReason === 'posture') {
+      // As the ACP driver: nothing sent, and the turn failed with why.
+      const closed = new Queue();
+      closed.push({ kind: 'error', message: midSessionRefusal('bypass_permissions'), retryable: false });
+      closed.push({ kind: 'turn-ended', terminal: 'failed' });
+      closed.end();
+      return { [Symbol.asyncIterator]: () => ({ next: () => closed.next() }) };
+    }
     this.prompts.push(input);
 
     const failure = this.failPromptWith;
@@ -146,6 +172,7 @@ export class FakeRuntime implements AgentRuntime {
 
   async close(): Promise<void> {
     this.closes += 1;
+    this.closed = true;
     await this.#driver.onClose?.();
   }
 }
@@ -160,6 +187,8 @@ export class FakeDriver implements Driver {
   mode: StartMode = 'fresh';
   /** The start result's `detail`, when set. */
   detail: string | undefined = undefined;
+  /** The start result's `agentMode`, when set. */
+  agentMode: string | undefined = undefined;
   failStartWith: unknown = undefined;
   /** Runs inside `start`, before the runtime exists. Lets a test move state mid-start. */
   onStart: (() => Promise<void> | void) | undefined = undefined;
@@ -177,10 +206,11 @@ export class FakeDriver implements Driver {
       const err = this.failStartWith;
       throw err instanceof Error ? err : new Error(String(err));
     }
-    const runtime = new FakeRuntime(this, opts.env);
+    const runtime = new FakeRuntime(this, opts.env, opts.onClosed);
     this.runtimes.push(runtime);
     const result: StartResult = { providerSessionId: this.providerSessionId, mode: this.mode };
     if (this.detail !== undefined) result.detail = this.detail;
+    if (this.agentMode !== undefined) result.agentMode = this.agentMode;
     return { runtime, result };
   }
 

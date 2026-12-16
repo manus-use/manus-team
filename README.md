@@ -99,7 +99,10 @@ Bot:   Waking the agent for 1 board update.
 
 - **Lark is the only channel.** Other chat channels are planned, not built.
 - **Two agent drivers.** `acp` (the default) speaks the Agent Client Protocol, for agents such
-  as `claude-agent-acp`, and is the only driver with approval cards. `structured-cli` runs one
+  as `claude-agent-acp`, and is the only driver with approval cards. An ACP agent can be told by
+  its own configuration not to ask, so the gateway checks, at every start of its session, the
+  mode the agent reports against the role's `agent.unsupervised`, and refuses a mismatch with
+  `approval posture mismatch`. `structured-cli` runs one
   process per turn and reads JSON back; it is written for bytesec's `run --format json`, acts
   with no approvals, and needs `agent.unsupervised: true`. Both have been run in real use:
   Claude Code (`claude-agent-acp`) over `acp`, and bytesec over `structured-cli`. The test
@@ -1127,7 +1130,8 @@ The schedule is always quoted: a five-field cron expression (`0 9 * * 1-5`), `ev
 `every day 09:00`, `every monday 09:00`, or a one-off, `in 30m` or `2026-12-01 09:00`. The
 shortest period is 5 minutes. A job runs in its zone (`tz:`, else the gateway's), and keeps
 it. `/cron list`, `/cron show <id>`, `pause`, `resume`, `run` and `remove` act on this chat's
-jobs only. Its role's agent must be unsupervised.
+jobs only. Its role's agent must be unsupervised: a `structured-cli` one, or an `acp` agent that
+runs without approvals, with `agent.unsupervised: true`.
 
 From a terminal, as the operator, with every flag, scripts included:
 

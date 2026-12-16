@@ -3,6 +3,7 @@ import type { Db } from '../db/open.js';
 import { appendEvent, lastSeq, readEvents } from '../db/events.js';
 import {
   bumpGeneration,
+  clearProviderSessionId,
   getSession,
   observeProviderSessionId,
   setExecution,
@@ -68,6 +69,9 @@ import { systemClock } from '../time.js';
 
 /** Prompts replayed when the agent cannot resume natively. See `#replayInputs`. */
 export const REPLAY_MAX_TURNS = 50;
+
+/** Why a session went cold when its runtime was closed for its posture (the ACP supervision spec §3.5). */
+export const POSTURE_CLOSED = 'approval posture mismatch: the agent left approvals while it ran, so the next start makes a new session';
 
 /** Queued prompts per session before submission is refused outright. */
 export const MAX_MAILBOX_DEPTH = 32;
@@ -302,6 +306,11 @@ export class SessionActor {
   }
 
   async #runTurn(req: SubmitRequest): Promise<TurnTerminal> {
+    // A runtime that has closed since the last turn, its process gone or closed
+    // by its driver, is torn down before the turn is made (the ACP supervision
+    // spec §3.5): the turn is then made at the new generation, and starts a new
+    // runtime, rather than be sent to one that cannot take it.
+    if (this.#runtime?.closed === true) await this.#dropClosedRuntime();
     const session = this.#requireSession();
     const idempotencyKey = turnIdempotencyKey(req.appId, req.messageId);
 
@@ -347,6 +356,8 @@ export class SessionActor {
     });
 
     let promptSent = false;
+    // False for a runtime closed for its posture, whose prompt() sends nothing (§3.2, §3.4).
+    let delivered = true;
     let sawEvent = false;
 
     try {
@@ -367,15 +378,19 @@ export class SessionActor {
           actor: 'gateway',
           turnId,
           generation,
-          payload: { terminal: 'cancelled', detail: 'superseded before delivery' },
+          // Never sent, so never replayed (the ACP supervision spec §3.4).
+          payload: { terminal: 'cancelled', detail: 'superseded before delivery', delivered: false },
         });
         return 'cancelled';
       }
 
       setTurnState(this.#db, this.sessionId, turnId, 'running');
       promptSent = true;
-      // The prompt reaches the runtime here: the waker counts its wake delivered (wake spec §5.5).
-      this.#callback('onPrompted', () => req.onPrompted?.());
+      // A runtime closed for its posture sends nothing (the ACP supervision spec §3.5).
+      delivered = runtime.closedReason !== 'posture';
+      // The prompt reaches the runtime here: the waker counts its wake delivered
+      // (wake spec §5.5), and only when the runtime will send it on.
+      if (delivered) this.#callback('onPrompted', () => req.onPrompted?.());
 
       let terminal: TurnTerminal | undefined;
       for await (const event of runtime.prompt(req.input)) {
@@ -388,7 +403,7 @@ export class SessionActor {
       // contracted to emit one, so its absence means the iterator was torn down
       // under us and we do not know whether the work happened.
       const outcome = terminal ?? 'ambiguous';
-      await this.#finishTurn(turnId, generation, outcome, terminal === undefined);
+      await this.#finishTurn(turnId, generation, outcome, terminal === undefined, promptSent && delivered);
       return outcome;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -406,7 +421,7 @@ export class SessionActor {
       // means we cannot tell whether the agent consumed the instruction -- and
       // guessing either way is worse than admitting it.
       const outcome: TurnTerminal = promptSent && !sawEvent ? 'ambiguous' : 'failed';
-      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous');
+      await this.#finishTurn(turnId, generation, outcome, outcome === 'ambiguous', promptSent && delivered);
 
       if (err instanceof SessionHeld || err instanceof MailboxFull) throw err;
       return outcome;
@@ -419,12 +434,16 @@ export class SessionActor {
    * `quarantine` is passed rather than derived from `terminal` so the caller keeps
    * the decision: not every ambiguous terminal has the same cause, and holding a
    * session is a heavy enough consequence to be explicit at the call site.
+   *
+   * `delivered` is whether the prompt was sent: a turn ended without it is
+   * marked `delivered: false`, and left out of a later replay (`#replayInputs`).
    */
   async #finishTurn(
     turnId: string,
     generation: number,
     terminal: TurnTerminal,
     quarantine: boolean,
+    delivered: boolean,
   ): Promise<void> {
     // Anything still blocked belongs to a turn that is over. Left unresolved, the
     // agent waits forever on a decision nobody will now be asked for.
@@ -437,7 +456,7 @@ export class SessionActor {
       actor: 'gateway',
       turnId,
       generation,
-      payload: { terminal },
+      payload: { terminal, ...(delivered ? {} : { delivered: false }) },
     });
 
     if (quarantine) {
@@ -470,6 +489,10 @@ export class SessionActor {
         setState(this.#db, this.sessionId, 'idle', now);
       }
     }
+
+    // A runtime that closed during the turn is torn down now, not at the next
+    // message, and the session left cold (the ACP supervision spec §3.5).
+    if (this.#runtime?.closed === true) await this.#dropClosedRuntime();
   }
 
   // -------------------------------------------------------------------------
@@ -831,7 +854,10 @@ export class SessionActor {
   }
 
   get presence(): RuntimePresence {
-    if (this.#runtime !== undefined) return 'live';
+    const runtime = this.#runtime;
+    // A runtime that has closed is not live (the ACP supervision spec §3.5): the
+    // session is there, its agent is not, and the next message starts one.
+    if (runtime !== undefined) return runtime.closed ? 'cold' : 'live';
     return this.#requireSession().state === 'cold' ? 'cold' : 'absent';
   }
 
@@ -901,6 +927,7 @@ export class SessionActor {
         env: this.#env,
         args: this.#args,
         session: this.#session,
+        onClosed: (reason) => this.#onRuntimeClosed(reason),
       });
       this.#runtime = runtime;
 
@@ -924,8 +951,11 @@ export class SessionActor {
           ...(result.detail === undefined ? {} : { detail: result.detail }),
         },
       });
+      // The mode the agent reported, so that an agent whose no-approval mode is
+      // not one the gateway knows can be seen (the ACP supervision spec §3.1).
+      const agentMode = result.agentMode === undefined ? '' : `, mode ${JSON.stringify(result.agentMode)}`;
       this.#note(
-        `runtime ${result.mode} (${this.#driver.id})` + (result.detail === undefined ? '' : `: ${result.detail}`),
+        `runtime ${result.mode} (${this.#driver.id}${agentMode})` + (result.detail === undefined ? '' : `: ${result.detail}`),
       );
       return runtime;
     } catch (err) {
@@ -949,6 +979,8 @@ export class SessionActor {
     const runtime = this.#runtime;
     if (runtime === undefined) return;
     this.#runtime = undefined;
+    // Read before the close, whichever path tears it down (§3.5).
+    const posture = runtime.closedReason === 'posture';
 
     const generation = bumpGeneration(this.#db, this.sessionId);
     this.#append({
@@ -957,12 +989,61 @@ export class SessionActor {
       generation,
       payload: { generation, reason: 'runtime teardown' },
     });
+    if (posture) this.#forgetPostureSession(generation);
 
     try {
       await runtime.close();
     } catch (err) {
       this.#note(`runtime close failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * A runtime its driver closed itself (the ACP supervision spec §3.5), most
+   * often between turns, where no turn sees it: the provider session id cleared
+   * at once, then a task on the mailbox tears the runtime down, if the one
+   * attached when it runs is still closed: a turn queued before it may already
+   * have started a newer, healthy one. A refused queueing, the actor closed or
+   * its mailbox full, is caught: the next turn's check, or the release, tears
+   * the runtime down instead.
+   */
+  #onRuntimeClosed(reason: 'posture'): void {
+    if (reason === 'posture') clearProviderSessionId(this.#db, this.sessionId);
+    this.#enqueue(async () => {
+      const stillClosed = this.#runtime?.closed === true;
+      if (stillClosed) await this.#dropClosedRuntime();
+    }).catch((err: unknown) => {
+      this.#note(`closed runtime left for the next turn or the release: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
+
+  /** A runtime that has closed (§3.5) torn down, and the session left cold unless it is held or over. */
+  async #dropClosedRuntime(): Promise<void> {
+    await this.#teardownRuntime();
+    const state = this.#requireSession().state;
+    if (state !== 'cold' && state !== 'quarantined' && state !== 'archived' && state !== 'terminated') {
+      setState(this.#db, this.sessionId, 'cold', this.#clock.now());
+    }
+  }
+
+  /**
+   * After a runtime closed for its posture (the ACP supervision spec §3.2,
+   * §3.5): the provider session id cleared, so the next start makes a new,
+   * checked session rather than resume the one that left approvals, and the
+   * reason noted and logged, the session cold unless it is held or over.
+   */
+  #forgetPostureSession(generation: number): void {
+    clearProviderSessionId(this.#db, this.sessionId);
+    this.#note('runtime closed for its approval posture: the provider session is dropped, and the next start makes a new session');
+    const state = this.#requireSession().state;
+    if (state === 'quarantined' || state === 'archived' || state === 'terminated') return;
+    setState(this.#db, this.sessionId, 'cold', this.#clock.now());
+    this.#append({
+      type: 'session_state_changed',
+      actor: 'gateway',
+      generation,
+      payload: { state: 'cold', reason: POSTURE_CLOSED },
+    });
   }
 
   /**
@@ -978,10 +1059,19 @@ export class SessionActor {
    */
   #replayInputs(excludeTurnId?: string): PromptInput[] {
     const events = readEvents(this.#db, this.sessionId, 0, lastSeq(this.#db, this.sessionId));
+    // A turn whose prompt never reached the agent is not replayed as a live one
+    // (the ACP supervision spec §3.4): its turn_ended says `delivered: false`. A
+    // log written before the marker has none, and replays as it did.
+    const undelivered = new Set<string>();
+    for (const event of events) {
+      if (event.type !== 'turn_ended' || event.turnId === null) continue;
+      if ((event.payload as { delivered?: unknown } | null)?.delivered === false) undelivered.add(event.turnId);
+    }
     const inputs: PromptInput[] = [];
     for (const event of events) {
       if (event.type !== 'turn_submitted') continue;
       if (excludeTurnId !== undefined && event.turnId === excludeTurnId) continue;
+      if (event.turnId !== null && undelivered.has(event.turnId)) continue;
       const payload = event.payload as { text?: unknown; paths?: unknown } | null;
       const text = typeof payload?.text === 'string' ? payload.text : '';
       const paths = Array.isArray(payload?.paths)

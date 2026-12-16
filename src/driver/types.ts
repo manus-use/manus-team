@@ -120,6 +120,13 @@ export interface StartOptions {
    * rather than start an agent without them.
    */
   session?: LaunchSession | undefined;
+  /**
+   * Called when the driver closes the runtime itself, with why: `posture`, for
+   * a supervised session whose agent left approvals while it ran (the ACP
+   * supervision spec §3.2, §3.5). How a switch between turns, which reaches no
+   * turn, is acted on at once. Called at most once; a throw is ignored.
+   */
+  onClosed?: ((reason: 'posture') => void) | undefined;
 }
 
 /**
@@ -145,6 +152,12 @@ export interface StartResult {
    * its error code and message.
    */
   detail?: string;
+  /**
+   * The mode the agent reported for the session, as the start note writes it
+   * (the ACP supervision spec §3.1): masked and cut. Absent when it reported
+   * none, or its driver reads none.
+   */
+  agentMode?: string;
 }
 
 /**
@@ -157,6 +170,23 @@ export interface StartResult {
  */
 export interface AgentRuntime {
   readonly providerSessionId: string;
+
+  /**
+   * Whether the runtime can take no more prompts (the ACP supervision spec
+   * §3.5): the session actor then tears it down and starts a new one, rather
+   * than send the next prompt to it. Each driver says when: the ACP runtime once
+   * `close()` has begun or its process has exited; the CLI runtime, whose
+   * process lives for one turn, only once `close()` has been called.
+   */
+  readonly closed: boolean;
+
+  /**
+   * Why the driver closed the runtime itself, when it did: `posture` for a
+   * session whose agent left approvals while it ran (§3.2). The session actor
+   * then clears the session's provider session id, so the next start makes a
+   * new session rather than resuming that one.
+   */
+  readonly closedReason?: 'posture' | undefined;
 
   /**
    * Send a prompt and stream the results.

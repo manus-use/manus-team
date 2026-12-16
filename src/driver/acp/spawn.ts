@@ -40,8 +40,13 @@ export interface SpawnedAgent {
    * like the explanation for a failure that happened minutes later.
    */
   stderrBytes(): number;
-  /** Idempotent. SIGTERM, then SIGKILL after a grace period. */
-  kill(): Promise<void>;
+  /**
+   * Idempotent. SIGTERM, then SIGKILL after a grace period; with `immediate`,
+   * SIGKILL at once, also over a graceful kill already under way: for an agent
+   * that left approvals, which need not stop when asked (the ACP supervision
+   * spec §3.2).
+   */
+  kill(opts?: { immediate?: boolean }): Promise<void>;
 }
 
 const STDERR_TAIL_BYTES = 8192;
@@ -87,13 +92,15 @@ export function spawnAgent(opts: SpawnOptions): SpawnedAgent {
   );
 
   let killing: Promise<void> | undefined;
-  const kill = (): Promise<void> => {
+  const kill = (opts: { immediate?: boolean } = {}): Promise<void> => {
+    const gone = child.exitCode !== null || child.signalCode !== null;
+    if (opts.immediate === true && !gone) child.kill('SIGKILL');
     // Idempotent by memoization. Teardown is reached from several paths --
     // explicit close, connection loss, boot reconciliation -- and each of them
     // must be safe to call after the others.
     killing ??= (async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.kill('SIGTERM');
+      if (gone) return;
+      if (opts.immediate !== true) child.kill('SIGTERM');
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
       }, KILL_GRACE_MS);

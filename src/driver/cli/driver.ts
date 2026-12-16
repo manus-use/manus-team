@@ -671,6 +671,15 @@ class CliRuntime implements AgentRuntime {
   }
 
   /**
+   * Closed only once `close()` has been called (the ACP supervision spec §3.5):
+   * the end of a turn's process does not close the runtime, which keeps the
+   * session's history for the next turn.
+   */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  /**
    * What the first turn will do: continue a provider session (`resumed`), carry
    * the history as a transcript (`replayed`), or neither. Nothing is spawned
    * yet, so `resumed` is an intent; each turn reports what it actually did with

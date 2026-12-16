@@ -106,6 +106,21 @@ describe('Dispatcher: a run that fails is classified (spec §8.1)', () => {
     expect(getTask(h.t.db, task.taskId)).toMatchObject({ phase: 'blocked', blockKind: 'gave_up', consecutiveFailures: 3 });
   });
 
+  it("blocks at once as capability, not retried, a run whose agent's approval posture is not its role's", async () => {
+    const h = harness();
+    const task = h.create({ workspace: 'web' });
+    const refused =
+      'ACP session failed to start: approval posture mismatch: the agent runs without approvals (mode "bypass_permissions"); ' +
+      "set agent.unsupervised: true to accept that, or turn its approvals on in the agent's own configuration";
+    h.driver('implementer').failStartWith = new Error(refused);
+
+    h.dispatcher.pass();
+    await h.dispatcher.idle();
+
+    expect(runsOf(h.t.db, task.taskId).map((r) => [r.outcome, r.error])).toEqual([['terminal_provider', refused]]);
+    expect(getTask(h.t.db, task.taskId)).toMatchObject({ phase: 'blocked', blockKind: 'capability', blockReason: refused });
+  });
+
   it('records why a runtime would not start, as an ordinary failure', async () => {
     const h = harness();
     const task = h.create({ workspace: 'web' });

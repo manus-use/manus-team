@@ -112,12 +112,14 @@ describe("a chat turn's shell and a fire's", () => {
     expect((await fx.run(['role', 'list'], { env: CHAT_TURN })).out).toMatch(/^default\s+acp\s+agent: block/m);
   });
 
-  it('read no .env: MT_AGENT_UNSUPERVISED only there fails a check at a terminal that passes in an agent shell', async () => {
-    fx = mtFixture((ws) => [`workspace: ${ws}`, 'agent:', '  driver: acp', '  command: bytesec', ''].join('\n'));
+  it('read no .env: MT_AGENT_UNSUPERVISED only there passes a check at a terminal that fails in an agent shell', async () => {
+    fx = mtFixture((ws) => [`workspace: ${ws}`, 'agent:', '  driver: structured-cli', '  command: bytesec', ''].join('\n'));
     envFile(fx.home, 'MT_AGENT_UNSUPERVISED=1\n');
-    expect((await fx.run(['role', 'check'])).code).toBe(1);
+    const terminal = await fx.run(['role', 'check']);
+    expect(terminal.code, terminal.out).toBe(0);
     const agent = await fx.run(['role', 'check'], { env: CHAT_TURN });
-    expect(agent.code, agent.out).toBe(0);
+    expect(agent.code).toBe(1);
+    expect(agent.out).toMatch(/has no way to ask for permission/);
     expect(agent.out).not.toContain('.env');
   });
 

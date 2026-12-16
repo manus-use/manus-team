@@ -188,7 +188,7 @@ Two drivers run an agent. Both have been run in real use: Claude Code (`claude-a
 `acp`, and bytesec over `structured-cli`.
 
 **`acp`, the default**, runs one process per session that speaks the Agent Client Protocol. It is
-the only driver that asks before acting, so it is the one with approval cards, and the only one
+the only driver that can ask before acting, so it is the one with approval cards, and the only one
 where `auth.operate` gates the agent's tools:
 
 ```yaml
@@ -198,6 +198,23 @@ agent:
   args: []
   passEnv: []
 ```
+
+**An ACP agent's approvals are checked.** An ACP agent can be told not to ask, by its arguments
+or by its own configuration: TRAE CLI with `approval_policy = "never"` in `~/.trae/traecli.toml`,
+or run with `-y`, asks for nothing. So at every start of an agent's session the gateway reads the
+mode the agent reports and checks it against the role. A mode of `bypass_permissions` or
+`bypassPermissions` means the agent acts without asking; any other mode counts as asking, and an
+agent that reports none is taken as asking too. The mode is written in the start's log line,
+`runtime fresh (acp, mode "default")`. A role that does not set `agent.unsupervised` and whose
+agent acts without asking is refused, with `approval posture mismatch: the agent runs without
+approvals`; set `agent.unsupervised: true` to accept that, or turn the agent's approvals on in its
+own configuration. A role that sets it on `acp` is refused unless its agent reports one of those
+two modes. A resumed session is checked by a short session of the agent's own, made and closed
+first (about 4 s for TRAE CLI); an agent that cannot close one resumes unchecked for a supervised
+role, and is refused for an unsupervised one.
+An unsupervised role's new session is never given its earlier
+prompts again. A session that leaves approvals while it runs is stopped at once, its turn failed
+with why, and the next message starts a new session.
 
 A subscription-authenticated Claude Code keeps its credentials under `$HOME`, which the agent is
 given already, so it needs no `passEnv`.
@@ -214,11 +231,11 @@ agent:
   unsupervised: true
 ```
 
-`unsupervised: true` is required by `structured-cli` and refused with `acp`: a file must not
-claim a posture the gateway is not in. Each turn resumes the agent's own session by its id, on
-bytesec 0.7.4 or later. Below that, resume is unmeasured and `mt role check` warns; when the
-agent refuses the id, the turn sends the conversation again as text, which costs input tokens
-and loses the tool state behind it.
+`unsupervised: true` is required by `structured-cli`. With `acp` it says the agent runs without
+approvals, which the gateway checks at every start of its session, as above. A `structured-cli`
+turn resumes the agent's own session by its id, on bytesec 0.7.4 or later. Below that, resume is
+unmeasured and `mt role check` warns; when the agent refuses the id, the turn sends the
+conversation again as text, which costs input tokens and loses the tool state behind it.
 
 #### When a turn will not end
 
@@ -445,6 +462,10 @@ agent:
   run the repository's, and the log says so.
   `agent.maxSteps` does not apply: TRAE CLI has no step limit, so a TRAE CLI role that sets it is
   refused at startup.
+
+  An unsupervised TRAE CLI role, whose agent runs with its approvals off and whose
+  `config.yaml` sets `agent.unsupervised: true`, can have cron jobs: its fires are rendered as its
+  board runs are.
 - `description` is shown by `/role list` to anyone at talk tier; with none, the first line of
   `role.md` is. Keep in neither anything a talk-tier person should not read.
 - `workspace` names a configured workspace the role always works in.
@@ -592,7 +613,7 @@ cron:
 
 At a job's time the gateway opens a fresh session of the job's role, gives it the prompt and
 posts the answer in the chat that made the job. A job's role must be unsupervised, since nobody
-watches a fire. `max_running` caps fires at once, apart from the board's runs; `idle_timeout_s`
+watches a fire: a `structured-cli` role, or an `acp` one whose agent runs without approvals. `max_running` caps fires at once, apart from the board's runs; `idle_timeout_s`
 stops a fire whose turn is quiet that long; `tz` is the zone a new job gets when it names none,
 checked as an IANA zone, and the process's own zone when unset. Every job keeps the zone it was
 given.
@@ -634,9 +655,10 @@ gateway .env: /home/me/.manus-team/.env sets LARK_APP_SECRET
 ```
 
 The second line names the file read, or says `no config file; settings from the environment
-alone`: if it names a file you did not mean, that is why your settings seem ignored. A
-`structured-cli` role adds `role analyst (structured-cli): the agent acts without approval cards
-(agent.unsupervised is set)`, and each feature turned on adds its line, as section 5 shows.
+alone`: if it names a file you did not mean, that is why your settings seem ignored. An
+unsupervised role, on either driver, adds `role analyst (structured-cli): the agent acts without
+approval cards (agent.unsupervised is set)`, and each feature turned on adds its line, as section
+5 shows.
 
 **A mistake** prints one line and exits 78 (`EX_CONFIG`), so a supervisor can tell it from a
 crash; under systemd the unit stays failed rather than restarting every 30 seconds:
@@ -702,7 +724,7 @@ exists; any `MT_AGENT_*` variable counts as setting it.
 | `agent.driver` | `acp` | `acp` or `structured-cli` | `MT_AGENT_DRIVER` | How the agent is run. |
 | `agent.command` | none | a binary on `PATH`, or an absolute path; no space unless absolute | `MT_AGENT_COMMAND` | The agent. Required in the block. |
 | `agent.args` | `[]` | a list, or one string split on whitespace with quotes honoured | `MT_AGENT_ARGS` | Arguments, passed with no shell. |
-| `agent.unsupervised` | `false` | `true` or `false` | `MT_AGENT_UNSUPERVISED` | Required true by `structured-cli`, refused with `acp`. |
+| `agent.unsupervised` | `false` | `true` or `false` | `MT_AGENT_UNSUPERVISED` | Required true by `structured-cli`; on `acp`, says the agent runs without approvals, checked at every start of its session. |
 | `agent.passEnv` | `[]` | variable names; none starting `MT_` or `LARK_`; each must be set | file only | Variables forwarded from the gateway's environment. |
 | `agent.readOnlyTools` | `[]` | tool names | file only | Tools that only read, for `retry_on_crash: if-no-side-effects`. |
 | `agent.maskExempt` | `[]` | variable names | file only | Variables whose values are not masked. |
