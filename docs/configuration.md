@@ -210,8 +210,8 @@ agent acts without asking is refused, with `approval posture mismatch: the agent
 approvals`; set `agent.unsupervised: true` to accept that, or turn the agent's approvals on in its
 own configuration. A role that sets it on `acp` is refused unless its agent reports one of those
 two modes. A resumed session is checked by a short session of the agent's own, made and closed
-first (about 4 s for TRAE CLI); an agent that cannot close one resumes unchecked when it asks, and
-is refused when it is meant not to. An unsupervised role's new session is never given its earlier
+first (about 4 s for TRAE CLI); an agent that cannot close one resumes unchecked for a supervised
+role, and is refused for an unsupervised one. Such a role's new session is never given its earlier
 prompts again. A session that leaves approvals while it runs is stopped at once, its turn failed
 with why, and the next message starts a new session.
 
@@ -231,10 +231,10 @@ agent:
 ```
 
 `unsupervised: true` is required by `structured-cli`. With `acp` it says the agent runs without
-approvals, which the gateway checks at every start of its session, as above. Each turn resumes the agent's own session by its id, on
-bytesec 0.7.4 or later. Below that, resume is unmeasured and `mt role check` warns; when the
-agent refuses the id, the turn sends the conversation again as text, which costs input tokens
-and loses the tool state behind it.
+approvals, which the gateway checks at every start of its session, as above. A `structured-cli`
+turn resumes the agent's own session by its id, on bytesec 0.7.4 or later. Below that, resume is
+unmeasured and `mt role check` warns; when the agent refuses the id, the turn sends the
+conversation again as text, which costs input tokens and loses the tool state behind it.
 
 #### When a turn will not end
 
