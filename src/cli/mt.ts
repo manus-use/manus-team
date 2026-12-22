@@ -4,7 +4,7 @@ import { redactKnownSecrets } from '../secrets.js';
 import { parse, refuse, UsageError } from './args.js';
 import { jsonLine } from './operator.js';
 import { LIST_FILTERS } from '../kanban/chat-parse.js';
-import { gateAdd, gateList, gateRemove, hasBoardRun, inAgentRun, inAgentSession, runShellRefusal } from './gate.js';
+import { gateAdd, gateList, gateRemove, hasBoardRun, inAgentRun, inAgentSession, inKanbanAgent, runShellRefusal } from './gate.js';
 import { AGENT_COMMANDS } from '../kanban/worker.js';
 import { hookRelay, kanbanCommand, NOT_IN_A_RUN } from './kanban.js';
 import { operatorCommand, TASK_COMMANDS } from './operator.js';
@@ -14,6 +14,7 @@ import { updateCommand, type UpdateDeps } from './update.js';
 import { AUTH_USAGE, authCommand } from './auth.js';
 import { CRON_USAGE, cronAgent, cronOperator } from './cron.js';
 import { CRON_COMMANDS } from '../cron/worker.js';
+import { chatRead } from './chat-read.js';
 import { asksWake, wokenTask } from './wake.js';
 import { workflowCheck } from './workflow.js';
 import { workspaceAdd, workspaceList } from './workspace.js';
@@ -117,6 +118,10 @@ const USAGE = [
   '  mt kanban workflow archive <instance> [--board <name>] [--json]',
   '  mt kanban workflow reconcile <instance> [--board <name>] [--json]',
   '  mt kanban people [--json]',
+  'Chat agents can read through the gateway (JSON only). Send changes with /kanban in chat.',
+  '  board list [all], task list, task show, workflow list, workflow instances, workflow show and workflow preview',
+  '  Lists and previews default to the chat board. Use --board <name> on task and workflow reads to select another.',
+  '  Show finds IDs across boards. With --board it checks the board. Use --offset N for another page of 30 (except task show).',
   "the worker's commands, which work only in a board run's shell, where the gateway sets MT_KANBAN_RUN, MT_KANBAN_TOKEN and MT_KANBAN_SOCKET:",
   `  mt kanban <${AGENT_COMMANDS.join('|')}> < input.json`,
   CRON_USAGE,
@@ -193,8 +198,8 @@ function refuseInRun(command: string | undefined, rest: readonly string[], io: M
 }
 
 /**
- * Whose `mt kanban <command>` this is. `task`, `board` and `gate` are the
- * operator's, refused in an agent's shell. A worker's name is the worker
+ * Operator groups in a chat shell can only reach the scoped wake or chat
+ * read APIs. A worker's name is the worker
  * CLI's in any shell, so an agent's `show`, `comment` and `link` are always the
  * worker's; outside a run it says it needs one, before looking at its
  * arguments, and for those three that the operator's is under `task`. Any other
@@ -207,13 +212,17 @@ async function kanban(command: string | undefined, rest: readonly string[], io: 
   // word after it, and never refused, routed or answered with a usage. No agent is told of it.
   if (command === 'hook') return await hookRelay(rest, io);
   if (command !== undefined && OPERATOR_GROUPS.includes(command)) {
-    // A woken turn's show and unblock ask the gateway first (wake spec §9.2); on not_woken, as before wakes.
+    // The gateway alone knows if this is a wake. A board run or fire gets neither chat path.
+    if (hasBoardRun(io.env) || io.env['MT_CRON_FIRE'] !== undefined) return refuseInRun(command, rest, io);
     const verb = rest[0];
     if (command === 'task' && asksWake(io.env, verb)) {
       const woken = await wokenTask(verb, rest.slice(1), io);
       if (woken !== undefined) return woken;
     }
-    if (inAgentRun(io.env)) return refuseInRun(command, rest, io);
+    if (inKanbanAgent(io.env)) {
+      const result = await chatRead(command, rest, io);
+      return result ?? refuseInRun(command, rest, io);
+    }
     const operator = withGatewayFile(io);
     return command === 'gate' ? gate(rest, operator) : await operatorCommand(command, rest, operator);
   }

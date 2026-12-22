@@ -748,6 +748,46 @@ What to know:
 - A follow-up has the same limits as a task from chat, and can be given to a role or to a person
   the gateway knows, by `lark:<union_id>`.
 
+### Asking a chat agent about the board
+
+With `kanban.enabled: true`, ask the bot “What's blocked?” or “Why hasn't k_7gq2 started?”
+The agent can look up the answer during your turn. It can also preview a workflow without
+starting it. When you want a change, the agent can draft the exact `/kanban` message for you
+to send. The gateway checks your tier when you send it and records the action under your name.
+
+| In a chat agent's shell | What the gateway returns |
+| --- | --- |
+| `mt kanban board list` | Board names, phase counts and the current board. Add `all` to include archived boards. |
+| `mt kanban task list` | Active tasks. Add a status such as `blocked` or `all` for every status. |
+| `mt kanban task show <id>` | Assignment, dependencies, wait or block reason and latest report, when present |
+| `mt kanban workflow list` | Usable workflows for the selected board, including required parameters and pinned destinations |
+| `mt kanban workflow preview <name> --param key=value` | Initial tasks and planned steps. Repeat `--param` as needed. |
+| `mt kanban workflow instances` | Running and blocked instances among the newest 200. Add `all` to include other statuses. |
+| `mt kanban workflow show <id>` | Progress, routing steps and member tasks |
+
+These reads give JSON with or without `--json`. Lists, previews and instance members come in
+pages of 30. Pass the returned `next_offset` as `--offset N` for the next page. Long text may
+be cut short. This view leaves out comments, gate commands and raw logs.
+
+**Across boards.** Ask “What's blocked on Billing?” or “Which projects have blocked tasks?”
+The agent can list boards, then use `mt kanban task list blocked --board billing` for Billing.
+For several projects it can repeat the query for each relevant board and label the results.
+Boards organize queues. Everyone with talk access can ask about any board, including in groups.
+
+Task lists, workflow lists, instance lists and previews default to the conversation's current
+board, shared by all threads. `--board <name>` selects another board for that one query.
+Task and workflow instance IDs work across boards without a subscription. Adding `--board`
+to a show command checks that the ID belongs there. The response identifies the result's
+`board` and the chat's `current_board`.
+
+A preview on another board never moves the chat. For a workflow pinned to a different board,
+the gateway names the required board so the agent can preview there explicitly. Before sending
+a start command, check where it will run. A human start uses the workflow's pinned board, or
+the chat's board for an unpinned workflow.
+
+This works with cron and wakes on or off. A board wake retains only its own scoped commands.
+An agent runs as the gateway's OS user, so the checks on `mt` do not isolate files on the host.
+
 ### The board's skill
 
 The checkout ships a skill for agents, `skills/mt-kanban/SKILL.md`, and `install.sh` and
@@ -757,15 +797,12 @@ from its environment and its first message, and what to do there:
 - **in a board run**, the judgement the run's protocol leaves to it: one terminal report and then
   stop, a summary that says what was done, where the output is and what is left, which block kind
   fits, `create` against `apply-dag` against `start-workflow` for follow-ups, gates, reading the
-  task's comments before blocking for input, and never guessing past the contract;
-- **in a chat session**, turning a person's request into a task or a workflow only when they ask,
-  choosing the assignee and a reviewer, turning wake on, and handing the person the exact
-  `/kanban` message to send rather than making the work itself, since a chat shell either refuses
-  the operator's commands (cron on) or runs them as the operator (cron off), past the person's
-  tier;
+  task's steering comments before blocking for input, and following the contract.
+- **in a chat session**, checking the board to answer questions, then helping a person choose
+  the assignee, reviewer and wake settings and drafting a `/kanban` command if they want a change.
 - **in a woken turn**, reading each task with `mt kanban task show` first, unblocking only with an
   answer the comments, the thread or the repository give, and asking in the thread otherwise;
-- and what never to do: cron jobs from runs or woken turns, tasks on another board, secrets in
+- and what never to do: cron jobs from runs or woken turns, cross-board run follow-ups, secrets in
   task text, or `mt auth`.
 
 A role opts in by naming it, in `roles/<name>/config.yaml`:
@@ -999,8 +1036,8 @@ told when it cannot. A block a person lifts before the turn starts is left out o
 
 The limits: at most `kanban.wake.per_hour` woken turns a conversation in any hour, 6 by default
 (past it the thread is told `wakes are paused here until HH:MM`, and what comes meanwhile waits
-for one later turn); a task made in a woken turn's own shell is one level deeper, and a task 5
-deep (`kanban.wake.max_depth`) stays notice-only; and a woken turn's agent may unblock one task
+for one later turn). A task at depth 5 (`kanban.wake.max_depth`) stays notice-only.
+A woken turn cannot create more tasks from its shell. Its agent may unblock one task
 at most `kanban.wake.max_depth` times (5 by default) between two completions. A setter who loses talk tier has their tasks' outcomes
 noticed and not woken, and the thread is told once. The settings, with their defaults:
 

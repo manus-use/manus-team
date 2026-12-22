@@ -102,6 +102,8 @@ export interface RouterDeps {
   appId: string;
   /** The board's commands; absent when `kanban.enabled` is off, and `/kanban` says so. */
   kanban?: KanbanCommands;
+  /** Only delivered, human-initiated turns get a read grant. The callback retires it at settlement. */
+  boardReads?: { begin(sessionId: string, turnKey: string, key: BindingKey, sender: Principal): () => void };
   /**
    * Told of each turn just before it is submitted, with the key the actor will
    * give it and whether its sender has operate tier: a chat agent's `mt cron add`
@@ -263,12 +265,20 @@ export class Router {
         turnIdempotencyKey(message.appId, message.messageId),
         this.#deps.authorizer.hasTier(message.sender, 'operate'),
       );
+      const reads = this.#deps.boardReads;
+      let retire: (() => void) | undefined;
       queued = actor.submit({
         messageId: message.messageId,
         appId: message.appId,
         input: { text: message.text, paths: pathsOf(message) },
+        ...(reads === undefined ? {} : {
+          onPrompted: () => {
+            retire = reads.begin(session.id, turnIdempotencyKey(message.appId, message.messageId), key, message.sender);
+          },
+        }),
         ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),
       });
+      if (reads !== undefined) queued = queued.finally(() => retire?.());
     } catch (err) {
       await this.#reportSubmitFailure(err, message, target);
       return;

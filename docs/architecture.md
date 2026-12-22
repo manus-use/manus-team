@@ -1288,6 +1288,12 @@ parts that bear on the rest of this document:
   session. The event log's schema
   is unchanged (its text is now masked for known secrets, spec §10.1), and the actor's only change
   is that environment.
+- **Chat reads use the gateway.** The router gives the running sender a temporary
+  [read grant](specs/2026-12-22-chat-kanban-reads-design.md). The socket checks the actor token,
+  binding, turn and sender's live talk permission. Boards organize work into queues. The
+  conversation selects the default queue for lists and previews. A named board overrides it
+  for one query, and IDs resolve across boards. The person sends changes through `/kanban`.
+  Wakes and runs have separate permissions.
 - **The board owns lifecycle truth.** A worker moves its card only by reporting — `mt kanban
   complete | review | block` over a local socket, authorized by a run-scoped token. A turn ending is
   not a report.

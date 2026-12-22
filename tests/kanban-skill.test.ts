@@ -211,15 +211,16 @@ describe('the commands the skill quotes', () => {
     expect(slash).toContain('/role list');
   });
 
-  it('quotes the woken turn and the chat shell as the gateway refuses and answers them', async () => {
-    // With cron on, a chat shell refuses the operator's commands.
-    const cronOn = { ...env, MT_AGENT_SESSION: 's_1', MT_CRON_TOKEN: 'x'.repeat(43) };
+  it.each([true, false])('describes a read-only chat shell with cron enabled %s', async (cron) => {
+    const chat = { ...env, MT_AGENT_SESSION: 's_1', MT_KANBAN_CHAT_TOKEN: mintToken(), ...(cron ? { MT_CRON_TOKEN: mintToken() } : {}) };
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runMt(['kanban', 'task', 'new', 'A title', '--json'], { env: cronOn, out: (l) => out.push(l), err: (l) => err.push(l) });
+    const code = await runMt(['kanban', 'task', 'new', 'A title', '--json'], { env: chat, out: (l) => out.push(l), err: (l) => err.push(l) });
     expect(code).toBe(1);
     expect(JSON.parse(out.join(''))).toMatchObject({ ok: false, code: 'operator_command' });
     expect(TEXT).toContain('refused in your shell as `operator_command`');
+    expect(TEXT).toContain('with cron on or off');
+    expect(spans).toContain('/kanban workflow start <name> key=value wake');
   });
 });
 

@@ -50,6 +50,8 @@ import { grantCounts, tierReader } from './db/grants.js';
 import { countOpenProgressCards, deferredButtons, tasksWithWakeOn } from './db/kanban-read.js';
 import type { KanbanEvent, SubscriptionRow } from './kanban/types.js';
 import { Waker } from './kanban/waker.js';
+import { ChatReadTokens } from './kanban/chat-read-tokens.js';
+import { ChatReadApi } from './kanban/chat-read-api.js';
 import { WakeTokens } from './kanban/wake-tokens.js';
 import { WakeApi } from './kanban/wake-api.js';
 import { showJson, wokenShowText } from './cli/plain.js';
@@ -122,16 +124,16 @@ export function progressLine(progress: ProgressSettings, open: number): string |
 }
 
 /**
- * A chat session's environment (wake spec §13): the cron token's and the wake
- * token's merged, the socket and `PATH` being the same in both; nothing when
- * neither is given.
+ * A chat session's environment (wake spec §13): the cron, wake and board read
+ * tokens share a socket and PATH. No changes when all three are off.
  */
 export function chatEnv(
   cron: Readonly<Record<string, string>> | undefined,
   wake: Readonly<Record<string, string>> | undefined,
+  reads?: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> | undefined {
-  if (cron === undefined && wake === undefined) return undefined;
-  return { ...cron, ...wake };
+  if (cron === undefined && wake === undefined && reads === undefined) return undefined;
+  return { ...cron, ...wake, ...reads };
 }
 
 /**
@@ -164,7 +166,7 @@ export function grantLines(counts: { talk: number; operate: number; otherApps: n
 
 /**
  * An agent session's environment as the registry is given it (tier grants spec
- * §6.3): what the dispatcher, the scheduler or the cron tokens give, with the
+ * §6.3): what the dispatcher, the scheduler or the chat tokens give, with the
  * session marker, `MT_AGENT_SESSION=<session id>`, beside it, or alone when
  * none gives anything. So every agent's shell, a chat session's with cron off
  * included, is one `mt auth` refuses.
@@ -387,6 +389,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   let scheduler: CronScheduler | undefined;
   let tokens: CronTokens | undefined;
   let wakeTokens: WakeTokens | undefined;
+  let readTokens: ChatReadTokens | undefined;
+  let readApi: ChatReadApi | undefined;
   const registry = new SessionRegistry({
     db,
     drivers,
@@ -403,7 +407,9 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     envFor: (sessionId, key) =>
       sessionEnv(
         sessionId,
-        dispatcher?.envFor(sessionId) ?? scheduler?.envFor(sessionId) ?? chatEnv(tokens?.envFor(sessionId, key), wakeTokens?.envFor(sessionId, key)),
+        dispatcher?.envFor(sessionId) ?? scheduler?.envFor(sessionId) ?? chatEnv(
+          tokens?.envFor(sessionId, key), wakeTokens?.envFor(sessionId, key), readTokens?.envFor(sessionId, key),
+        ),
       ),
     argsFor: (sessionId) => dispatcher?.argsFor(sessionId) ?? scheduler?.argsFor(sessionId),
     // A rendered traex run's, else fire's, system prompt and skills (traex renderer spec §5).
@@ -547,6 +553,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       note,
     });
     unblockRedraws = redraws;
+    readTokens = new ChatReadTokens({ db, worker: access, roles: team.roles });
+    readApi = new ChatReadApi({ db, service, tokens: readTokens, canTalk: (sender) => authorizer.canTalk(sender), nameOf: (id) => people.nameOf(id) });
     // /kanban in chat (spec §9.1): through the same service, with the router's tiers.
     kanbanChat = new KanbanChat({
       service,
@@ -618,7 +626,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   }
 
   // Opt in: off unless cron.enabled is set (the cron spec, §10). Chat runs as before
-  // without it: no token, no changed PATH, and `/cron` says cron is off.
+  // without it: no cron token, and `/cron` says cron is off.
   let cronApi: CronApi | undefined;
   let cronChat: CronChat | undefined;
   if (config.cron.enabled) {
@@ -728,10 +736,12 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     const board = boardApi;
     const cron = cronApi;
     const wakes = wakeApi;
+    const reads = readApi;
     worker = {
       handler: new SocketHandler({
         ...(board === undefined ? {} : { board: (request, signal) => board.handle(request, signal === undefined ? {} : { signal }) }),
         ...(cron === undefined ? {} : { cron: (request) => cron.handle(request) }),
+        ...(reads === undefined ? {} : { chatRead: (request) => reads.handle(request) }),
         ...(wakes === undefined ? {} : { wake: (request) => wakes.handle(request) }),
         nudged: () => {
           dispatcher?.pass();
@@ -754,6 +764,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     auth: authChat,
     // The gateway's roles, read at each /role list or /roles, the board on or off (tier grants spec §13).
     roles: () => rolesReply(db, team.roles, config.kanban),
+    ...(readTokens === undefined ? {} : { boardReads: readTokens }),
     // Each turn's sender's tier, against its session's cron token (the cron spec, §7.1).
     ...(tokens === undefined ? {} : { cronTurns: tokens }),
     note,

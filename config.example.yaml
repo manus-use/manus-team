@@ -214,9 +214,9 @@ agent:
 
 # Cron jobs (docs/specs/2026-11-16-cron-design.md): a schedule, a role, a prompt
 # and an optional script, fired by the gateway into a fresh session of the role,
-# its answer posted to the chat that made the job. Off by default: with it off,
-# no chat session's agent gets a token or a changed PATH, and /cron says cron is
-# off. Snake case, and set in this file only.
+# its answer posted to the chat that made the job. Off by default. With it off,
+# /cron says so and chat agents get no cron token. Kanban reads work independently.
+# Snake case, and set in this file only.
 # cron:
 #   enabled: true
 #   # Fires at once, apart from the board's runs; from 1 to 16. A job's role

@@ -4,14 +4,13 @@ import { join } from 'node:path';
 import { loadTeamSettings, WAKE_DEFAULTS, type Env, type TeamSettings, type WakeSettings } from '../config.js';
 import { processZone } from '../cron/schedule.js';
 import { tierReader } from '../db/grants.js';
-import { wakeOfShell } from '../db/kanban-read.js';
 import { openDb } from '../db/open.js';
 import { peopleOf, personByOpenId } from '../db/people.js';
 import { PeopleDirectory } from '../kanban/people.js';
 import { SESSION_MARKER } from '../kanban/gates.js';
 import { KanbanService } from '../kanban/service.js';
 import { tiersOf } from '../policy/auth.js';
-import type { GateRow, WakeRow } from '../kanban/types.js';
+import type { GateRow } from '../kanban/types.js';
 import { addSecrets, redactKnownSecrets } from '../secrets.js';
 import { loadTeam, teamSecrets, type Team } from '../team.js';
 import type { Tier } from '../types.js';
@@ -84,6 +83,11 @@ export function inAgentSession(env: Env): boolean {
   return inAgentRun(env) || env[SESSION_MARKER] !== undefined;
 }
 
+/** Kanban alone guards marker-only and wake-only shells as well. */
+export function inKanbanAgent(env: Env): boolean {
+  return inAgentSession(env) || env['MT_KANBAN_CHAT_TOKEN'] !== undefined || env['MT_WAKE_TOKEN'] !== undefined;
+}
+
 /**
  * What an operator's command, `what`, says in an agent's shell, naming the
  * first of its variables `env` has set, and the session marker when it is the
@@ -91,7 +95,8 @@ export function inAgentSession(env: Env): boolean {
  */
 export function runShellRefusal(what: string, env: Env): string {
   const found =
-    AGENT_VARIABLES.find((name) => env[name] !== undefined) ?? (env[SESSION_MARKER] !== undefined ? SESSION_MARKER : AGENT_VARIABLES[0]);
+    AGENT_VARIABLES.find((name) => env[name] !== undefined) ??
+    [SESSION_MARKER, 'MT_KANBAN_CHAT_TOKEN', 'MT_WAKE_TOKEN'].find((name) => env[name] !== undefined) ?? AGENT_VARIABLES[0];
   return `${what} is an operator's command, not an agent's; this shell has ${found} set. Run it from your own shell`;
 }
 
@@ -129,14 +134,6 @@ export interface BoardAccess {
    * principal, found in `people` by the owner's open_id for this bot; or why not.
    */
   owner(): { ok: true; principal: string } | { ok: false; code: string; message: string };
-  /** Whether a person named by principal has operate tier, as the gateway judges it, by this shell's reading; false with no people to read. */
-  canOperate(principal: string): boolean;
-  /**
-   * An agent's shell (wake spec §3.2a, §9.1): the session `MT_AGENT_SESSION`
-   * names, and the delivered wake of its running turn, read from this database,
-   * or none; undefined in a shell with no marker.
-   */
-  shell: { sessionId: string; wake: WakeRow | undefined } | undefined;
   /** The zone a time is said in, as the gateway says it (wake spec §10): `cron.tz`, else this shell's. */
   zone: string;
   close(): void;
@@ -219,6 +216,7 @@ export function loadOperator(io: MtIo, what: string, opts: OpenOptions = {}): { 
 /** The board, as the gateway's own service over its database; or why not, already said. */
 export function openBoard(io: MtIo, what: string, opts: OpenOptions = {}): BoardAccess | number {
   const no = opts.refuse ?? ((_code: string, message: string) => refuse(io, message));
+  if (inKanbanAgent(io.env)) return no('operator_command', runShellRefusal(what, io.env));
   const loaded = loadOperator(io, what, opts);
   if (typeof loaded === 'number') return loaded;
   const { settings, team } = loaded;
@@ -300,11 +298,8 @@ export function openBoard(io: MtIo, what: string, opts: OpenOptions = {}): Board
     const person = personByOpenId(db, appId ?? '', settings.owner ?? '');
     return person === undefined ? { ok: false, code: 'invalid', message: OWNER_UNSEEN } : { ok: true, principal: `lark:${person.unionId}` };
   };
-  const marker = io.env[SESSION_MARKER];
-  const shell = marker === undefined || marker === '' ? undefined : { sessionId: marker, wake: wakeOfShell(db, marker) };
   const zone = settings.cron?.tz ?? processZone();
-  const canOperate = (principal: string): boolean => people?.canOperate(principal) ?? false;
-  return { service, home: settings.home, kanbanEnabled: settings.kanbanEnabled, appId, peopleMissing, seen, wake, owner, canOperate, shell, zone, close: () => db.close() };
+  return { service, home: settings.home, kanbanEnabled: settings.kanbanEnabled, appId, peopleMissing, seen, wake, owner, zone, close: () => db.close() };
 }
 
 /** A write the gateway held the lock through, every retry: not this command's fault. */

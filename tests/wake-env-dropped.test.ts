@@ -21,15 +21,15 @@ afterEach(() => {
 describe('MT_WAKE_ dropped', () => {
   it("from a gate's environment, whatever put it there", () => {
     const implementer = role('implementer', {
-      agent: { ...role('implementer').agent, env: { API_KEY: 'sk-role-1', MT_WAKE_TOKEN: 'a-wake-token', MT_WAKE_STRAY: 'x' } },
+      agent: { ...role('implementer').agent, env: { API_KEY: 'sk-role-1', MT_WAKE_TOKEN: 'a-wake-token', MT_WAKE_STRAY: 'x', MT_KANBAN_CHAT_TOKEN: 'a-reader' } },
     });
     expect(gateEnv(implementer, { PATH: '/usr/bin', MT_WAKE_TOKEN: 'a-wake-token' })).toEqual({ PATH: '/usr/bin', API_KEY: 'sk-role-1' });
   });
 
   it("from git's, npm's and the check's under mt update", async () => {
     fx = await updateFake();
-    await fx.update(['--yes'], { env: { MT_WAKE_TOKEN: 'a-wake-token', MT_WAKE_STRAY: 'x' } });
+    await fx.update(['--yes'], { env: { MT_WAKE_TOKEN: 'a-wake-token', MT_WAKE_STRAY: 'x', MT_KANBAN_CHAT_TOKEN: 'a-reader' } });
     expect(fx.runs.length).toBeGreaterThan(0);
-    for (const run of fx.runs) expect(Object.keys(run.opts.env).filter((k) => k.startsWith('MT_WAKE_'))).toEqual([]);
+    for (const run of fx.runs) expect(Object.keys(run.opts.env).filter((k) => k.startsWith('MT_WAKE_') || k === 'MT_KANBAN_CHAT_TOKEN')).toEqual([]);
   });
 });

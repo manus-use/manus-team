@@ -9,7 +9,7 @@ import { WAKES_OFF, WORKFLOW_MESSAGE_BYTES, type KanbanService, type RoutedLine,
 import { archivedBoardProblem, expand, listWorkflows, missingBoardProblem, paramsLine, readWorkflow, routedDagProblem, routingKeys, startBoard, usableMessage, withBoards } from '../kanban/workflow.js';
 import { boardsAt } from '../db/boards-at.js';
 import { maskAll, NUDGE, workerSocketPath } from '../kanban/socket.js';
-import { DEFAULT_BOARD, type BoardRow, type Contract, type CreatedVia, type Follow, type Refusal, type WakeRow } from '../kanban/types.js';
+import { DEFAULT_BOARD, type BoardRow, type Contract, type CreatedVia, type Follow, type Refusal } from '../kanban/types.js';
 import { WORKER_LIMITS } from '../kanban/limits.js';
 import { visible } from '../names.js';
 import { parse, UsageError } from './args.js';
@@ -357,53 +357,21 @@ function followsText(f: NonNullable<Follows>, what: string): string {
   return `chat ${f.chat} follows ${what}${f.thread === null ? '' : `, in thread ${f.thread}`}`;
 }
 
-
-/** The conversation a woken turn's tasks must be followed by (wake spec §3.2a), as `--chat` and `--thread` name it. */
-function ownConversation(w: WakeRow): string {
-  return `a woken turn's tasks are followed by its own conversation: --chat ${w.conversationId}${w.threadId === '' ? '' : ` --thread ${w.threadId}`}`;
-}
-
-/** A wake asked for in an agent's shell with no turn the board woke (wake spec §3.2a). */
-function notWoken(sessionId: string): Refused {
-  return refused({ code: 'invalid', message: `a wake set from an agent's shell needs a turn the board woke, and session ${sessionId} has none running` });
-}
-
-/**
- * The wake of what a terminal makes (wake spec §3.2, §3.2a, §3.4, §9.1). In an
- * agent's shell, every task is made one level deeper than the woken turn it
- * runs in, or at 0 in none, whether or not a wake is asked; a wake is set only
- * in a woken turn, as its setter, in its own conversation. Anywhere else it
- * runs as the owner. A wake asked for is refused while wakes are off, with no
- * `--chat`, and for an owner this bot has not seen, in that order.
- */
+/** A terminal wake runs as the owner. Only a wake targeting a role can be chatless. */
 function terminalWake(
   board: BoardAccess,
   asked: boolean,
   flags: ChatFlags | undefined,
   role?: string,
 ): { ok: true; wake?: { by: string | null; depth: number; role?: string } } | Refused {
-  const shell = board.shell;
-  const depth = shell?.wake === undefined ? 0 : shell.wake.depth + 1;
-  if (!asked) return depth === 0 ? { ok: true } : { ok: true, wake: { by: null, depth } };
+  if (!asked) return { ok: true };
   if (!board.wake.enabled) return refused({ code: 'wake_off', message: WAKES_OFF });
-  // A role's wake needs no chat, outside an agent's shell (wake spec §19.16); the chat session's does.
-  if (flags === undefined && (role === undefined || shell !== undefined)) {
+  if (flags === undefined && role === undefined) {
     return refused({ code: 'invalid', message: 'a wake needs a chat that follows the task: add --chat' });
   }
   const target = role === undefined ? {} : { role };
-  if (shell !== undefined) {
-    if (shell.wake === undefined) return notWoken(shell.sessionId);
-    if (flags === undefined || flags.chat !== shell.wake.conversationId || flags.thread !== shell.wake.threadId) return refused({ code: 'invalid', message: ownConversation(shell.wake) });
-    if (role !== undefined && !board.canOperate(shell.wake.principal)) return refused({ code: 'invalid', message: roleNeedsOperate(shell.wake.principal) });
-    return { ok: true, wake: { by: shell.wake.principal, depth, ...target } };
-  }
   const owner = board.owner();
-  return owner.ok ? { ok: true, wake: { by: owner.principal, depth, ...target } } : refused(owner);
-}
-
-/** A woken turn naming a role as a wake's target, its setter without operate tier (wake spec §19.1). */
-function roleNeedsOperate(principal: string): string {
-  return `a role as a wake's target gives the role work, which needs operate tier, and ${principal}, who set this woken turn's wake, does not have it`;
+  return owner.ok ? { ok: true, wake: { by: owner.principal, depth: 0, ...target } } : refused(owner);
 }
 
 /** `--wake-role <role>`, which implies `--wake` (wake spec §19.1); a role's name is one word. */
@@ -413,34 +381,19 @@ function wakeRoleFlag(raw: unknown): string | undefined {
   return raw;
 }
 
-/**
- * A start's or an apply's wake (wake spec §3.1, §3.2a): every member's with
- * `--wake`, as `terminalWake` checks it; else the members that ask for one, as
- * the owner when this bot has seen them and none otherwise, with a note
- * (§19.16), or in an agent's shell as `terminalWake` would set a wake, when any
- * asks. In a woken shell, a step that names a role (`stepRole`) needs the
- * wake's setter's operate tier, as `--wake-role` does (§19.1).
- */
+/** A start may set every wake, or leave each step to ask for one. */
 function startWakeOf(
   board: BoardAccess,
   all: boolean,
   flags: ChatFlags | undefined,
-  asks: boolean,
   role?: string,
-  stepRole = false,
 ): StartWake | Refused | undefined {
-  if (all || (board.shell !== undefined && asks)) {
+  if (all) {
     const w = terminalWake(board, true, flags, role);
     if (!w.ok) return w;
-    const principal = board.shell?.wake?.principal;
-    if (principal !== undefined && stepRole && !board.canOperate(principal)) return refused({ code: 'invalid', message: roleNeedsOperate(principal) });
     return w.wake?.by === null || w.wake === undefined
       ? undefined
       : { by: w.wake.by, depth: w.wake.depth, all, ...(w.wake.role === undefined ? {} : { role: w.wake.role }) };
-  }
-  if (board.shell !== undefined) {
-    const w = terminalWake(board, false, flags);
-    return w.ok && w.wake !== undefined ? { by: null, depth: w.wake.depth, all: false } : undefined;
   }
   const owner = board.owner();
   if (owner.ok) return { by: owner.principal, depth: 0, all: false };
@@ -679,7 +632,6 @@ function list(rest: readonly string[], io: MtIo): Promise<number> {
   });
 }
 
-
 /** `mt kanban task show <task> [--board <name>]`: a task on any board, by id, or on the one named (spec §16.4). */
 function show(rest: readonly string[], io: MtIo): Promise<number> {
   const { values, positionals } = parse(rest, BOARD_FLAGS);
@@ -810,24 +762,7 @@ function wake(rest: readonly string[], io: MtIo): Promise<number> {
     const guard = offBoard(service, board, taskId);
     if (guard !== undefined) return guard;
     let as: string | undefined;
-    if (on === 'on' && b.shell !== undefined) {
-      // In an agent's shell, only a woken turn sets a wake, as its setter, on a deeper task of its own conversation (wake spec §3.2a).
-      const w = b.shell.wake;
-      if (w === undefined) return notWoken(b.shell.sessionId);
-      // Fail closed: every chat of this bot that follows the task is checked, and none following, or no task to read, is refused here.
-      const follows = b.appId === undefined ? [] : service.followsOf(taskId, b.appId);
-      if (follows.length === 0) {
-        return refused({ code: 'invalid', message: `a wake needs a chat that follows the task, and no chat follows ${taskId}: a chat is chosen when a task is made` });
-      }
-      if (follows.some((f) => f.chat !== w.conversationId || (f.thread ?? '') !== w.threadId)) return refused({ code: 'invalid', message: ownConversation(w) });
-      const shown = service.show(taskId);
-      if (!shown.ok) return refused(shown);
-      if (shown.view.task.wakeDepth <= w.depth) {
-        return refused({ code: 'invalid', message: `\`${taskId}\` is not deeper than this woken turn (depth ${w.depth}), so a woken turn cannot set its wake` });
-      }
-      if (role !== undefined && !b.canOperate(w.principal)) return refused({ code: 'invalid', message: roleNeedsOperate(w.principal) });
-      as = w.principal;
-    } else if (on === 'on') {
+    if (on === 'on') {
       const owner = b.owner();
       if (!owner.ok) return refused(owner);
       as = owner.principal;
@@ -842,9 +777,8 @@ function wake(rest: readonly string[], io: MtIo): Promise<number> {
     if (r.tooDeep) return { ok: true, lines: [`${t.taskId} is ${t.wakeDepth} tasks deep in woken turns, so it stays notice-only`], json };
     const f = storedFollows(service, b, t.taskId);
     const at = f === null ? '' : ` in ${f.chat}${f.thread === null ? '' : `/${f.thread}`}`;
-    const whose = b.shell === undefined ? ' (the owner)' : ", who set this woken turn's wake";
     const what = role === undefined ? 'start a turn' : `make a task for role ${role}`;
-    return { ok: true, lines: [`wake on for ${t.taskId}: its outcomes ${what}${at}, as ${as}${whose}`], json };
+    return { ok: true, lines: [`wake on for ${t.taskId}: its outcomes ${what}${at}, as ${as} (the owner)`], json };
   });
 }
 
@@ -1112,7 +1046,7 @@ function start(rest: readonly string[], io: MtIo): Promise<number> {
   const wakeRole = wakeRoleFlag(values['wake-role']);
   if (name === undefined || extra !== undefined) throw new UsageError('kanban workflow start takes a workflow name');
   const pairs = paramPairs(values.param);
-  // Passed only when given, so a file's own board can stand (workflows spec §19.2): in the agent's-shell preview and the start.
+  // Passed only when given, so a file's own board can stand (workflows spec §19.2).
   const asked = boardFlag(values.board);
   const onBoard = asked === undefined ? {} : { board: asked };
   const key = keyFlag(values.key);
@@ -1122,12 +1056,7 @@ function start(rest: readonly string[], io: MtIo): Promise<number> {
     values.json === true,
     'mt kanban workflow start',
     (service, by, b) => {
-      // In an agent's shell, whether the steps ask for a wake decides whether one is being set (wake spec §3.2a).
-      const preview = b.shell === undefined ? undefined : service.previewWorkflow({ workflow: name, params: { from: 'terminal', pairs }, createdBy: by, createdVia: { kind: 'operator' }, ...onBoard });
-      const asks = preview?.ok === true && preview.dag.tasks.some((t) => t.wake !== undefined);
-      // A step's own role is its target only when the start names none (wake spec §19.1).
-      const stepRole = wakeRole === undefined && preview?.ok === true && preview.dag.tasks.some((t) => typeof t.wake === 'object');
-      const wake = startWakeOf(b, values.wake === true || wakeRole !== undefined, flags, asks, wakeRole, stepRole);
+      const wake = startWakeOf(b, values.wake === true || wakeRole !== undefined, flags, wakeRole);
       if (wake !== undefined && 'ok' in wake) return wake;
       const follow = followOrRefusal(service, b, flags, key, 'instance');
       if (follow !== undefined && 'ok' in follow) return follow;
@@ -1194,10 +1123,7 @@ async function applyFile(rest: readonly string[], io: MtIo): Promise<number> {
     json,
     'mt kanban workflow apply',
     (service, by, b) => {
-      // A DAG's tasks that say `"wake": true` wake as the owner (wake spec §3.1), or in a woken shell as its setter (§3.2a).
-      const shaped = checkDagShape(dag, 'terminal');
-      const stepRole = shaped.ok && shaped.dag.tasks.some((t) => typeof t.wake === 'object');
-      const wake = startWakeOf(b, false, flags, shaped.ok && shaped.dag.tasks.some((t) => t.wake !== undefined), undefined, stepRole);
+      const wake = startWakeOf(b, false, flags);
       if (wake !== undefined && 'ok' in wake) return wake;
       const follow = followOrRefusal(service, b, flags, key, 'instance');
       if (follow !== undefined && 'ok' in follow) return follow;

@@ -356,9 +356,8 @@ export interface ApplyRequest {
 /** A start's or an apply's wake (wake spec §3.1): its setter and depth, and whether every member wakes or only those that ask. */
 export interface StartWake {
   /**
-   * Null for none: the members keep `depth` alone, as a woken turn's shell makes
-   * them (wake spec §9.1); at the terminal, an owner this bot has not seen
-   * (§3.2), the asking members then notice-only, with a note (§19.16).
+   * Null when the terminal cannot name an owner (§3.2). Members keep only
+   * `depth` and those asking for wakes get notices with a note (§19.16).
    */
   by: string | null;
   depth: number;

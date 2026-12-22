@@ -618,9 +618,12 @@ stops a fire whose turn is quiet that long; `tz` is the zone a new job gets when
 checked as an IANA zone, and the process's own zone when unset. Every job keeps the zone it was
 given.
 
-With cron off, `/cron` says so, and no chat session's agent gets a token or a changed `PATH`.
-With it on, a chat agent's shell holds `MT_CRON_TOKEN`, so an agent can add a job of its own,
-and the operator's `mt kanban`, `mt service`, `mt update` and `mt cron` are refused there. The
+With cron off, `/cron` says so and chat agents get no cron token. With it on, a chat agent's
+shell holds `MT_CRON_TOKEN`, so an agent can add a job of its own, and the operator's `mt service`,
+`mt update` and `mt cron` are refused there. Independently, enabling Kanban gives chat agents
+`MT_KANBAN_CHAT_TOKEN`, the socket and `mt` on their `PATH` for
+[board reads](kanban-guide.md#asking-a-chat-agent-about-the-board). Operator Kanban commands
+are refused in agent shells with either cron setting. The
 startup log says, for instance,
 `cron: 0 active job(s), 0 paused; up to 2 fire(s) at once, each stopped after 600 s with no activity; new jobs in Asia/Shanghai (from cron.tz), and every job keeps its own zone`.
 More: [Cron jobs](../README.md#cron-jobs) and [the guide's section 15](kanban-guide.md#15-cron-jobs).

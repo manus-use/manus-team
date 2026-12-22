@@ -14,9 +14,8 @@ import { jsonLine } from './operator.js';
  * only the gateway can read it.
  *
  * The gateway answers the show or the unblock, a refusal, or `not_woken`. On
- * `not_woken` this answers nothing (`undefined`), and the caller goes on as
- * before wakes: an agent run's shell (cron on) gets today's refusal, any other
- * the operator's command. A socket that cannot be reached, or does not answer
+ * `not_woken` the caller may ask the chat read API for a show. An unblock
+ * is refused, regardless of cron. A socket that cannot be reached, or does not answer
  * in its time, is refused `unreachable`, with no fallback.
  */
 
@@ -38,7 +37,7 @@ type Answer = { ok: true } & Record<string, unknown>;
 /**
  * The command's arguments, read leniently: the gateway is asked before any
  * refusal (§9.2), so an option this form does not know, or a word too many, is
- * no usage error here; on `not_woken` the operator's command reads them strictly.
+ * no usage error here; on `not_woken` the chat read API reads them strictly.
  */
 function lenient(rest: readonly string[]): { taskId: string; words: string[]; json: boolean; board: string | undefined } {
   const { values, positionals } = parseArgs({ args: [...rest], options: FLAGS, allowPositionals: true, strict: false });

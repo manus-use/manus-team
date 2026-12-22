@@ -22,8 +22,8 @@ import type { TaskView } from '../db/kanban-read.js';
  * answers before this one is asked; the token, `unauthorized` for none or one
  * `WakeTokens` never held, a board run's, a chat turn's cron token and a fire's
  * among them; `not_woken` for a stale token, or a session whose running turn the
- * board did not wake (`wakeOfShell`), so the shell, with cron off, falls back to
- * the operator's command; then the service's checks of the task against that
+ * board did not wake (`wakeOfShell`), so only a separately authorized
+ * chat read can proceed; then the service's checks of the task against that
  * wake (`showForWake`, `unblockForWake`).
  *
  * The show answers the operator's output, plain and `--json`, the plain people

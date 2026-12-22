@@ -166,7 +166,7 @@ flowchart LR
   Board --> DB
   Cron --> DB
   Drivers --> Runtimes --> Work
-  Runtimes -- "mt kanban, mt cron, mt wake" --> Socket
+  Runtimes -- "mt kanban (chat reads, wakes, runs), mt cron" --> Socket
   Socket --> Board
   Socket --> Cron
   Mt -- "opens it directly" --> DB
@@ -184,6 +184,9 @@ nothing, the scheduler sending the fire's output itself. The board's loops read 
 the database and post to Lark, and the waker wakes an agent with a turn in its chat's own session.
 An agent's shell reaches the gateway through the worker socket, while the operator's `mt` opens
 the database itself and nudges the gateway over the socket after a change.
+In an ordinary chat turn, the agent can [read across boards and preview workflows](docs/kanban-guide.md#asking-a-chat-agent-about-the-board).
+Queries default to the chat's current board. For changes, the agent drafts a `/kanban` message
+for the person to send.
 
 ## Quick start
 
@@ -208,8 +211,9 @@ the database itself and nudges the gateway over the socket after a change.
 - The specs in [docs/specs/](docs/specs/): the [Lark channel](docs/specs/2026-08-21-lark-channel-design.md),
   the [board](docs/specs/2026-11-02-kanban-design.md), [workflows](docs/specs/2026-11-16-workflows-design.md),
   [cron](docs/specs/2026-11-16-cron-design.md), [tier grants](docs/specs/2026-11-18-tier-grants-design.md),
-  [wake](docs/specs/2026-11-19-wake-design.md), [progress cards](docs/specs/2026-11-24-progress-cards-design.md)
-  and [workflow routing](docs/specs/2026-11-26-workflow-routing-design.md).
+  [wake](docs/specs/2026-11-19-wake-design.md), [progress cards](docs/specs/2026-11-24-progress-cards-design.md),
+  [workflow routing](docs/specs/2026-11-26-workflow-routing-design.md) and
+  [chat agent reads](docs/specs/2026-12-22-chat-kanban-reads-design.md).
 - [The architecture](docs/architecture.md), and [Design](#design) below for the ideas behind it.
 - The rest of this README: [Running it](#running-it), [Chat commands](#chat-commands),
   [The board from Lark](#the-board-from-lark), [Cron jobs](#cron-jobs) and [The mt command](#the-mt-command).
@@ -1153,9 +1157,9 @@ than an hour), the gateway being down, is skipped, not fired late.
 An agent adds a job with `mt cron add < job.json`, `{"schedule": "...", "prompt": "..."}`,
 from its own shell, where the gateway sets `MT_CRON_TOKEN`: a chat agent's job posts to its
 chat, and is accepted only during a turn an operator asked for; a board run's posts to its
-task's chat. An agent never sets a script, and pauses or removes only the jobs it made. Once
-cron is on, a chat agent's shell is an agent's: the operator's `mt kanban`, `mt service`,
-`mt update` and `mt cron` commands are refused there, and none reads the gateway's `.env`.
+task's chat. An agent never sets a script, and pauses or removes only the jobs it made. With
+cron on, the operator's `mt service`, `mt update` and `mt cron` commands are refused in a chat
+agent's shell. Ordinary chat turns have read-only Kanban access with either cron setting.
 
 ## Repo layout
 

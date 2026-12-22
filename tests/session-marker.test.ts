@@ -13,7 +13,7 @@ import { mtFixture, type MtFixture } from './helpers/mt.js';
  * The session marker (the tier grants spec §6.3): `MT_AGENT_SESSION=<session
  * id>` in every agent session's environment, beside what a run, a fire or a
  * chat session's cron token gives, or alone; dropped from a gate's, a cron
- * script's and `mt update`'s children's; and refusing `mt auth` alone of the
+ * script's and `mt update`'s children's; and refusing auth and Kanban
  * operator's commands.
  */
 
@@ -64,11 +64,11 @@ describe('mt in a shell with the marker alone', () => {
     expect((await fx.run(['auth', 'list'])).code).toBe(0);
   });
 
-  it("does not refuse the board's or the cron operator's commands, which only the agent variables refuse", async () => {
+  it("refuses direct Kanban access without changing the cron command", async () => {
     setup();
     const board = await fx.run(['kanban', 'task', 'list', '--json'], { env: { MT_AGENT_SESSION: 's_1' } });
-    expect(board.code, board.err).toBe(0);
-    expect(JSON.parse(board.out)).toMatchObject({ ok: true });
+    expect(board.code, board.err).toBe(1);
+    expect(JSON.parse(board.out)).toMatchObject({ ok: false, code: 'operator_command' });
     const cron = await fx.run(['cron', 'list'], { env: { MT_AGENT_SESSION: 's_1' } });
     expect(cron.err).not.toContain("operator's command");
   });

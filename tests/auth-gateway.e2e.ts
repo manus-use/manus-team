@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -197,5 +197,34 @@ describe('tier grants through createGateway', () => {
     const after = await inGroup(CAROL, 'hello after the revoke');
     expect(outcome(after)).toBe('rejected');
     expect(prompts().some((p) => p.includes('after the revoke'))).toBe(false);
+  });
+});
+
+describe('a typed chat reads Kanban through the gateway shim', () => {
+  it.each([[false, false], [true, false], [false, true], [true, true]])('cron %s, wakes %s', async (cron, wake) => {
+    config.kanban.enabled = true;
+    config.kanban.wake.enabled = wake;
+    config.cron.enabled = cron;
+    gateway = await createGateway(config, loadTeam(config, {}));
+    await gateway.start();
+    await inGroup(OWNER, '/kanban task new Read the other project');
+    await inGroup(OWNER, '/kanban board create project');
+    await inGroup(OWNER, '/kanban board use project');
+    await inGroup(OWNER, '/kanban task new Read this project');
+    await inGroup(OWNER, '/auth grant @Carol Wu talk', [CAROL]);
+    await inGroup(CAROL, 'read-board-fixture');
+    const file = join(root, 'chat-reads.json');
+    await until('the agent to query through mt', () => existsSync(file));
+    const results = JSON.parse(readFileSync(file, 'utf8'));
+    expect(results.boards).toMatchObject({ current_board: 'project', items: [
+      { name: 'default', current: false }, { name: 'project', current: true },
+    ] });
+    expect(results.other).toMatchObject({ board: 'default', current_board: 'project', items: [{ title: 'Read the other project' }] });
+    expect(results.cross).toMatchObject({ board: 'default', task: { title: 'Read the other project' } });
+    expect(results.move).toMatchObject({ ok: false, code: 'operator_command' });
+    expect(results.list).toMatchObject({ ok: true, board: 'project', items: [{ title: 'Read this project' }] });
+    expect(results.show).toMatchObject({ ok: true, board: 'project', task: { title: 'Read this project' } });
+    expect(results.write).toMatchObject({ ok: false, code: 'operator_command' });
+    expect(gateway.db.prepare('select count(*) as n from kanban_tasks').get()).toEqual({ n: 2 });
   });
 });

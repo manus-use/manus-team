@@ -239,6 +239,21 @@ if (LOG !== undefined) {
   );
 }
 
+if (LOG && prompt.trim() === 'read-board-fixture') {
+  const read = (...args) => {
+    const r = spawnSync('mt', ['kanban', ...args, '--json'], { encoding: 'utf8', timeout: 15_000 });
+    return r.stdout ? JSON.parse(r.stdout) : { status: r.status, err: r.stderr };
+  };
+  const boards = read('board', 'list');
+  const other = read('task', 'list', 'all', '--board', 'default');
+  const cross = read('task', 'show', other.items?.[0]?.task_id ?? 'k_missing');
+  const move = read('board', 'use', 'default');
+  const list = read('task', 'list', 'all');
+  const show = read('task', 'show', list.items?.[0]?.task_id ?? 'k_missing');
+  const write = read('task', 'new', 'must never exist');
+  writeFileSync(join(dirname(LOG), 'chat-reads.json'), JSON.stringify({ boards, other, cross, move, list, show, write }));
+}
+
 let SESSION = 'ses_fake_cli';
 
 /** Refuse to continue the session, as bytesec does: before the turn, exit 1. Written synchronously, then gone. */
@@ -942,7 +957,13 @@ switch (MODE) {
         unblocked = { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
       }
     }
-    appendFileSync(beside('wake.log'), `${JSON.stringify({ prompt, token: process.env['MT_WAKE_TOKEN'] !== undefined, unblocked })}\n`);
+    let read;
+    if (prompt.includes('SLOW venue') || prompt.includes('what is next?')) {
+      const r = spawnSync('mt', ['kanban', 'task', 'list', '--json'], { encoding: 'utf8', timeout: 15_000 });
+      const result = JSON.parse(r.stdout);
+      read = result.ok ? 'ok' : result.code;
+    }
+    appendFileSync(beside('wake.log'), `${JSON.stringify({ prompt, read, token: process.env['MT_WAKE_TOKEN'] !== undefined, unblocked })}\n`);
     const answer = woken ? `Noted ${prompt.split('\n').length} lines.` : 'hello';
     delta(answer);
     summary('completed', answer);

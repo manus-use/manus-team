@@ -16,8 +16,7 @@ import { mtFixture, type MtFixture } from './helpers/mt.js';
 /**
  * A role as a wake's target at the terminal (wake spec §19.1): `--wake-role
  * <role>` on `task new` and `workflow start`, which implies `--wake`, and `mt
- * kanban task wake <task> <role>`, as the owner; in a woken turn's shell, as
- * its setter, who must have operate tier.
+ * kanban task wake <task> <role>`, as the owner. Agent shells cannot assign a role.
  */
 
 let fx: MtFixture;
@@ -129,44 +128,17 @@ describe('mt kanban task wake <task> <role>', () => {
 });
 
 describe("a woken turn's shell naming a role", () => {
-  it("refuses it when the wake's setter does not have operate tier, and takes it when they do", async () => {
+  it('refuses assignments even when the setter can operate', async () => {
     const id = await setup();
     woken(id);
-    const deeper = newTask(db, {
-      createdVia: { kind: 'chat', channel: 'lark', appId: 'cli_app', conversationId: 'oc_team', threadId: 'omt_topic', rootId: 'om_root' },
-      wake: { by: null, depth: 2 },
-    });
-    const refusal = `a role as a wake's target gives the role work, which needs operate tier, and ${SETTER}, who set this woken turn's wake, does not have it`;
-    const shell = { MT_AGENT_SESSION: 's_1' };
-    expect(await kanban(['task', 'wake', deeper.taskId, 'default'], shell)).toEqual({ code: 1, out: '', err: `mt: ${refusal}` });
-    expect(await kanban(['task', 'new', 'x', '--chat', 'oc_team', '--thread', 'omt_topic', '--wake-role', 'default'], shell)).toEqual({
-      code: 1,
-      out: '',
-      err: `mt: ${refusal}`,
-    });
     notePerson(db, { appId: 'cli_app', unionId: 'on_kevin', openId: 'ou_kevin', name: 'Kevin Tu' }, NOW);
-    const operator = { ...shell, MT_ALLOW_TALK: 'ou_kevin', MT_ALLOW_OPERATE: 'ou_kevin' };
-    const r = await kanban(['task', 'wake', deeper.taskId, 'default'], operator);
-    expect(r.code, r.err).toBe(0);
-    expect(getTask(db, deeper.taskId)).toMatchObject({ wakeBy: SETTER, wakeRole: 'default' });
-  });
-
-  it("refuses a start or an apply whose step names a role when the wake's setter does not have operate tier, and takes it when they do", async () => {
-    const id = await setup();
-    woken(id);
-    writeFileSync(join(fx.home, 'workflows', 'react.yaml'), 'steps:\n  a: { title: "Draft the brief", assignee: default, wake: { role: default } }\n');
-    const file = join(fx.home, 'react.json');
-    writeFileSync(file, JSON.stringify({ format: 1, tasks: [{ ref: 'a', title: 'A', wake: { role: 'default' } }] }));
-    const refusal = `a role as a wake's target gives the role work, which needs operate tier, and ${SETTER}, who set this woken turn's wake, does not have it`;
-    const shell = { MT_AGENT_SESSION: 's_1' };
-    const at = ['--chat', 'oc_team', '--thread', 'omt_topic'];
-    expect(await kanban(['workflow', 'start', 'react', ...at], shell)).toEqual({ code: 1, out: '', err: `mt: ${refusal}` });
-    expect(await kanban(['workflow', 'apply', file, ...at], shell)).toEqual({ code: 1, out: '', err: `mt: ${refusal}` });
-    notePerson(db, { appId: 'cli_app', unionId: 'on_kevin', openId: 'ou_kevin', name: 'Kevin Tu' }, NOW);
-    const operator = { ...shell, MT_ALLOW_TALK: 'ou_kevin', MT_ALLOW_OPERATE: 'ou_kevin' };
-    const started = await kanban(['workflow', 'start', 'react', ...at], operator);
-    expect(started.code, started.err).toBe(0);
-    const applied = await kanban(['workflow', 'apply', file, ...at], operator);
-    expect(applied.code, applied.err).toBe(0);
+    const shell = { MT_AGENT_SESSION: 's_1', MT_ALLOW_TALK: 'ou_kevin', MT_ALLOW_OPERATE: 'ou_kevin' };
+    for (const argv of [
+      ['task', 'wake', id, 'default'], ['task', 'new', 'x', '--wake-role', 'default'],
+      ['workflow', 'start', 'brief', '--wake-role', 'default'], ['workflow', 'apply', 'file.json'],
+    ]) {
+      expect(await kanban(argv, shell)).toMatchObject({ code: 1, err: expect.stringContaining('MT_AGENT_SESSION') });
+    }
+    expect(getTask(db, id)?.wakeRole).toBeNull();
   });
 });

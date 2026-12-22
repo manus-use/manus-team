@@ -491,6 +491,8 @@ export interface SocketHandlers {
   board?: (request: Record<string, unknown>, signal: AbortSignal | undefined) => unknown;
   /** A cron command, `{cron, token, input}` or `{cron, run, token, input}`; absent with cron off. */
   cron?: (request: Record<string, unknown>) => unknown;
+  /** The read-only queries of an ordinary Lark turn. */
+  chatRead?: (request: Record<string, unknown>) => unknown;
   /** A woken turn's show or unblock, `{wake, token, input}` (wake spec §9.2); absent with the board or wakes off. */
   wake?: (request: Record<string, unknown>) => unknown;
   /** What a nudge asks for: a dispatcher pass and a cron tick. Never throws into a request. */
@@ -554,6 +556,11 @@ export class SocketHandler {
     if (raw['nudge'] === true && Object.keys(raw).length === 1) {
       this.#nudge();
       return { ok: true };
+    }
+    if (Object.hasOwn(raw, 'chat_read')) {
+      const read = this.#handlers.chatRead;
+      if (read === undefined) return { ok: false, code: 'kanban_off', message: 'Chat board reads are unavailable.' };
+      return await read(raw);
     }
     if (Object.hasOwn(raw, 'cron')) {
       const cron = this.#handlers.cron;

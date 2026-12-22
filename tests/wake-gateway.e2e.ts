@@ -240,7 +240,9 @@ describe('wakes through createGateway', () => {
     expect(first?.prompt).toMatch(/^Board update: you are woken because wake is on for these tasks \(set by Alice\)\./);
     expect(first?.prompt).toContain(`${taskId}: Book the SLOW venue`);
     expect(first?.token).toBe(true);
+    expect(first).toMatchObject({ read: 'unauthorized' });
     expect(second?.prompt).toContain('what is next?');
+    expect(second).toMatchObject({ read: 'ok' });
     await until('the woken card to finish', () => (lark.cards[0]?.finishes.length ?? 0) > 0);
     expect(lark.cards[0]?.finishes[0]).toMatch(/^_\(woken by the board, as Alice\)_/);
     expect(wakes()).toEqual([{ state: 'delivered', attempt: 1, principal: 'lark:on_owner' }]);

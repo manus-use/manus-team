@@ -11,9 +11,9 @@ import { mtFixture, type MtFixture } from './helpers/mt.js';
 /**
  * A woken turn's shell (wake spec §9.2): with `MT_WAKE_TOKEN` and no board run's
  * variables, `mt kanban task unblock` and `task show` ask the gateway first. Its
- * answer is printed as the operator's would be; `not_woken` goes on as before
- * wakes, today's refusal with cron on and the operator's command with cron off;
- * a refusal, or a gateway that cannot be reached, has no fallback.
+ * answer keeps the operator's output format. After `not_woken`, only show can
+ * continue with a separate chat read token. Refusals and unreachable gateways
+ * never fall back to the operator, with cron on or off.
  */
 
 const TOKEN = 'T'.repeat(43);
@@ -76,14 +76,15 @@ describe('mt kanban task unblock in a woken shell', () => {
     expect(getTask(db, taskId)?.phase).toBe('blocked');
   });
 
-  it("on not_woken gives today's refusal with cron on, and runs the operator's unblock with cron off", async () => {
+  it("on not_woken refuses unblock with cron on and off", async () => {
     const { taskId, socket } = await setup({ ok: false, code: 'not_woken', message: 'this turn was not woken by the board' });
     const on = await fx.run(['kanban', 'task', 'unblock', taskId], { env: cronOn(socket) });
     expect(on.code).toBe(1);
     expect(on.err).toContain("mt kanban task unblock is an operator's command, not an agent's; this shell has MT_CRON_TOKEN set");
     expect(getTask(db, taskId)?.phase).toBe('blocked');
     const off = await fx.run(['kanban', 'task', 'unblock', taskId], { env: cronOff(socket) });
-    expect(off).toMatchObject({ code: 0, out: `${taskId} is unblocked, back to open` });
+    expect(off.code).toBe(1);
+    expect(getTask(db, taskId)?.phase).toBe('blocked');
     expect(asked).toHaveLength(2);
   });
 
@@ -145,8 +146,8 @@ describe('mt kanban task show in a woken shell', () => {
     const on = await fx.run(['kanban', 'task', 'show', taskId], { env: cronOn(socket) });
     expect(on.err).toContain("mt kanban task show is an operator's command, not an agent's");
     const off = await fx.run(['kanban', 'task', 'show', taskId], { env: cronOff(socket) });
-    expect(off.code).toBe(0);
-    expect(off.out.split('\n')[0]).toBe(`a task (${taskId}): blocked`);
+    expect(off.code).toBe(1);
+    expect(off.out).toBe('');
     const gone = await fx.run(['kanban', 'task', 'show', taskId], { env: cronOff(join(fx.root, 'none.sock')) });
     expect(gone).toMatchObject({ code: 1, err: 'mt: the gateway cannot be reached at MT_KANBAN_SOCKET, so nothing was shown' });
   });
