@@ -1181,7 +1181,10 @@ function listWorkflowFiles(rest: readonly string[], io: MtIo): Promise<number> {
             name: w.name,
             description: w.description ?? null,
             board: w.board ?? null,
-            params: w.params.map((p) => ({ name: p.name, list: p.list, required: p.required, default: p.default ?? null, description: p.description ?? null })),
+            params: w.params.map((p) => ({
+              name: p.name, list: p.list, required: p.source ? false : p.required, default: p.default ?? null,
+              description: p.description ?? null, ...(p.source ? { source: p.source } : {}),
+            })),
           })),
           not_usable: list.broken,
         },

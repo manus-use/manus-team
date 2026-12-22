@@ -29,9 +29,10 @@ export const WORKFLOW_LIMITS = {
   fileBytes: 64 * 1024,
 } as const;
 
-/** A param (workflows spec §2): text, or a list with `list: true`; required, or with a default. */
+/** Caller inputs are required or have a default. A sender binding is supplied by the gateway. */
 export interface WorkflowParam {
   name: string;
+  source?: 'sender_union_id';
   list: boolean;
   required: boolean;
   default: string | string[] | undefined;
@@ -245,6 +246,8 @@ function references(
       if (lateItem) fail(`${place} uses {{item}}, a result's: a result fills only a title and a body`);
     } else if (!params.has(name)) {
       fail(`${place} names {{${name}}}, which is no param this file declares`);
+    } else if (params.get(name)?.source === 'sender_union_id' && !place.endsWith('.body')) {
+      fail(`${place} names {{${name}}}: a sender union ID can only fill a task body`);
     }
   }
 }
@@ -268,9 +271,17 @@ function paramOf(name: string, value: unknown, path: string): WorkflowParam {
   if (problem !== undefined) fail(`${place}: ${problem}`);
   if (name === ITEM) fail(`${place}: item is the for_each item's name, and no param's`);
   const map = section(path, place, value ?? {});
-  reject(path, place, map, ['list', 'required', 'default', 'description'], HINTS);
+  reject(path, place, map, ['list', 'required', 'default', 'description', 'source'], HINTS);
   for (const key of ['list', 'required'] as const) {
     if (map[key] !== undefined && typeof map[key] !== 'boolean') fail(`${place}.${key} is true or false`);
+  }
+  if (map['source'] !== undefined) {
+    if (map['source'] !== 'sender_union_id') fail(`${place}.source must be sender_union_id`);
+    if (map['list'] === true || map['required'] === false || map['default'] !== undefined) {
+      fail(`${place}.source supplies one required sender union ID and cannot have a default`);
+    }
+    return { name, source: 'sender_union_id', list: false, required: true, default: undefined,
+      description: optionalText(map['description'], `${place}.description`) };
   }
   const list = map['list'] === true;
   const required = map['required'] === true;
@@ -595,6 +606,7 @@ function checkName(
     }
     const param = params.get(ref);
     if (param === undefined) fail(`${where} names {{${ref}}}, which is no param this file declares`);
+    if (param.source === 'sender_union_id') fail(`${where} names {{${ref}}}: a sender union ID can only fill a task body`);
     if (param.list) fail(`${where} names {{${ref}}}, a list param: a name field takes one name, so a text param or {{item}}`);
     return;
   }
@@ -1294,6 +1306,7 @@ export function paramsLine(w: Workflow): string {
   if (w.params.length === 0) return 'none';
   return w.params
     .map((p) => {
+      if (p.source === 'sender_union_id') return `${p.name} (from Lark sender, omit this parameter)`;
       const how = [
         ...(p.list ? ['list'] : []),
         p.required ? 'required' : `default ${Array.isArray(p.default) ? p.default.join(', ') : (p.default ?? '')}`,
@@ -1389,7 +1402,13 @@ function titleParams(w: Workflow): Set<string> {
  * `via` is told: at the terminal, that it has no mentions (kanban spec §22.2);
  * from a run, that a person is given work from chat.
  */
-export function paramValues(w: Workflow, given: GivenParams, personOf?: PersonOf, via?: CreatedVia['kind']): Result<{ values: Map<string, ParamValue> }> {
+export function paramValues(
+  w: Workflow,
+  given: GivenParams,
+  personOf?: PersonOf,
+  via?: CreatedVia['kind'],
+  senderUnionId?: string,
+): Result<{ values: Map<string, ParamValue> }> {
   const declared = new Map(w.params.map((p) => [p.name, p]));
   const takes = w.params.length === 0 ? 'it takes none' : `it takes ${w.params.map((p) => p.name).join(', ')}`;
   const unknown = (key: string): Refusal => refuse('invalid', `workflow ${w.name} takes no param ${said(key)} (${takes})`);
@@ -1428,6 +1447,17 @@ export function paramValues(w: Workflow, given: GivenParams, personOf?: PersonOf
   const titled = titleParams(w);
   for (const p of w.params) {
     let value = raw.get(p.name) ?? p.default;
+    if (p.source === 'sender_union_id') {
+      if (via !== 'chat' || !senderUnionId || !/^on_[A-Za-z0-9_-]{1,64}$/.test(senderUnionId)) {
+        return refuse('sender_required', 'This workflow needs a Lark message with a verified sender. No ID can be supplied manually.');
+      }
+      // A slash-command shortcut can already include the verified sender. Treat it as
+      // an assertion only. Agent arguments must omit the field even if they guess right.
+      if (raw.has(p.name) && (given.from !== 'chat' || value !== senderUnionId)) {
+        return refuse('sender_managed', 'Omit sender-managed parameters. The gateway supplies them from the current Lark message.');
+      }
+      value = senderUnionId;
+    }
     if (value === undefined) return refuse('invalid', `workflow ${w.name} needs param ${p.name}${p.description === undefined ? '' : `: ${p.description}`}`);
     if (Array.isArray(value)) {
       if (value.length > DAG_LIMITS.listItems) return refuse('too_large', `param ${p.name} has ${value.length} items; a list has at most ${DAG_LIMITS.listItems}`);
@@ -1513,8 +1543,9 @@ export function expand(
   board: string,
   personOf?: PersonOf,
   via?: CreatedVia['kind'],
+  senderUnionId?: string,
 ): Result<{ dag: Dag; plan: Plan | null }> {
-  const params = paramValues(w, given, personOf, via);
+  const params = paramValues(w, given, personOf, via, senderUnionId);
   if (!params.ok) return params;
   const values = params.values;
   const textOf = (name: string): string => {

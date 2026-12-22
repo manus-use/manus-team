@@ -54,6 +54,7 @@ import {
 } from '../db/kanban-read.js';
 import { CHAT_ID, THREAD_ID } from '../core/lark-ids.js';
 import { buildEnv } from '../driver/env.js';
+import { unionIdOf } from './people.js';
 import { nameProblem, visible } from '../names.js';
 import { redactKnownSecrets, withholdSecretPrefix } from '../secrets.js';
 import { stripControl } from '../text.js';
@@ -1943,7 +1944,11 @@ export class KanbanService {
     const routed = startBoard(read.workflow, path);
     if (!routed.ok) return routed;
     // The start's kind, for an `@` with no mention to resolve it by: the terminal's refusal, or a run's (workflows spec §18.3).
-    const expanded = expand(read.workflow, req.params, routed.board, req.personOf, kind);
+    // Only the gateway's Lark path supplies a sender. The session owner, another
+    // task's creator, CLI flags and worker parameters cannot provide this identity.
+    const sender = req.createdVia?.kind === 'chat' && req.createdVia.channel === 'lark'
+      ? unionIdOf(req.createdBy) : undefined;
+    const expanded = expand(read.workflow, req.params, routed.board, req.personOf, kind, sender);
     if (!expanded.ok) return expanded;
     const shaped = checkDagShape(expanded.dag, 'expansion');
     if (!shaped.ok) return shaped;
@@ -2084,6 +2089,7 @@ export class KanbanService {
     if (size > DAG_LIMITS.bytes) {
       return board.refuse('too_large', `workflow ${shaped.workflow.name}'s plan is ${size} bytes with these params; it may be at most ${DAG_LIMITS.bytes}`);
     }
+    const senderParams = shaped.workflow.params.filter((p) => p.source === 'sender_union_id').map((p) => p.name);
     return this.#write(shaped, {
       plan,
       ...(wake.wake === undefined ? {} : { wake: wake.wake }),
@@ -2093,7 +2099,7 @@ export class KanbanService {
       board: shaped.board,
       key: key.key,
       createdBy: req.createdBy,
-      createdVia: req.createdVia,
+      createdVia: req.createdVia.kind === 'chat' && senderParams.length ? { ...req.createdVia, senderParams } : req.createdVia,
       ...(req.follow === undefined ? {} : { follow: req.follow }),
     });
   }

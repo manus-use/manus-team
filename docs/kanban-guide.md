@@ -1492,11 +1492,18 @@ steps:
   a `for_each` step waits for all of its tasks.
 - **`for_each: <list param>`** makes one task an item, with `{{item}}` set to the item. Two
   `for_each` steps over one list are linked all to all: each review waits for every evaluation.
-- **Params** are text, or lists with `list: true`; each is `required: true` or has a `default`.
+- **Caller parameters** are text, or lists with `list: true`. Each is `required: true` or has a `default`.
   `{{name}}` fills them into the text fields, a list as its items joined by `, `. In
   `assignee`, `reviewer` and `workspace` the whole value may be one reference, `"{{reviewer}}"`,
   and it is checked as a name. **Quote a value that starts with `{{`**: YAML reads an unquoted
   `{{reviewer}}` as a mapping.
+- **Sender parameters** use `source: sender_union_id`. For example, declare
+  `recipient: { source: sender_union_id }` under `params` and use `{{recipient}}` in a task body.
+  Omit this parameter during preview and start. The gateway fills it from the current Lark
+  message. No Lark directory lookup is needed. It is one required value and takes no default.
+  These workflows require a Lark chat sender, so terminal and worker starts are refused.
+  Chat views hide the bound value in workflow parameters and task bodies. The worker and
+  the stored workflow still receive the ID. Use this only for trusted roles that need it.
 - **Params never reach a gate.** A gate is a shell command the gateway runs; a `{{` in one is an
   error. A gate that needs a value names it as an environment variable, `$NAME`, from the role's
   environment.

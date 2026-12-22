@@ -79,6 +79,8 @@ export type CreatedVia =
       chatType?: 'p2p' | 'group';
       /** The gateway role acting on behalf of the human creator. */
       dispatch?: { role: string; sessionId: string; turnId: string };
+      /** Bound parameter names survive changes to the workflow file for chat display. */
+      senderParams?: string[];
     }
   | { kind: 'run'; runId: string }
   | { kind: 'operator' }
@@ -432,6 +434,9 @@ export type RefusalCode =
   | 'not_found'
   /** The input itself is wrong: an empty title, an unknown contract field. */
   | 'invalid'
+  /** A workflow needs an authenticated chat sender, or a caller tried to supply that parameter. */
+  | 'sender_required'
+  | 'sender_managed'
   /** The task's phase does not allow this. */
   | 'illegal_transition'
   /** The role is not configured, or its agent is supervised. */

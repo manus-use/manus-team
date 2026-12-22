@@ -6,6 +6,7 @@ import { commentsOf, eventsOf, getInstance, getTask, subscriptionsOf } from '../
 import { createSession } from '../src/db/sessions.js';
 import { createTurn, endTurn, setTurnState } from '../src/db/turns.js';
 import { CHAT_DISPATCH, ChatDispatchApi } from '../src/kanban/chat-dispatch.js';
+import { ChatReadApi } from '../src/kanban/chat-read-api.js';
 import { ChatReadTokens } from '../src/kanban/chat-read-tokens.js';
 import { WORKER_LIMITS } from '../src/kanban/limits.js';
 import { KanbanService } from '../src/kanban/service.js';
@@ -219,6 +220,60 @@ describe('delegation through KanbanService', () => {
     expect(send('task new', ...make)).toMatchObject({ code: 'board_changed' });
     expect(service.list('default')).toHaveLength(0);
     expect(passes).toBe(0);
+  });
+
+  it('binds the current sender in preview and start, refuses agent overrides and hides the ID on readback', () => {
+    const path = join(t.dir, 'workflows', 'brief.yaml');
+    writeFileSync(path, [
+      'board: other',
+      'params: { recipient: { source: sender_union_id, required: true }, topic: { required: true } }',
+      'steps:',
+      '  share: { title: "Brief for {{topic}}", body: "Share with {{recipient}}", assignee: worker }',
+    ].join('\n'));
+    const reads = new ChatReadApi({ db: t.db, service, tokens, canTalk: () => true, nameOf: () => undefined });
+    const read = (verb: string, ...args: string[]) => reads.handle({ chat_read: verb, token, args });
+    const args = ['brief', '--param', 'topic=Events', '--board', 'other'];
+    const before = total();
+    expect(read('workflow list', '--board', 'other')).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ name: 'brief', params: [
+        { name: 'recipient', source: 'sender_union_id', required: false, list: false },
+        { name: 'topic', required: true, list: false },
+      ] }),
+    ]) });
+    const preview = read('workflow preview', ...args);
+    expect(preview).toMatchObject({ ok: true, items: [{ title: 'Brief for Events' }] });
+    expect(JSON.stringify(preview)).not.toContain('on_op');
+    for (const supplied of ['on_alice', 'on_op', '']) {
+      expect(read('workflow preview', ...args, '--param', 'recipient=' + supplied)).toMatchObject({ code: 'sender_managed' });
+      expect(send('workflow start', ...args, '--param', 'recipient=' + supplied)).toMatchObject({ code: 'sender_managed' });
+    }
+    expect(total()).toBe(before);
+    const made = send('workflow start', ...args);
+    expect(made).toMatchObject({ ok: true, board: 'other' });
+    expect(send('workflow start', ...args)).toMatchObject({ ...made, existing: true });
+    expect(getInstance(t.db, String(made['instance_id']))).toMatchObject({
+      createdBy: 'lark:on_op', dag: { params: { topic: 'Events', recipient: 'on_op' } },
+    });
+    const task = service.list('other')[0]!.task;
+    expect(task.body).toBe('Share with on_op');
+    writeFileSync(path, 'steps: { changed: { title: Changed } }');
+    expect(read('task show', task.taskId)).toMatchObject({ task: { body: 'Share with [Lark sender]' } });
+    expect(JSON.stringify([made, read('workflow show', String(made['instance_id'])), read('task show', task.taskId)])).not.toContain('on_op');
+    expect(passes).toBe(1);
+  });
+
+  it('requires a real Lark sender and never accepts an identity from terminal or worker input', () => {
+    writeFileSync(join(t.dir, 'workflows', 'share.yaml'),
+      'params: { recipient: { source: sender_union_id } }\nsteps: { share: { title: Share, body: "{{recipient}}", assignee: worker } }');
+    const read = new ChatReadApi({ db: t.db, service, tokens, canTalk: () => true, nameOf: () => undefined });
+    tokens.begin(session, 'msg1', key, { ...sender, unionId: null });
+    expect(read.handle({ chat_read: 'workflow preview', token, args: ['share'] })).toMatchObject({ code: 'sender_required' });
+    const before = total();
+    for (const createdVia of [{ kind: 'operator' }, { kind: 'chat', ...key, channel: 'other' }] as const) {
+      const req = { workflow: 'share', createdVia, createdBy: 'lark:on_op', params: { from: 'json' as const, params: { recipient: 'on_op' } } };
+      expect(service.startWorkflow(req)).toMatchObject({ code: 'sender_required' });
+    }
+    expect(total()).toBe(before);
   });
 
   it('checks the workflow destination and returns one instance for repeated starts', () => {

@@ -48,6 +48,19 @@ function dagOf(r: Result<{ dag: Dag }>): Dag {
 
 const refusal = (r: Result<object>): { code: string; message: string } | undefined => (r.ok ? undefined : { code: r.code, message: r.message });
 
+describe('verified sender input', () => {
+  it('refuses a worker, a malformed sender and caller parameters even if they name the real sender', () => {
+    const w = workflow('params: { who: { source: sender_union_id } }\nsteps: { share: { title: Report, body: "{{who}}" } }');
+    expect(expand(w, json({ who: 'on_bob' }), 'default', undefined, 'run')).toMatchObject({ code: 'sender_required' });
+    expect(expand(w, chat(), 'default', undefined, 'chat', 'ou_wrong')).toMatchObject({ code: 'sender_required' });
+    expect(expand(w, terminal(['who', 'on_bob']), 'default', undefined, 'chat', 'on_bob')).toMatchObject({ code: 'sender_managed' });
+    for (const sender of ['on_bob', 'on_carol']) {
+      const dag = dagOf(expand(w, terminal(), 'default', undefined, 'chat', sender));
+      expect(dag.tasks[0]?.body).toBe(sender);
+    }
+  });
+});
+
 describe('the expansion of the example', () => {
   it('makes the DAG of the spec, every key written, its params with their default', () => {
     const dag = dagOf(expand(vendorEval(), json({ topic: 'log storage', vendors: ['acme', 'globex'] }), 'research'));

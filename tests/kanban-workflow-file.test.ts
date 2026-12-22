@@ -72,12 +72,32 @@ describe('the example of the spec', () => {
   });
 });
 
+describe('sender parameters', () => {
+  const declared = '  recipient: { source: sender_union_id }';
+  it('takes scalar sender bindings and describes them as gateway inputs', () => {
+    const r = checkWorkflow('brief', oneStep('    body: "Share with {{recipient}}"', declared), FACTS);
+    expect(r.ok && paramsLine(r.workflow)).toBe('recipient (from Lark sender, omit this parameter)');
+    for (const spec of ['source: unknown', 'source: null', 'source: sender_union_id, default: other',
+      'source: sender_union_id, list: true', 'source: sender_union_id, required: false']) {
+      expect(problem(oneStep('', '  recipient: { ' + spec + ' }'))).toMatch(/recipient.source/);
+    }
+  });
+
+  it('keeps the identity out of titles, contracts, assignments and routing', () => {
+    for (const field of ['title', 'outcome', 'verify', 'assignee', 'reviewer', 'workspace']) {
+      const text = oneStep(field === 'title' ? '' : '    ' + field + ': "{{recipient}}"', declared);
+      expect(problem(field === 'title' ? text.replace('A task', '"{{recipient}}"') : text), field).toMatch(/only fill a task body/);
+    }
+    expect(problem(oneStep('    for_each: recipient', declared))).toMatch(/list param/);
+  });
+});
+
 describe('the keys', () => {
   it('refuses an unknown one at each level, naming it and its place', () => {
     expect(problem('steps:\n  a: { title: A }\nname: x\n')).toBe('unknown setting name (known: description, board, params, steps)');
     expect(problem(oneStep('    timeout: 3\n'))).toMatch(/^unknown setting steps\.a\.timeout \(known: title, body, assignee, /);
     expect(problem(oneStep('', '  topic: { required: true, kind: text }'))).toBe(
-      'unknown setting params.topic.kind (known: list, required, default, description)',
+      'unknown setting params.topic.kind (known: list, required, default, description, source)',
     );
     expect(problem(oneStep('    gates:\n      - { command: "true", timeout: 3 }\n'))).toBe(
       'unknown setting steps.a.gates[0].timeout (known: command, timeout_s)',

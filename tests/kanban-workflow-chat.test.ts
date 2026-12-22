@@ -106,6 +106,25 @@ function instanceOf(text: string): string {
 }
 
 describe('/kanban workflow start', () => {
+  it('binds a sender for slash commands and allows an existing shortcut to assert only the same identity', async () => {
+    writeFileSync(join(dir, 'share.yaml'), [
+      'params: { recipient: { source: sender_union_id } }',
+      'steps: { share: { title: Share, body: "Share with {{recipient}}", assignee: worker } }',
+    ].join('\n'));
+    const run = async (args: string) => (await chat.run(args, message(TOPIC), TOPIC)).text;
+    expect(await run('workflow preview share')).toContain('Nothing was made');
+    expect(await run('workflow start share recipient=on_guest')).toContain('Omit sender-managed');
+    expect(members()).toHaveLength(0);
+    for (const suffix of ['', ' recipient=on_owner']) {
+      const id = instanceOf(await run('workflow start share' + suffix));
+      expect(getInstance(t.db, id)?.dag.params).toEqual({ recipient: 'on_owner' });
+      expect(await run('workflow show ' + id)).not.toContain('on_owner');
+      const body = await run('task show ' + members().at(-1));
+      expect(body).toContain('Lark sender');
+      expect(body).not.toContain('on_owner');
+    }
+  });
+
   it('answers in a group at chat scope in the thread\'s words, the chat\'s beside them, naming the instance, every member held when the dispatcher is told, once', async () => {
     const answer = await chat.run(START, message(TEAM), TEAM);
     const id = instanceOf(answer.text);

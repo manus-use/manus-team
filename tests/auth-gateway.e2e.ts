@@ -243,7 +243,8 @@ describe('optional Kanban dispatch through the gateway shim', () => {
     }
     mkdirSync(join(home, 'workflows'));
     writeFileSync(join(home, 'workflows', 'brief.yaml'),
-      'params: { topic: { required: true } }\nsteps:\n  draft: { title: "Brief on {{topic}}", assignee: worker }\n');
+      'params: { topic: { required: true }, recipient: { source: sender_union_id } }\nsteps:\n' +
+      '  draft: { title: "Brief on {{topic}}", body: "Share with {{recipient}}", assignee: worker }\n');
     config = loadConfig(Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('MT_AGENT_'))), () => undefined);
     config.kanban.enabled = true;
     config.kanban.wake.enabled = false;
@@ -269,6 +270,8 @@ describe('optional Kanban dispatch through the gateway shim', () => {
     expect(getTask(db, op.task.task_id)).toMatchObject({ createdBy: 'lark:on_bob', createdVia: { dispatch: { role: 'default' } } });
     expect(subscriptionsOf(db, op.task.task_id)).toMatchObject([{ conversationId: 'oc_team', chatType: 'group' }]);
     expect(commentsOf(db, op.task.task_id)).toHaveLength(1);
+    expect(db.prepare("select body from kanban_tasks where title='Brief on Events'").pluck().get()).toBe('Share with on_bob');
+    expect(JSON.stringify(op.workflow)).not.toContain('on_bob');
     await until('both tasks to be executed by runs', () => db.prepare("select count(*) as n from kanban_tasks where phase='done'").pluck().get() === 2);
     expect(db.prepare('select count(*) from kanban_tasks').pluck().get()).toBe(2);
   });

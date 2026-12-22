@@ -149,6 +149,15 @@ export function named(text: string, nameOf: NameOf | undefined): string {
   });
 }
 
+/** The worker needs the bound value in its instructions. Chat readers do not.
+ * Use the creator recorded at start, even if the workflow was edited or deleted. */
+export function chatTaskBody(task: TaskRow): string {
+  if (task.createdVia.kind !== 'chat' || !task.createdVia.senderParams?.length || !task.createdBy.startsWith('lark:on_')) {
+    return task.body;
+  }
+  return redactKnownSecrets(task.body).replaceAll(task.createdBy.slice('lark:'.length), '[Lark sender]');
+}
+
 /** A task's title as chat labels it: its principals by name (`named`), then masked, cut and escaped. */
 export function titleText(title: string, nameOf: NameOf | undefined, max = 200): string {
   return label(named(title, nameOf), max);
@@ -420,7 +429,7 @@ export function renderShow(view: TaskView, gates: readonly GateRow[], chatBoard:
     out.push(`children: ${view.children.map((c) => `${id(c.taskId)} (${view.statuses.get(c.taskId) ?? c.phase})`).join(', ')}`);
   }
   if (view.workdir !== undefined) out.push(workdirLine(view.workdir, label));
-  if (task.body.trim() !== '') out.push(block(named(task.body, nameOf), 1500));
+  if (task.body.trim() !== '') out.push(block(named(chatTaskBody(task), nameOf), 1500));
   const contract = Object.entries(task.contract).filter(([, v]) => v !== undefined && v.trim() !== '');
   if (contract.length > 0) {
     out.push('**Contract**');
@@ -776,7 +785,7 @@ function act(appId: string, run: RunRow, name: string, attempt: number | undefin
 /** The task's own text, as a card shows it: the body, then the contract. */
 function taskText(task: TaskRow, bodyMax: number, nameOf: NameOf | undefined): string[] {
   const out: string[] = [];
-  if (task.body.trim() !== '') out.push(block(named(task.body, nameOf), bodyMax));
+  if (task.body.trim() !== '') out.push(block(named(chatTaskBody(task), nameOf), bodyMax));
   const contract = Object.entries(task.contract).filter(([, v]) => v !== undefined && v.trim() !== '');
   if (contract.length > 0) {
     out.push('**Contract**');
@@ -1292,7 +1301,7 @@ export function renderInstance(
       name: string | null;
       board: string;
       createdBy: string;
-      createdVia: { kind: string };
+      createdVia: { kind: string; senderParams?: readonly string[] };
       createdAt: number;
       plan: Plan | null;
       dag: { params: Readonly<Record<string, string | readonly string[]>>; tasks: readonly FlowTask[] };
@@ -1321,7 +1330,8 @@ export function renderInstance(
     ...(view.description === undefined ? [] : [label(view.description, 300)]),
     `Started by ${makerText(instance.createdBy, nameOf)}, ${howMade(instance.createdVia, view.members[0]?.task.createdFromTask ?? null)}, ${whenText(instance.createdAt)}`,
   ];
-  const params = Object.entries(instance.dag.params);
+  const bound = instance.createdVia.kind === 'chat' ? instance.createdVia.senderParams : undefined;
+  const params = Object.entries(instance.dag.params).filter(([key]) => !bound?.includes(key));
   if (params.length > 0) head.push(paramsLine(params, nameOf));
   if (view.routingFailed !== undefined) {
     const at = new Date(view.routingFailed.at).toISOString().slice(11, 16);

@@ -4,7 +4,8 @@ import { nameProblem } from '../names.js';
 import { redactKnownSecrets } from '../secrets.js';
 import type { BindingKey, Principal } from '../types.js';
 import { LIST_FILTERS } from './chat-parse.js';
-import { listed, named, type NameOf } from './chat-render.js';
+import { chatTaskBody, listed, named, type NameOf } from './chat-render.js';
+import { personPrincipal } from './people.js';
 import type { ChatReadTokens } from './chat-read-tokens.js';
 import { cutToBytes } from './limits.js';
 import type { InstanceSummary, KanbanService } from './service.js';
@@ -83,14 +84,14 @@ export class ChatReadApi {
       return db.transaction(() => {
         const reader = tokens.reader(token);
         if (reader === undefined || !canTalk(reader.sender)) return DENIED;
-        return this.#read(reader.key, verb as Verb, query);
+        return this.#read(reader.key, reader.sender, verb as Verb, query);
       }).deferred();
     } catch {
       return { ok: false, code: 'unavailable', message: 'The board could not answer the query.' };
     }
   }
 
-  #read(key: BindingKey, verb: Verb, query: NonNullable<ReturnType<typeof parseQuery>>): Record<string, unknown> {
+  #read(key: BindingKey, sender: Principal, verb: Verb, query: NonNullable<ReturnType<typeof parseQuery>>): Record<string, unknown> {
     const { service } = this.deps;
     const { word, offset, pairs, asked } = query;
     const current = service.chatBoard(key).name;
@@ -139,7 +140,7 @@ export class ChatReadApi {
         return {
           ...result, board: task.board,
           task: {
-            ...summary(task, v.status), body: text(task.body, 2048),
+            ...summary(task, v.status), body: text(chatTaskBody(task), 2048),
             contract: Object.fromEntries(Object.entries(task.contract).map(([k, value]) => [k, text(value, 1024)])),
             block_kind: task.blockKind, block_reason: task.blockReason === null ? null : text(task.blockReason, 1024),
             cooldown_until: task.cooldownUntil,
@@ -174,7 +175,9 @@ export class ChatReadApi {
           const available = catalog.filter((w) => w.board === undefined || w.board === board);
           return { ...result, ...page(available, offset, (w) => ({
             name: w.name, pinned_board: w.board ?? null, description: text(w.description ?? ''),
-            params: w.params.map(({ name, list, required }) => ({ name, list, required })),
+            params: w.params.map(({ name, list, required, source }) => ({
+              name, list, required: source ? false : required, ...(source ? { source } : {}),
+            })),
           })) };
         }
         if (word === undefined) return BAD;
@@ -185,8 +188,9 @@ export class ChatReadApi {
         }
         const r = service.previewWorkflow({
           workflow: word, board, params: { from: 'terminal', pairs },
-          createdBy: 'chat-read', createdVia: { kind: 'chat', ...key },
+          createdBy: sender.unionId ? personPrincipal(sender.unionId) : 'chat-read', createdVia: { kind: 'chat', ...key },
         });
+        if (!r.ok && (r.code === 'sender_required' || r.code === 'sender_managed')) return { ok: false, code: r.code, message: r.message };
         if (!r.ok) return { ok: false, code: 'invalid', message: 'Cannot preview here. Check workflow parameters or use /kanban workflow preview in chat.' };
         if (r.dag.board !== board) return OTHER;
         return {

@@ -71,6 +71,20 @@ root and chat type when applicable. At group scope the group follows directly. A
 response goes back to the agent, so there is no separate slash-command reply to anchor a new
 thread. Return the actual board and IDs and distinguish acceptance from completion.
 
+### Sender parameters
+
+A workflow can declare a scalar with `source: sender_union_id`. Only a task body can reference
+it. List results label the source and report `required: false` to callers because they omit it.
+Preview and start use the same expansion logic. It reads the principal established by the
+gateway for this Lark message. A missing sender, worker or terminal cannot supply an identity.
+Agent-supplied values are refused. A slash-command shortcut can repeat the exact authenticated
+ID as an assertion. It cannot change the identity.
+
+The worker receives the bound value. The instance and task retain it with the usual board
+data. The names of bound parameters are saved with the chat origin so that task and instance
+views can hide the ID even after a template changes. A worker must keep identities out of
+public reports. This binding supplies data and conveys no additional permissions.
+
 ## 4. Request path
 
 The router offers dispatch only on eligible typed messages and records the grant at delivery.
