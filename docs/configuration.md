@@ -472,6 +472,10 @@ agent:
 - `max_running` caps the role's open agent runs. A role without one takes
   `kanban.max_running_per_role`; with neither it has no cap of its own. Either is refused above
   `kanban.max_running`.
+- `kanban.permission` in a **role** file is `read` by default. With the gateway board enabled,
+  `dispatch` also lets a sender with operate permission delegate an assigned task, start a named
+  workflow or send a steering comment in an ordinary chat turn. Only `read` and `dispatch` are
+  valid. New roles start at read even with `--clone-from`. See [delegating work in chat](kanban-guide.md#delegating-work-in-chat).
 - `tools`, a tool policy, is refused: no driver in this build can enforce one, and accepting it
   would leave a role believed restricted that is not.
 - The role's `.env` holds its secrets as `NAME=value` lines, given to its agent and masked. It may
@@ -622,8 +626,8 @@ With cron off, `/cron` says so and chat agents get no cron token. With it on, a 
 shell holds `MT_CRON_TOKEN`, so an agent can add a job of its own, and the operator's `mt service`,
 `mt update` and `mt cron` are refused there. Independently, enabling Kanban gives chat agents
 `MT_KANBAN_CHAT_TOKEN`, the socket and `mt` on their `PATH` for
-[board reads](kanban-guide.md#asking-a-chat-agent-about-the-board). Operator Kanban commands
-are refused in agent shells with either cron setting. The
+[board reads](kanban-guide.md#asking-a-chat-agent-about-the-board) and optional chat dispatch.
+Operator database commands are refused in agent shells with either cron setting. The
 startup log says, for instance,
 `cron: 0 active job(s), 0 paused; up to 2 fire(s) at once, each stopped after 600 s with no activity; new jobs in Asia/Shanghai (from cron.tz), and every job keeps its own zone`.
 More: [Cron jobs](../README.md#cron-jobs) and [the guide's section 15](kanban-guide.md#15-cron-jobs).
@@ -797,6 +801,7 @@ File only, and snake_case.
 |---|---|---|---|
 | `description` | the first line of `role.md` | | What `/role list` shows for the role. |
 | `workspace` | none: the task's | a configured workspace name | The workspace the role always works in. |
+| `kanban.permission` | `read` | `read` or `dispatch` | Chat delegation requires dispatch and a human operator. |
 | `max_running` | `kanban.max_running_per_role` | a whole number, at most `kanban.max_running` | Open agent runs as this role at once. |
 | `tools` | none | refused in this build | A tool policy; no driver can enforce one yet. |
 | `agent.driver` | `acp` | `acp` or `structured-cli` | As the gateway's `agent.driver`. |

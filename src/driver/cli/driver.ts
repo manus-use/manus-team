@@ -712,7 +712,7 @@ class CliRuntime implements AgentRuntime {
       // A resumed turn carries only the new message: the provider has the rest.
       const composed = resume === undefined ? this.#compose(input) : this.#alone(input);
       if (composed === undefined) {
-        const size = Buffer.byteLength(renderInput(input), 'utf8');
+        const size = Buffer.byteLength(renderCurrentInput(input), 'utf8');
         yield {
           kind: 'error',
           message:
@@ -1344,7 +1344,7 @@ class CliRuntime implements AgentRuntime {
 
   /** The message alone, for a resumed turn; undefined when it does not fit. */
   #alone(input: PromptInput): string | undefined {
-    const message = renderInput(input);
+    const message = renderCurrentInput(input);
     return Buffer.byteLength(message, 'utf8') > this.#maxPromptBytes ? undefined : message;
   }
 
@@ -1355,7 +1355,7 @@ class CliRuntime implements AgentRuntime {
    * cannot fix.
    */
   #compose(input: PromptInput): string | undefined {
-    const message = renderInput(input);
+    const message = renderCurrentInput(input);
     if (Buffer.byteLength(message, 'utf8') > this.#maxPromptBytes) return undefined;
 
     // Oldest first out. Recent turns are what a follow-up question refers to, and
@@ -1515,6 +1515,11 @@ class CliRuntime implements AgentRuntime {
 // ---------------------------------------------------------------------------
 // The prompt
 // ---------------------------------------------------------------------------
+
+function renderCurrentInput(input: PromptInput): string {
+  const message = renderInput(input);
+  return input.turnHint === undefined ? message : message + '\n\n' + input.turnHint;
+}
 
 function renderInput(input: PromptInput): string {
   const lines = [input.text];

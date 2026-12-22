@@ -1286,14 +1286,19 @@ parts that bear on the rest of this document:
   by name; per-session environment in `StartOptions`, which the actor receives through its deps and
   passes to every start; a channel per binding; and seeding a new session from another's provider
   session. The event log's schema
-  is unchanged (its text is now masked for known secrets, spec §10.1), and the actor's only change
-  is that environment.
+  is unchanged (its text is now masked for known secrets, spec §10.1).
 - **Chat reads use the gateway.** The router gives the running sender a temporary
   [read grant](specs/2026-12-22-chat-kanban-reads-design.md). The socket checks the actor token,
   binding, turn and sender's live talk permission. Boards organize work into queues. The
   conversation selects the default queue for lists and previews. A named board overrides it
-  for one query, and IDs resolve across boards. The person sends changes through `/kanban`.
-  Wakes and runs have separate permissions.
+  for one query, and IDs resolve across boards. A person can send changes through `/kanban`.
+- **[Chat dispatch](specs/2026-12-22-chat-kanban-dispatch-design.md) requires two permissions.**
+  An eligible human message to a role with `kanban.permission: dispatch` carries a turn reference
+  to the runtime. The gateway leaves this hint out of stored user input and local replay. The
+  socket checks the turn, role, binding, board and sender's live operate permission in the same
+  immediate transaction as the KanbanService write. Only an assigned task, named workflow start
+  or steering comment is allowed. The dispatcher still owns claims. Wakes and runs keep their
+  existing permissions.
 - **The board owns lifecycle truth.** A worker moves its card only by reporting — `mt kanban
   complete | review | block` over a local socket, authorized by a run-scoped token. A turn ending is
   not a report.

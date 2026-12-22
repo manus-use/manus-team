@@ -1147,12 +1147,12 @@ export class KanbanService {
    * run's, and an operator's, steer. Every caller says which: there is no default
    * to fall back on when a new caller forgets.
    */
-  comment(taskId: string, body: string, by: string, opts: { steers: boolean }): Result<{ comment: CommentRow }> {
+  comment(taskId: string, body: string, by: string, opts: { steers: boolean; via?: Extract<CreatedVia, { kind: 'chat' }> }): Result<{ comment: CommentRow }> {
     const ids = idsRefused(taskId);
     if (ids !== undefined) return ids;
     if (!isText(body) || body.trim() === '') return board.refuse('invalid', 'a comment needs text');
     if (!isRecord(opts) || typeof opts.steers !== 'boolean') return board.refuse('invalid', 'a comment says whether it steers');
-    return board.addComment(this.#db, taskId, by, body, this.#clock.now(), opts.steers);
+    return board.addComment(this.#db, taskId, by, body, this.#clock.now(), opts.steers, opts.via);
   }
 
   /**

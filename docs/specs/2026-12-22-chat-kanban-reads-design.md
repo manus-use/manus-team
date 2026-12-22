@@ -6,6 +6,9 @@ checks that person's authority, records who acted and keeps the right thread fol
 Board agents still execute work. This amends the shell rules in tier grants §6.3 and wake §§3.2a,
 9 and 13. It needs no migration, new human tier, configuration switch or new daemon.
 
+[Chat dispatch](2026-12-22-chat-kanban-dispatch-design.md) extends these defaults for roles
+that opt in. All seven reads and the human slash-command fallback remain available.
+
 ## 1. Choice
 
 When a person asks why a ready task has not started, the useful answer might be that the role

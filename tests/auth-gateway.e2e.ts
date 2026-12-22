@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LarkAdapter } from '../src/channel/lark/adapter.js';
 import type { Channel } from '../src/channel/types.js';
 import { loadConfig, type GatewayConfig } from '../src/config.js';
+import { commentsOf, getTask, subscriptionsOf } from '../src/db/kanban-read.js';
 import { resolveBinding } from '../src/db/bindings.js';
 import { createGateway, type Gateway } from '../src/index.js';
 import { mtCommand } from '../src/kanban/shim.js';
@@ -226,5 +227,49 @@ describe('a typed chat reads Kanban through the gateway shim', () => {
     expect(results.show).toMatchObject({ ok: true, board: 'project', task: { title: 'Read this project' } });
     expect(results.write).toMatchObject({ ok: false, code: 'operator_command' });
     expect(gateway.db.prepare('select count(*) as n from kanban_tasks').get()).toEqual({ n: 2 });
+  });
+});
+
+describe('optional Kanban dispatch through the gateway shim', () => {
+  it('delegates for the running operator and denies the next talk-only sender using the same chat', async () => {
+    for (const name of ['default', 'worker']) {
+      const dir = join(home, 'roles', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'config.yaml'), [
+        'agent:', '  driver: structured-cli', '  unsupervised: true', '  command: ' + JSON.stringify(process.execPath),
+        '  args: ' + JSON.stringify([AGENT]), name === 'default' ? 'kanban: { permission: dispatch }' : '',
+      ].join('\n'));
+      writeFileSync(join(dir, '.env'), name === 'default' ? 'FAKE_CLI_LOG=' + log : 'FAKE_CLI_MODE=kanban', { mode: 0o600 });
+    }
+    mkdirSync(join(home, 'workflows'));
+    writeFileSync(join(home, 'workflows', 'brief.yaml'),
+      'params: { topic: { required: true } }\nsteps:\n  draft: { title: "Brief on {{topic}}", assignee: worker }\n');
+    config = loadConfig(Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('MT_AGENT_'))), () => undefined);
+    config.kanban.enabled = true;
+    config.kanban.wake.enabled = false;
+    gateway = await createGateway(config, loadTeam(config, {}));
+    await gateway.start();
+    await inGroup(OWNER, '/auth grant @Carol Wu talk', [CAROL]);
+    await inGroup(BOB, 'dispatch-board-fixture operate');
+    await inGroup(CAROL, 'dispatch-board-fixture talk');
+    const report = async (name: string) => {
+      const file = join(root, name + '-dispatch.json');
+      await until('the ' + name + ' dispatch results', () => existsSync(file));
+      return JSON.parse(readFileSync(file, 'utf8'));
+    };
+    const op = await report('operate');
+    expect(op).toMatchObject({
+      hint: true, task: { ok: true, existing: false }, retry: { ok: true, existing: true, task_id: op.task.task_id },
+      comment: { ok: true }, workflow: { ok: true, existing: false }, stop: { code: 'operator_command' },
+    });
+    const talk = await report('talk');
+    expect(prompts().at(-1)).not.toContain('Gateway Kanban dispatch');
+    expect(talk).toMatchObject({ hint: false, task: { code: 'unauthorized' }, workflow: { code: 'unauthorized' }, comment: { code: 'unauthorized' } });
+    const db = gateway.db;
+    expect(getTask(db, op.task.task_id)).toMatchObject({ createdBy: 'lark:on_bob', createdVia: { dispatch: { role: 'default' } } });
+    expect(subscriptionsOf(db, op.task.task_id)).toMatchObject([{ conversationId: 'oc_team', chatType: 'group' }]);
+    expect(commentsOf(db, op.task.task_id)).toHaveLength(1);
+    await until('both tasks to be executed by runs', () => db.prepare("select count(*) as n from kanban_tasks where phase='done'").pluck().get() === 2);
+    expect(db.prepare('select count(*) from kanban_tasks').pluck().get()).toBe(2);
   });
 });

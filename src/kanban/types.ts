@@ -77,6 +77,8 @@ export type CreatedVia =
       rootId?: string;
       /** The chat's kind, from the message (wake spec §2.1): written to the task's subscription, so a wake can tell a direct message. */
       chatType?: 'p2p' | 'group';
+      /** The gateway role acting on behalf of the human creator. */
+      dispatch?: { role: string; sessionId: string; turnId: string };
     }
   | { kind: 'run'; runId: string }
   | { kind: 'operator' }

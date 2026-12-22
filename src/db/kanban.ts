@@ -132,11 +132,14 @@ function unmigratedWake(d: Db, wake: NewWake | undefined, via: CreatedVia): Refu
  */
 function tx<T extends object>(db: Db, fn: (d: Db) => Result<T>): Result<T> {
   try {
-    return txImmediate(db, (d) => {
+    const change = (d: Db) => {
       const r = fn(d);
       if (!r.ok) throw new Rollback(r);
       return r;
-    });
+    };
+    // Chat dispatch holds an immediate transaction across its authorization and
+    // write. A nested better-sqlite3 transaction is a savepoint, including on refusal.
+    return db.inTransaction ? db.transaction(change)(db) : txImmediate(db, change);
   } catch (err) {
     if (err instanceof Rollback) return err.refusal;
     throw err;
@@ -700,20 +703,22 @@ export function addComment(
   body: string,
   now: number,
   steers: boolean,
+  via?: Extract<CreatedVia, { kind: 'chat' }>,
 ): Result<{ comment: CommentRow }> {
   return tx(db, (d) => {
     if (getTask(d, taskId) === undefined) return refuse('not_found', `no task ${taskId}`);
-    return { ok: true, comment: insertComment(d, taskId, author, body, now, steers) };
+    return { ok: true, comment: insertComment(d, taskId, author, body, now, steers, via) };
   });
 }
 
-function insertComment(d: Db, taskId: string, author: string, body: string, now: number, steers: boolean): CommentRow {
+function insertComment(d: Db, taskId: string, author: string, body: string, now: number, steers: boolean, via?: Extract<CreatedVia, { kind: 'chat' }>): CommentRow {
   const masked = mask(body);
   const { lastInsertRowid } = d
     .prepare('INSERT INTO kanban_comments (task_id, author, body, created_at, steers) VALUES (?, ?, ?, ?, ?)')
     .run(taskId, author, masked, now, steers ? 1 : 0);
   // `steers` is recorded only when it is false, so a comment that steers reads as it always did.
-  record(d, { taskId, kind: 'commented', actor: author, payload: steers ? { body } : { body, steers: false } }, now);
+  const payload = { body, ...(steers ? {} : { steers: false }), ...(via === undefined ? {} : { via }) };
+  record(d, { taskId, kind: 'commented', actor: author, payload }, now);
   return { id: Number(lastInsertRowid), taskId, author, body: masked, createdAt: now };
 }
 

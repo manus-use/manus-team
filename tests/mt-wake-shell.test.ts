@@ -5,8 +5,8 @@ import { SCHEMA_DIR } from './helpers/db.js';
 import { mtFixture, type MtFixture } from './helpers/mt.js';
 import { newTask } from './helpers/kanban.js';
 
-/** Chat reads replace the old cron-off shell's ability to create a task,
- * start a workflow or set another wake. The scoped wake commands have
+/** Chat reads and turn-bound dispatch never use the terminal writer.
+ * The scoped wake commands have
  * separate real-socket coverage in mt-wake-ask and wake-envelope. */
 describe('Kanban operator commands in agent shells', () => {
   let fx: MtFixture;
@@ -46,12 +46,34 @@ describe('Kanban operator commands in agent shells', () => {
     expect(db.prepare('select count(*) as n from kanban_tasks').get()).toEqual({ n: 1 });
   });
 
+  it('keeps dispatch separate from workers, cron fires, wake-only shells and ordinary terminals', async () => {
+    const id = newTask(db).taskId;
+    const before = db.pragma('data_version', { simple: true });
+    const args = ['kanban', 'task', 'comment', id, 'test', '--turn', 't_1', '--json'];
+    for (const env of [
+      { MT_AGENT_SESSION: 'chat' }, { MT_WAKE_TOKEN: 'wake' },
+      { MT_KANBAN_RUN: 'r_1', MT_KANBAN_CHAT_TOKEN: 'read' }, { MT_CRON_FIRE: 'fire', MT_KANBAN_CHAT_TOKEN: 'read' },
+    ]) {
+      const r = await fx.run(args, { env });
+      expect(JSON.parse(r.out)).toMatchObject({ ok: false, code: 'operator_command' });
+    }
+    expect((await fx.run(args)).code).toBe(2);
+    expect(db.pragma('data_version', { simple: true })).toBe(before);
+  });
+
   it('never substitutes the local operator if the socket cannot answer', async () => {
     for (const token of ['', 'read']) {
       const env = { MT_AGENT_SESSION: 's_1', MT_KANBAN_CHAT_TOKEN: token, MT_KANBAN_SOCKET: join(fx.root, 'gone') };
-      const r = await fx.run(['kanban', 'task', 'list'], { env });
-      expect(r.code).toBe(1);
-      expect(JSON.parse(r.out)).toMatchObject({ ok: false, code: 'unreachable' });
+      for (const args of [
+        ['task', 'list'],
+        ['task', 'new', 'Draft', '--assignee', 'worker', '--turn', 't_1'],
+        ['workflow', 'start', 'weekly', '--turn=t_1'],
+        ['task', 'comment', 'k_1', 'hello', '--turn=t_1'],
+      ]) {
+        const r = await fx.run(['kanban', ...args], { env });
+        expect(r.code).toBe(1);
+        expect(JSON.parse(r.out)).toMatchObject({ ok: false, code: 'unreachable' });
+      }
     }
   });
 });

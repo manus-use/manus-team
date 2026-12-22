@@ -185,8 +185,10 @@ the database and post to Lark, and the waker wakes an agent with a turn in its c
 An agent's shell reaches the gateway through the worker socket, while the operator's `mt` opens
 the database itself and nudges the gateway over the socket after a change.
 In an ordinary chat turn, the agent can [read across boards and preview workflows](docs/kanban-guide.md#asking-a-chat-agent-about-the-board).
-Queries default to the chat's current board. For changes, the agent drafts a `/kanban` message
-for the person to send.
+Queries default to the chat's current board. By default the agent drafts a `/kanban` message
+for changes. With [dispatch enabled on the chat role](docs/kanban-guide.md#delegating-work-in-chat),
+a person with operate permission can also ask it to create an assigned task, start a workflow or
+post a steering comment.
 
 ## Quick start
 
@@ -212,8 +214,9 @@ for the person to send.
   the [board](docs/specs/2026-11-02-kanban-design.md), [workflows](docs/specs/2026-11-16-workflows-design.md),
   [cron](docs/specs/2026-11-16-cron-design.md), [tier grants](docs/specs/2026-11-18-tier-grants-design.md),
   [wake](docs/specs/2026-11-19-wake-design.md), [progress cards](docs/specs/2026-11-24-progress-cards-design.md),
-  [workflow routing](docs/specs/2026-11-26-workflow-routing-design.md) and
-  [chat agent reads](docs/specs/2026-12-22-chat-kanban-reads-design.md).
+  [workflow routing](docs/specs/2026-11-26-workflow-routing-design.md),
+  [chat agent reads](docs/specs/2026-12-22-chat-kanban-reads-design.md) and
+  [chat dispatch](docs/specs/2026-12-22-chat-kanban-dispatch-design.md).
 - [The architecture](docs/architecture.md), and [Design](#design) below for the ideas behind it.
 - The rest of this README: [Running it](#running-it), [Chat commands](#chat-commands),
   [The board from Lark](#the-board-from-lark), [Cron jobs](#cron-jobs) and [The mt command](#the-mt-command).
@@ -1159,7 +1162,7 @@ from its own shell, where the gateway sets `MT_CRON_TOKEN`: a chat agent's job p
 chat, and is accepted only during a turn an operator asked for; a board run's posts to its
 task's chat. An agent never sets a script, and pauses or removes only the jobs it made. With
 cron on, the operator's `mt service`, `mt update` and `mt cron` commands are refused in a chat
-agent's shell. Ordinary chat turns have read-only Kanban access with either cron setting.
+agent's shell. Kanban chat permissions are independent of cron and default to read-only.
 
 ## Repo layout
 

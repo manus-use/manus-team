@@ -75,6 +75,8 @@ export type PermissionOutcome =
 
 export interface PromptInput {
   text: string;
+  /** Extra gateway context for this invocation only. Omit from local transcript and replay. */
+  turnHint?: string;
   /**
    * Local filesystem paths. Attachments are injected as paths, never inlined:
    * inlining a 10 MB upload into a prompt burns the context window on bytes the

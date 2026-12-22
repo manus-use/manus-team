@@ -125,6 +125,21 @@ describe('mt role create', () => {
     expect(`${r.out}${r.err}${config}`).not.toMatch(/sk-not-for-printing/);
   });
 
+  it('checks chat permissions and never copies dispatch into a new role', async () => {
+    fx = mtFixture();
+    const dir = roleDir('lead', 'kanban: { permission: dispatch }\n' + ACP_AGENT);
+    expect(loadRoleDir('lead', dir, fx.env, new Set(['default'])).role.kanbanPermission).toBe('dispatch');
+    expect((await fx.run(['role', 'check', 'lead'])).out).toContain('chat Kanban permission dispatch');
+    expect((await fx.run(['role', 'create', 'copy', '--clone-from', 'lead'])).code).toBe(0);
+    expect(readFileSync(join(fx.home, 'roles', 'copy', 'config.yaml'), 'utf8')).not.toContain('dispatch');
+    for (const field of ['permission: operate', 'permission: true', 'permissions: dispatch', 'permission: null']) {
+      roleDir('lead', 'kanban: { ' + field + ' }\n' + ACP_AGENT);
+      expect(() => loadRoleDir('lead', dir, fx.env, new Set(['default']))).toThrow(/kanban/);
+    }
+    roleDir('lead', 'kanban: { permission: read }\n' + ACP_AGENT);
+    expect(loadRoleDir('lead', dir, fx.env, new Set(['default'])).role.kanbanPermission).toBe('read');
+  });
+
   it('writes no max_running by default, and leaves out the one roles/default has', async () => {
     fx = mtFixture();
     expect((await fx.run(['role', 'create', 'plain'])).code).toBe(0);

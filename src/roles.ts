@@ -83,6 +83,8 @@ export interface Role {
    * says which.
    */
   maxRunning?: number;
+  /** Only for human-initiated chat turns. Omitted means read. */
+  kanbanPermission?: 'read' | 'dispatch';
 }
 
 /**
@@ -203,7 +205,13 @@ export function loadRoleDir(
   }
   const root = section(configPath, '', parsed ?? {});
   const agentRaw = subsection(configPath, root, 'agent');
-  reject(configPath, '', root, ['description', 'workspace', 'max_running', 'tools', 'agent'], HINTS);
+  reject(configPath, '', root, ['description', 'workspace', 'max_running', 'tools', 'agent', 'kanban'], HINTS);
+  const kanban = subsection(configPath, root, 'kanban');
+  reject(configPath, 'kanban', kanban, ['permission'], HINTS);
+  const permission = kanban['permission'];
+  if (permission !== undefined && permission !== 'read' && permission !== 'dispatch') {
+    throw new ConfigError(`${configPath}: kanban.permission must be read or dispatch`);
+  }
   reject(
     configPath,
     'agent',
@@ -284,6 +292,7 @@ export function loadRoleDir(
       secretValues: secretValuesOf({ ...fromGateway, ...fromFile }, maskExempt),
       ...(traexSkillDirs === undefined ? {} : { traexSkillDirs }),
       ...(maxRunning === undefined ? {} : { maxRunning }),
+      ...(permission === undefined ? {} : { kanbanPermission: permission }),
     },
     notes,
   };

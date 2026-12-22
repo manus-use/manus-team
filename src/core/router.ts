@@ -8,6 +8,8 @@ import { forDisplay, truncate } from '../channel/escape.js';
 import { redactKnownSecrets } from '../secrets.js';
 import { isResumableProviderId } from '../provider-id.js';
 import { label } from '../kanban/chat-render.js';
+import type { ChatReadTokens } from '../kanban/chat-read-tokens.js';
+import type { ChatDispatchApi } from '../kanban/chat-dispatch.js';
 import type {
   BindingKey,
   InboundAttachment,
@@ -103,7 +105,8 @@ export interface RouterDeps {
   /** The board's commands; absent when `kanban.enabled` is off, and `/kanban` says so. */
   kanban?: KanbanCommands;
   /** Only delivered, human-initiated turns get a read grant. The callback retires it at settlement. */
-  boardReads?: { begin(sessionId: string, turnKey: string, key: BindingKey, sender: Principal): () => void };
+  boardReads?: Pick<ChatReadTokens, 'begin'>;
+  boardDispatch?: Pick<ChatDispatchApi, 'offer' | 'hint'>;
   /**
    * Told of each turn just before it is submitted, with the key the actor will
    * give it and whether its sender has operate tier: a chat agent's `mt cron add`
@@ -266,14 +269,17 @@ export class Router {
         this.#deps.authorizer.hasTier(message.sender, 'operate'),
       );
       const reads = this.#deps.boardReads;
+      const dispatch = this.#deps.boardDispatch;
+      const grant = dispatch?.offer(session.id, key, message);
       let retire: (() => void) | undefined;
       queued = actor.submit({
         messageId: message.messageId,
         appId: message.appId,
         input: { text: message.text, paths: pathsOf(message) },
+        ...(dispatch && grant ? { turnHint: (id: string) => dispatch.hint(id, grant) } : {}),
         ...(reads === undefined ? {} : {
           onPrompted: () => {
-            retire = reads.begin(session.id, turnIdempotencyKey(message.appId, message.messageId), key, message.sender);
+            retire = reads.begin(session.id, turnIdempotencyKey(message.appId, message.messageId), key, message.sender, grant);
           },
         }),
         ...(target.replyTo === undefined ? {} : { replyTo: target.replyTo }),

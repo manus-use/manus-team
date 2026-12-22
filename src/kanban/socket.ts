@@ -491,6 +491,8 @@ export interface SocketHandlers {
   board?: (request: Record<string, unknown>, signal: AbortSignal | undefined) => unknown;
   /** A cron command, `{cron, token, input}` or `{cron, run, token, input}`; absent with cron off. */
   cron?: (request: Record<string, unknown>) => unknown;
+  /** Explicit delegation by a typed chat turn. The handler validates the entire envelope. */
+  chatDispatch?: (request: Record<string, unknown>) => unknown;
   /** The read-only queries of an ordinary Lark turn. */
   chatRead?: (request: Record<string, unknown>) => unknown;
   /** A woken turn's show or unblock, `{wake, token, input}` (wake spec §9.2); absent with the board or wakes off. */
@@ -556,6 +558,11 @@ export class SocketHandler {
     if (raw['nudge'] === true && Object.keys(raw).length === 1) {
       this.#nudge();
       return { ok: true };
+    }
+    if (Object.hasOwn(raw, 'chat_dispatch')) {
+      const dispatch = this.#handlers.chatDispatch;
+      if (!dispatch) return { ok: false, code: 'unauthorized', message: 'Kanban chat dispatch is disabled.' };
+      return await dispatch(raw);
     }
     if (Object.hasOwn(raw, 'chat_read')) {
       const read = this.#handlers.chatRead;

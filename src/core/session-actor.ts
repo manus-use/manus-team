@@ -114,6 +114,8 @@ export interface SubmitRequest {
   onTurn?: (turn: { created: boolean }) => void;
   /** Called once, when the prompt is handed to the agent, after the runtime started (wake spec §5.5). */
   onPrompted?: () => void;
+  /** Runtime-only context for this prompt. Never persist it in the user's message or replay it. */
+  turnHint?: (turnId: string) => string;
 }
 
 /** How long a woken turn's setter's name may be in its `turn_submitted`: a name's cut in chat (kanban spec §9.3). */
@@ -393,7 +395,9 @@ export class SessionActor {
       if (delivered) this.#callback('onPrompted', () => req.onPrompted?.());
 
       let terminal: TurnTerminal | undefined;
-      for await (const event of runtime.prompt(req.input)) {
+      const input = req.turnHint === undefined ? req.input :
+        { ...req.input, turnHint: req.turnHint(turnId) };
+      for await (const event of runtime.prompt(input)) {
         sawEvent = true;
         const seen = await this.#onDriverEvent(event, turnId, generation);
         if (seen !== undefined) terminal = seen;

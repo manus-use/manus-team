@@ -211,7 +211,7 @@ describe('the commands the skill quotes', () => {
     expect(slash).toContain('/role list');
   });
 
-  it.each([true, false])('describes a read-only chat shell with cron enabled %s', async (cron) => {
+  it.each([true, false])('defaults to a read-only chat shell with cron enabled %s', async (cron) => {
     const chat = { ...env, MT_AGENT_SESSION: 's_1', MT_KANBAN_CHAT_TOKEN: mintToken(), ...(cron ? { MT_CRON_TOKEN: mintToken() } : {}) };
     const out: string[] = [];
     const err: string[] = [];

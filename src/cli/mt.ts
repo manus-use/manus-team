@@ -14,7 +14,7 @@ import { updateCommand, type UpdateDeps } from './update.js';
 import { AUTH_USAGE, authCommand } from './auth.js';
 import { CRON_USAGE, cronAgent, cronOperator } from './cron.js';
 import { CRON_COMMANDS } from '../cron/worker.js';
-import { chatRead } from './chat-read.js';
+import { chatKanban } from './chat-kanban.js';
 import { asksWake, wokenTask } from './wake.js';
 import { workflowCheck } from './workflow.js';
 import { workspaceAdd, workspaceList } from './workspace.js';
@@ -118,10 +118,13 @@ const USAGE = [
   '  mt kanban workflow archive <instance> [--board <name>] [--json]',
   '  mt kanban workflow reconcile <instance> [--board <name>] [--json]',
   '  mt kanban people [--json]',
-  'Chat agents can read through the gateway (JSON only). Send changes with /kanban in chat.',
+  'Chat agents can read through the gateway (JSON only). Use /kanban for changes outside dispatch.',
   '  board list [all], task list, task show, workflow list, workflow instances, workflow show and workflow preview',
   '  Lists and previews default to the chat board. Use --board <name> on task and workflow reads to select another.',
   '  Show finds IDs across boards. With --board it checks the board. Use --offset N for another page of 30 (except task show).',
+  'Chat dispatch (role permission dispatch and an operator sender, only with the current --turn <id>):',
+  '  task new <title> --assignee <role>, workflow start <name> [--param key=value]..., task comment <id> <text>',
+  '  Optional --key <name> for another action of the same kind. Use --wake only on creation or start.',
   "the worker's commands, which work only in a board run's shell, where the gateway sets MT_KANBAN_RUN, MT_KANBAN_TOKEN and MT_KANBAN_SOCKET:",
   `  mt kanban <${AGENT_COMMANDS.join('|')}> < input.json`,
   CRON_USAGE,
@@ -198,8 +201,8 @@ function refuseInRun(command: string | undefined, rest: readonly string[], io: M
 }
 
 /**
- * Operator groups in a chat shell can only reach the scoped wake or chat
- * read APIs. A worker's name is the worker
+ * Operator groups in a chat shell can only reach the scoped wake, chat read
+ * or chat dispatch APIs. A worker's name is the worker
  * CLI's in any shell, so an agent's `show`, `comment` and `link` are always the
  * worker's; outside a run it says it needs one, before looking at its
  * arguments, and for those three that the operator's is under `task`. Any other
@@ -220,7 +223,7 @@ async function kanban(command: string | undefined, rest: readonly string[], io: 
       if (woken !== undefined) return woken;
     }
     if (inKanbanAgent(io.env)) {
-      const result = await chatRead(command, rest, io);
+      const result = await chatKanban(command, rest, io);
       return result ?? refuseInRun(command, rest, io);
     }
     const operator = withGatewayFile(io);

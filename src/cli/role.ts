@@ -172,17 +172,23 @@ export function roleCreate(name: string, opts: CreateOptions, io: MtIo): number 
     if (opts.description !== undefined) doc.set('description', opts.description);
     else if (opts.cloneFrom === undefined && !legacy) doc.delete('description');
     if (opts.cloneFrom === undefined && !legacy) doc.delete('max_running');
+    // Chat authority belongs to a particular role, even when cloning a role.
+    doc.delete('kanban');
     if (opts.ownWorkspace === true) doc.set('workspace', name);
     configText = String(doc);
-  } else if (opts.cloneFrom === undefined && !legacy) {
+  } else if (!legacy) {
     // A description says what one role is for, and a max_running how many of it
     // may run (spec §6.3), so a role made from default takes neither of
     // default's; --clone-from keeps the source's. A config that is not a map is
     // copied as it is, as before, for mt role check to report.
     const doc = parseDocument(configText);
-    if (doc.errors.length === 0 && isMap(doc.contents) && (doc.has('description') || doc.has('max_running'))) {
-      doc.delete('description');
-      doc.delete('max_running');
+    if (doc.errors.length === 0 && isMap(doc.contents) && (doc.has('kanban') ||
+        (opts.cloneFrom === undefined && (doc.has('description') || doc.has('max_running'))))) {
+      doc.delete('kanban');
+      if (opts.cloneFrom === undefined) {
+        doc.delete('description');
+        doc.delete('max_running');
+      }
       configText = String(doc);
     }
   }
@@ -480,6 +486,9 @@ export function roleCheck(only: string | undefined, io: MtIo): number {
   for (const role of real.roles ?? []) io.out(nativeLine(role));
   // One line a role: whether its agent asks before it acts (the ACP supervision spec §5).
   for (const role of real.roles ?? []) io.out(supervisionLine(role));
+  for (const role of real.roles ?? []) {
+    if (role.kanbanPermission !== undefined) io.out(`  ${role.name}: chat Kanban permission ${role.kanbanPermission}`);
+  }
   // One line a role with skills: each by name, its own or imported by agent.skills, and from where.
   for (const role of real.roles ?? []) {
     if (role.skills.length === 0) continue;

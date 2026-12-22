@@ -788,6 +788,42 @@ the chat's board for an unpinned workflow.
 This works with cron and wakes on or off. A board wake retains only its own scoped commands.
 An agent runs as the gateway's OS user, so the checks on `mt` do not isolate files on the host.
 
+### Delegating work in chat
+
+Chat roles default to `read`. To enable delegation for ordinary chats, turn on the gateway's
+`kanban.enabled` and add this section next to `agent` in `$MT_HOME/roles/default/config.yaml`.
+
+```yaml
+kanban:
+  permission: dispatch
+```
+
+Run `mt role check default` and restart the gateway. If you still use the gateway's `agent`
+block, see [roles](configuration.md#roles) for how to move it into a role first. Changing the
+shared default role affects all conversations. Only human senders with a Lark union ID and
+operate permission can delegate. Their permission is checked when they send the message and
+again at each write. A talk-only sender still gets the same reads. Importing the skill alone
+grants no permissions.
+
+| Ask the agent | What happens |
+| --- | --- |
+| “Give worker a task to draft the agenda. Ask reviewer to check it.” | Creates one assigned task on this chat's current board. The dispatcher schedules the run. |
+| “Start weekly-report for shipments and wake me when it finishes.” | Starts a configured workflow. Check the preview first. Wake settings apply to member tasks. |
+| “Add a comment to k_7gq2 asking for the revised figures.” | Adds a steering comment on this board. It can guide a worker and leaves a block in place. |
+
+Only request work you trust the configured roles and workflows to execute. A task can start
+immediately and unsupervised roles can act without approval cards. A read on another board
+does not move the chat. To start a workflow pinned elsewhere, explicitly name that destination.
+For other cross-board changes, move the chat first or ask on the appropriate board. A board
+change while the request is pending requires a fresh turn.
+
+The agent receives a current-turn reference for the [three dispatch commands](specs/2026-12-22-chat-kanban-dispatch-design.md#3-command-contract).
+The gateway records the requesting person and the role, and new work follows the source chat
+or thread. Ask for the board and task or instance ID. Acceptance means work was scheduled.
+If the reply is lost, check existing work before asking again. A new message can start new work.
+Use human commands for other changes such as stopping, reassigning or unblocking tasks.
+To disable delegation, set the role's permission to `read` and restart. Existing work continues.
+
 ### The board's skill
 
 The checkout ships a skill for agents, `skills/mt-kanban/SKILL.md`, and `install.sh` and
@@ -798,8 +834,8 @@ from its environment and its first message, and what to do there:
   stop, a summary that says what was done, where the output is and what is left, which block kind
   fits, `create` against `apply-dag` against `start-workflow` for follow-ups, gates, reading the
   task's steering comments before blocking for input, and following the contract.
-- **in a chat session**, checking the board to answer questions, then helping a person choose
-  the assignee, reviewer and wake settings and drafting a `/kanban` command if they want a change.
+- **in a chat session**, checking the board to answer questions, delegating work only when
+  authorized and explicitly asked, and drafting a `/kanban` command for other changes.
 - **in a woken turn**, reading each task with `mt kanban task show` first, unblocking only with an
   answer the comments, the thread or the repository give, and asking in the thread otherwise;
 - and what never to do: cron jobs from runs or woken turns, cross-board run follow-ups, secrets in

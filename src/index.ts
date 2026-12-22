@@ -51,6 +51,7 @@ import { countOpenProgressCards, deferredButtons, tasksWithWakeOn } from './db/k
 import type { KanbanEvent, SubscriptionRow } from './kanban/types.js';
 import { Waker } from './kanban/waker.js';
 import { ChatReadTokens } from './kanban/chat-read-tokens.js';
+import { ChatDispatchApi } from './kanban/chat-dispatch.js';
 import { ChatReadApi } from './kanban/chat-read-api.js';
 import { WakeTokens } from './kanban/wake-tokens.js';
 import { WakeApi } from './kanban/wake-api.js';
@@ -391,6 +392,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   let wakeTokens: WakeTokens | undefined;
   let readTokens: ChatReadTokens | undefined;
   let readApi: ChatReadApi | undefined;
+  let dispatchApi: ChatDispatchApi | undefined;
   const registry = new SessionRegistry({
     db,
     drivers,
@@ -555,6 +557,13 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     unblockRedraws = redraws;
     readTokens = new ChatReadTokens({ db, worker: access, roles: team.roles });
     readApi = new ChatReadApi({ db, service, tokens: readTokens, canTalk: (sender) => authorizer.canTalk(sender), nameOf: (id) => people.nameOf(id) });
+    if ([...team.roles.values()].some((role) => role.kanbanPermission === 'dispatch')) {
+      dispatchApi = new ChatDispatchApi({
+        db, service, tokens: readTokens, roles: team.roles,
+        canOperate: (sender) => authorizer.canOperate(sender),
+        changed: () => dispatcher?.pass(),
+      });
+    }
     // /kanban in chat (spec §9.1): through the same service, with the router's tiers.
     kanbanChat = new KanbanChat({
       service,
@@ -737,10 +746,12 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     const cron = cronApi;
     const wakes = wakeApi;
     const reads = readApi;
+    const dispatch = dispatchApi;
     worker = {
       handler: new SocketHandler({
         ...(board === undefined ? {} : { board: (request, signal) => board.handle(request, signal === undefined ? {} : { signal }) }),
         ...(cron === undefined ? {} : { cron: (request) => cron.handle(request) }),
+        ...(dispatch === undefined ? {} : { chatDispatch: (request) => dispatch.handle(request) }),
         ...(reads === undefined ? {} : { chatRead: (request) => reads.handle(request) }),
         ...(wakes === undefined ? {} : { wake: (request) => wakes.handle(request) }),
         nudged: () => {
@@ -765,6 +776,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     // The gateway's roles, read at each /role list or /roles, the board on or off (tier grants spec §13).
     roles: () => rolesReply(db, team.roles, config.kanban),
     ...(readTokens === undefined ? {} : { boardReads: readTokens }),
+    ...(dispatchApi === undefined ? {} : { boardDispatch: dispatchApi }),
     // Each turn's sender's tier, against its session's cron token (the cron spec, §7.1).
     ...(tokens === undefined ? {} : { cronTurns: tokens }),
     note,

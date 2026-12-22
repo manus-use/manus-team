@@ -322,6 +322,14 @@ describe('ACP driver: a turn', () => {
     expect(events.at(-1)).toEqual({ kind: 'turn-ended', terminal: 'completed' });
   });
 
+  it('delivers the gateway hint on the requested invocation only', async () => {
+    const s = await start('basic');
+    await collect(s.runtime.prompt({ text: 'work', paths: [], turnHint: 'use --turn t_1' }));
+    await collect(s.runtime.prompt({ text: 'status', paths: [] }));
+    const prompts = s.log().filter((e) => e['method'] === 'session/prompt');
+    expect(prompts.map((e) => e['text'])).toEqual(['work\n\nuse --turn t_1', 'status']);
+  });
+
   it('sends attachments as links, never as bytes', async () => {
     const s = await start('basic');
     await collect(s.runtime.prompt({ text: 'look', paths: ['/tmp/a.png'] }));

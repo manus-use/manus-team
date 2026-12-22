@@ -7,7 +7,16 @@ function sameChat(a: BindingKey, b: BindingKey): boolean {
     a.conversationId === b.conversationId && a.threadId === b.threadId;
 }
 
+/** Only provided by the router for a typed prompt admitted for dispatch. */
+export interface DispatchGrant {
+  role: string;
+  board: string;
+  chatType: 'group' | 'p2p';
+  rootId?: string;
+}
+
 interface Reader {
+  dispatch: DispatchGrant | undefined;
   turnKey: string;
   key: BindingKey;
   sender: Principal;
@@ -29,21 +38,23 @@ export class ChatReadTokens extends ChatTokens {
     return env;
   }
 
-  begin(sessionId: string, turnKey: string, key: BindingKey, sender: Principal): () => void {
-    const reader = { turnKey, key, sender };
+  begin(sessionId: string, turnKey: string, key: BindingKey, sender: Principal, dispatch?: DispatchGrant): () => void {
+    const reader = { turnKey, key, sender, dispatch };
     this.#active.set(sessionId, reader);
     return () => {
       if (this.#active.get(sessionId) === reader) this.#active.delete(sessionId);
     };
   }
 
-  reader(token: string): Reader | undefined {
+  reader(token: string): (Reader & { sessionId: string; turnId: string }) | undefined {
     const held = this.bound(token);
     if (held === undefined || 'stale' in held) return undefined;
     const { sessionId, key } = held.works;
     const reader = this.#active.get(sessionId);
     if (reader === undefined || !sameChat(key, reader.key)) return undefined;
     const running = openTurns(this.db, sessionId).filter((turn) => turn.state === 'running');
-    return running.length === 1 && running[0]?.idempotencyKey === reader.turnKey ? reader : undefined;
+    const turn = running[0];
+    if (running.length !== 1 || turn?.idempotencyKey !== reader.turnKey) return undefined;
+    return { ...reader, sessionId, turnId: turn.turnId };
   }
 }

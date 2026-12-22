@@ -239,6 +239,23 @@ if (LOG !== undefined) {
   );
 }
 
+const dispatchFixture = /(?:^|\n)dispatch-board-fixture (talk|operate)/.exec(prompt);
+if (LOG && dispatchFixture) {
+  const turn = /--turn (t_[a-zA-Z0-9_]+)/.exec(prompt)?.[1];
+  const send = (...args) => {
+    const r = spawnSync('mt', ['kanban', ...args, '--turn', turn ?? 't_wrong', '--json'], { encoding: 'utf8', timeout: 15_000 });
+    return r.stdout ? JSON.parse(r.stdout) : { status: r.status, err: r.stderr };
+  };
+  const make = () => send('task', 'new', 'Draft the agenda', '--assignee', 'worker');
+  const task = make();
+  const retry = make();
+  const workflow = send('workflow', 'start', 'brief', '--param', 'topic=Events');
+  const comment = send('task', 'comment', task.task_id ?? 'k_missing', 'Schedule the presentation');
+  const stop = send('task', 'stop', task.task_id ?? 'k_missing');
+  const file = dispatchFixture[1];
+  writeFileSync(join(dirname(LOG), file + '-dispatch.json'), JSON.stringify({ hint: !!turn, task, retry, workflow, comment, stop }));
+}
+
 if (LOG && prompt.trim() === 'read-board-fixture') {
   const read = (...args) => {
     const r = spawnSync('mt', ['kanban', ...args, '--json'], { encoding: 'utf8', timeout: 15_000 });
@@ -1083,10 +1100,11 @@ switch (MODE) {
   }
 
   default: {
+    const echo = dispatchFixture ? 'dispatch test' : prompt.split('\n').at(-1) ?? '';
     delta('hello ');
-    delta(`world (${prompt.split('\n').at(-1) ?? ''})`);
+    delta(`world (${echo})`);
     event('token_stats', { tokens: { cached: 0, input: 10, output: 2, reasoning: 0 } });
-    summary('completed', `hello world (${prompt.split('\n').at(-1) ?? ''})`);
+    summary('completed', `hello world (${echo})`);
     break;
   }
 }

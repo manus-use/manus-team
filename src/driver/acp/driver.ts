@@ -526,6 +526,7 @@ class AcpRuntime implements AgentRuntime {
     this.#stderrMark = this.#proc.stderrBytes();
 
     const blocks: ContentBlock[] = [{ type: 'text', text: input.text }];
+    if (input.turnHint !== undefined) blocks.push({ type: 'text', text: '\n\n' + input.turnHint });
     for (const path of input.paths) {
       // Paths, not bytes. See PromptInput.
       blocks.push({ type: 'resource_link', uri: `file://${path}`, name: path });
