@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { Db } from '../db/open.js';
-import { appendEvent, lastSeq, readEvents } from '../db/events.js';
+import { appendEvent, lastAgentEventAt, lastSeq, readEvents } from '../db/events.js';
 import {
   bumpGeneration,
   clearProviderSessionId,
@@ -9,7 +9,7 @@ import {
   setExecution,
   setState,
 } from '../db/sessions.js';
-import { createTurn, endTurn, openTurns, setTurnState } from '../db/turns.js';
+import { createTurn, endTurn, getTurn, openTurns, setTurnState } from '../db/turns.js';
 import {
   createApproval,
   getApproval,
@@ -38,9 +38,10 @@ import type {
   SessionRow,
   TurnTerminal,
 } from '../types.js';
-import { BOOT_ID, approvalNonce, newApprovalId, newTurnId, sendUuid, turnIdempotencyKey } from './ids.js';
+import { BOOT_ID, approvalNonce, newApprovalId, newTurnId, replyUuid, sendUuid, turnIdempotencyKey } from './ids.js';
 import type { LaunchSession } from '../render/types.js';
 import { redactKnownSecrets } from '../secrets.js';
+import { ChatQueue } from './chat-queue.js';
 import { projectSessionStatus, type StatusView } from './status.js';
 import type { Clock } from '../time.js';
 import { systemClock } from '../time.js';
@@ -106,6 +107,8 @@ export interface SubmitRequest {
   messageId: string;
   appId: string;
   input: PromptInput;
+  /** Origin of this prompt, even when /attach reuses another thread's actor. */
+  chatBinding?: BindingKey;
   /** The message this turn's card should quote. See `SendTarget.replyTo`. */
   replyTo?: string;
   /** A turn the board woke (wake spec §6.2): recorded in its `turn_submitted`, and shown on its card. */
@@ -204,6 +207,7 @@ export class SessionActor {
 
   #tail: Promise<void> = Promise.resolve();
   #depth = 0;
+  readonly #chat: ChatQueue | undefined;
   #runtime: AgentRuntime | undefined;
   /** Keyed by approvalId. The gateway's half of a blocked agent RPC. */
   readonly #pending = new Map<string, PendingPermission>();
@@ -215,6 +219,7 @@ export class SessionActor {
     this.#driver = deps.driver;
     this.#channel = deps.channel;
     this.#key = deps.key;
+    this.#chat = deps.key.channel === 'lark' ? new ChatQueue() : undefined;
     this.#cwd = deps.cwd;
     this.#env = deps.env;
     this.#args = deps.args;
@@ -264,26 +269,33 @@ export class SessionActor {
    * `ambiguous` is a terminal too.
    */
   submit(req: SubmitRequest): Promise<TurnTerminal> {
-    return this.#enqueue(() => this.#runTurn(req));
+    return this.#enqueue(() => this.#runTurn(req), req);
   }
 
-  /**
-   * Prompts accepted and not yet finished, the running one included.
-   *
-   * Read before a submit, it is how many are ahead of the new prompt -- which is
-   * what a user waiting on a queued prompt needs to be told.
-   */
+  /** Accepted chat prompts, including the running one, excluding internal cleanup. */
+  get promptCount(): number {
+    return this.#chat?.size ?? this.#depth;
+  }
+
+  /** All mailbox work. The waker must also wait for runtime cleanup. */
   get queued(): number {
     return this.#depth;
   }
 
-  #enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  #enqueue<T>(fn: () => Promise<T>, prompt?: SubmitRequest): Promise<T> {
     if (this.#closed) return Promise.reject(new Error(`session ${this.sessionId} is closed`));
     if (this.#depth >= MAX_MAILBOX_DEPTH) {
       return Promise.reject(new MailboxFull(this.sessionId, this.#depth));
     }
     this.#depth += 1;
-    const result = this.#tail.then(fn);
+    const finish = prompt && this.#chat?.accept({
+      acceptedAt: this.#clock.now(),
+      binding: prompt.chatBinding ?? this.#key,
+      wake: prompt.origin !== undefined,
+      replyTo: prompt.replyTo,
+    });
+    const work = this.#tail.then(fn);
+    const result = finish ? work.finally(finish) : work;
     // A rejecting task must not poison the mailbox: the next prompt still runs.
     // A dead mailbox reproduces exactly the stuck-session failure the cap exists
     // to prevent, one level down.
@@ -392,7 +404,10 @@ export class SessionActor {
       delivered = runtime.closedReason !== 'posture';
       // The prompt reaches the runtime here: the waker counts its wake delivered
       // (wake spec §5.5), and only when the runtime will send it on.
-      if (delivered) this.#callback('onPrompted', () => req.onPrompted?.());
+      if (delivered) {
+        this.#chat?.delivered(this.#clock.now());
+        this.#callback('onPrompted', () => req.onPrompted?.());
+      }
 
       let terminal: TurnTerminal | undefined;
       const input = req.turnHint === undefined ? req.input :
@@ -853,8 +868,46 @@ export class SessionActor {
       openTurns: openTurns(this.#db, this.sessionId),
       pending: pendingForSession(this.#db, this.sessionId),
       presence: this.presence,
+      queuedPrompts: this.#chat?.size ?? 0,
       now: this.#clock.now(),
     });
+  }
+
+  chatProgress(view = this.status()): string {
+    return this.#chat?.progress(view, this.#clock.now()) ?? view.detail;
+  }
+
+  queueSummary(view: StatusView): string {
+    const idleAt = view.label === 'idle' || view.label === 'suspended'
+      ? lastAgentEventAt(this.#db, this.sessionId) : undefined;
+    return this.#chat?.summary(this.#clock.now(), idleAt) ?? '';
+  }
+
+  async checkQuietChat(): Promise<void> {
+    if (this.#closed || !this.#chat || this.#pending.size > 0) return;
+    const now = this.#clock.now();
+    const due = this.#chat.warningDue(now);
+    if (!due) return;
+    const view = this.status();
+    if ((view.label !== 'working' && view.label !== 'starting') ||
+        view.generation !== due.generation || view.openTurns !== 1) return;
+    const turn = getTurn(this.#db, this.sessionId, due.turnId);
+    if (!turn || turn.generation !== due.generation ||
+        (turn.state !== 'running' && turn.state !== 'delivering')) return;
+    const { binding, replyTo } = due;
+    if (binding.channel !== this.#key.channel || binding.appId !== this.#key.appId ||
+        resolveBinding(this.#db, binding)?.sessionId !== this.sessionId) return;
+
+    // Reserve before channel I/O. A timeout can mean the message landed.
+    due.reserve();
+    await this.#channel.sendText(
+      {
+        chatId: binding.conversationId, threadId: binding.threadId, stayInThread: true,
+        ...(replyTo === undefined ? {} : { replyTo }),
+      },
+      `${this.#chat.progress(view, now)} Use \`/status\` to check the queue.`,
+      replyUuid(binding.appId, due.turnId, 'chat-quiet'),
+    );
   }
 
   get presence(): RuntimePresence {
@@ -1097,6 +1150,7 @@ export class SessionActor {
 
   #append(event: NewEvent): Event {
     const appended = appendEvent(this.#db, this.sessionId, event, this.#clock.now());
+    this.#chat?.observe(appended);
     // Every append nudges the card. Coalescing makes that cheap, and it means the
     // card appears as soon as there is anything to say rather than after the first
     // token -- which is the difference between a bot that looks slow and one that

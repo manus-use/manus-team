@@ -234,6 +234,9 @@ describe('wakes through createGateway', () => {
     // A person's message during the woken turn waits behind it (wake spec §6.3).
     await say(OWNER, 'what is next?', { threadId: thread });
     await until('the queued reply', () => texts().some((t) => t.startsWith('Queued: 1 ahead of this one.')));
+    expect(texts().find((t) => t.startsWith('Queued:'))).toContain('Board update');
+    await say(OWNER, '/status', { threadId: thread });
+    await until('the wake queue status', () => texts().some((t) => t.includes('1 waiting') && t.includes('Board update')));
     writeFileSync(join(root, 'release'), '');
     await until('both turns to run', () => chatTurns().length === 2);
     const [first, second] = chatTurns();

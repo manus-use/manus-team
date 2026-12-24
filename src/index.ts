@@ -887,6 +887,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
             // timeout-to-default: a parked approval stays answerable forever.
             const parked = registry.park();
             const swept = sweepSeen(db, systemClock.now());
+            registry.checkQuietChats();
             if (parked > 0 || swept > 0) note(`housekeeping: parked ${parked}, swept ${swept}`);
           } catch (err) {
             note(`housekeeping failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -663,6 +663,14 @@ export class SessionRegistry {
     return findings;
   }
 
+  /** One slow or failed notification must never delay another actor or the sweep. */
+  checkQuietChats(): void {
+    if (this.#closed) return;
+    for (const { actor } of this.#actors.values()) {
+      void actor.checkQuietChat().catch(() => this.#note(`quiet notice failed for ${actor.sessionId}`));
+    }
+  }
+
   /** Periodic housekeeping. Parking is a visibility change, never a decision. */
   park(): number {
     return parkOverdue(this.#deps.db, this.#clock.now());

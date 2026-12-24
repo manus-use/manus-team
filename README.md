@@ -829,7 +829,7 @@ a running gateway, through the board's own service, and take effect at once.
 | `/new` | operate | Fresh session in this thread, retiring the current one |
 | `/sessions`, `/ls` | talk | Sessions bound in this chat |
 | `/attach <session-id>` | operate | Bind this thread to an existing session |
-| `/status` | talk | What this session is doing |
+| `/status` | talk | Current turn, last activity, waiting prompts and approvals |
 | `/stop`, `/cancel` | operate | Cancel the current turn |
 | `/help` | talk | List commands |
 | `/role list`, `/roles` | talk | The roles, what each is for, whether it can be given work, and its open runs |
@@ -837,6 +837,20 @@ a running gateway, through the board's own service, and take effect at once.
 | `/kanban <command>` | talk; operate to change the board | The task board, below. Never refused because this chat's session is busy |
 | `/cron <command>` | talk; operate to change a job | Scheduled jobs, below. Never refused because this chat's session is busy |
 | `/cd <path>` | operate | Declared, and honestly unavailable in this build — every session shares the one configured workspace |
+
+**When a reply takes time.** Each session runs one prompt at a time. A queue receipt
+counts the prompts ahead of yours, including the running turn. Send `/status` in the same
+chat or thread to see how long that turn has been open, the most recent activity and
+how many prompts are still waiting. A queued prompt starts automatically. For
+independent work in a group, start a separate Lark thread and mention the bot there.
+Quoting a message alone keeps you in the same session.
+
+The gateway checks once a minute and can send one reminder after three minutes
+without an update. A quiet turn may still be working. The reminder never cancels or
+retries it. Pending approvals take priority, and board updates get a reminder
+only when someone in the same chat or thread is waiting behind them. Operators can use
+`/stop` to cancel the running turn. Waiting prompts stay in order. They are held in
+memory and do not survive a gateway restart. See the [chat queue design](docs/specs/2026-12-24-chat-queue-design.md).
 
 Approvals are answered by clicking a card button, never by typing: the agent's blocked
 `session/request_permission` call *is* the pending request, and a chat verb would be a

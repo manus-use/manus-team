@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACK_EMOJI, AUTH_OFF, KANBAN_OFF, ROLES_OFF, Router, continuityLine, type InboundCardAction, type KanbanCommands, type RouterDeps } from '../src/core/router.js';
+import { CHAT_QUIET_MS } from '../src/core/chat-queue.js';
 import { CARD_COALESCE_MS } from '../src/channel/card-writer.js';
 import { ChannelError } from '../src/channel/types.js';
 import { SessionRegistry } from '../src/core/registry.js';
@@ -960,6 +961,7 @@ describe('Router: prompts', () => {
     // were -- "Queued" followed by "queue full" contradicts itself.
     expect(h.channel.texts.some((t) => t.text.includes('Queued'))).toBe(false);
     expect(h.channel.reactions.length).toBe(reactionsBefore);
+    expect(actor.promptCount).toBe(MAX_MAILBOX_DEPTH);
   });
 
   it('explains a held session rather than resuming it', async () => {
@@ -1099,6 +1101,233 @@ describe('Router: acknowledgement', () => {
     await h.router.onMessage(msg({ text: 'first' }));
     await flush();
     expect(h.channel.texts.filter((t) => t.text.includes('Queued'))).toEqual([]);
+  });
+});
+
+describe('Router: chat queue visibility', () => {
+  function latch() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it('separates turn age, tool activity and the oldest waiting time, then drains in order', async () => {
+    const h = harness();
+    const first = latch();
+    const second = latch();
+    h.driver.scripts = [
+      async (ctl) => {
+        h.clock.advance(65_000);
+        ctl.emit({ kind: 'tool-call-update', toolCallId: 'hidden', status: 'running', raw: 'private' });
+        await first.promise;
+        ctl.end('completed');
+      },
+      async (ctl) => {
+        await second.promise;
+        ctl.emit({ kind: 'message-chunk', text: 'done' });
+        ctl.end('completed');
+      },
+    ];
+    await h.router.onMessage(msg({ text: 'one' }));
+    await flush();
+    h.clock.advance(5_000);
+    await h.router.onMessage(msg({ text: 'two' }));
+    await flush();
+    expect(lastReply(h)).toContain('Queued: 1 ahead of this one. Current turn running for 1m 10s. Tool update 5s ago.');
+    expect(lastReply(h)).toContain('/stop');
+    expect(lastReply(h)).not.toMatch(/private|hidden|thread/);
+    h.clock.advance(11_000);
+    await h.router.onMessage(msg({ text: 'three' }));
+    await h.router.onMessage(msg({ text: '/status' }));
+    expect(lastReply(h)).toContain('2 waiting · oldest waiting for 11s');
+    expect(lastReply(h)).toContain('Tool update 16s ago');
+    first.resolve();
+    await flush();
+    await h.router.onMessage(msg({ text: '/status' }));
+    expect(lastReply(h)).toContain('1 waiting · oldest waiting for 0s');
+    expect(lastReply(h)).not.toContain('Tool update');
+    second.resolve();
+    await flush();
+    h.clock.advance(6_000);
+    await h.router.onMessage(msg({ text: '/status' }));
+    expect(lastReply(h)).toContain('0 waiting · last agent activity 6s ago');
+    expect(h.driver.lastRuntime?.prompts.map((p) => p.text)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('reports a slow start without suggesting a cancellation the runtime cannot take', async () => {
+    const h = harness();
+    h.driver.onStart = () => new Promise<void>(() => undefined);
+    await h.router.onMessage(msg());
+    await flush();
+    h.clock.advance(CHAT_QUIET_MS);
+    await h.router.onMessage(msg());
+    await flush();
+    expect(lastReply(h)).toContain('Current turn starting for 3m 0s.');
+    expect(lastReply(h)).not.toContain('/stop');
+    h.registry.checkQuietChats();
+    await flush();
+    expect(h.channel.texts).toHaveLength(2);
+    expect(lastReply(h)).toContain('may be stalled');
+    expect(h.driver.runtimes).toHaveLength(0);
+  });
+
+  it('offers only available commands and suggests a separate thread for group work', async () => {
+    const h = harness({ auth: { allowTalk: [OWNER.openId, GUEST.openId], allowOperate: [OWNER.openId] } });
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    const group = { chatType: 'group', mentionedBot: true } as const;
+    const first = msg(group);
+    await h.router.onMessage(first);
+    await flush();
+    const next = msg({ ...group, sender: GUEST });
+    await h.router.onMessage(next);
+    await flush();
+    expect(lastReply(h)).toContain('separate thread');
+    expect(lastReply(h)).toContain('/status');
+    expect(lastReply(h)).not.toContain('/stop');
+    expect(h.channel.texts.at(-1)?.target.replyTo).toBe(next.messageId);
+    h.clock.advance(CHAT_QUIET_MS);
+    h.registry.checkQuietChats();
+    await flush();
+    expect(h.channel.texts.at(-1)?.target.replyTo).toBe(first.messageId);
+    expect(lastReply(h)).toContain('may be stalled');
+  });
+
+  it('keeps an independent thread running during a slow receipt in the same chat', async () => {
+    const h = harness();
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    const group = { chatType: 'group', mentionedBot: true, threadId: 'omt_a' } as const;
+    await h.router.onMessage(msg(group));
+    await flush();
+    const blocked = latch();
+    vi.spyOn(h.channel, 'gate').mockImplementation((method) => method === 'sendText' ? blocked.promise : Promise.resolve());
+    try {
+      const waiting = h.router.onMessage(msg(group));
+      const other = h.router.onMessage(msg({ ...group, threadId: 'omt_b', text: 'independent' }));
+      await flush();
+      expect(h.driver.runtimes).toHaveLength(2);
+      expect(h.driver.runtimes[1]?.prompts[0]?.text).toBe('independent');
+      expect(h.driver.runtimes[0]?.prompts).toHaveLength(1);
+      await Promise.all([waiting, other]);
+    } finally {
+      blocked.resolve();
+    }
+    await flush();
+    expect(h.channel.texts.at(-1)?.target).toMatchObject({ threadId: 'omt_a', stayInThread: true });
+  });
+
+  it('sends the notice to the thread that submitted the prompt after /attach', async () => {
+    const h = harness();
+    await h.router.onMessage(msg({ threadId: 'omt_first' }));
+    await flush();
+    const id = boundSessionId(h, 'omt_first');
+    const where = { threadId: 'omt_second' };
+    await h.router.onMessage(msg({ ...where, text: `/attach ${id}` }));
+    expect(boundSessionId(h, where.threadId)).toBe(id);
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    await h.router.onMessage(msg(where));
+    await flush();
+    h.clock.advance(CHAT_QUIET_MS);
+    h.registry.checkQuietChats();
+    await flush();
+    expect(lastReply(h)).toContain('may be stalled');
+    expect(h.channel.texts.at(-1)?.target).toMatchObject({ ...where, stayInThread: true });
+  });
+
+  it('warns only once on the boundary, even during a slow send, without cancelling or prompting', async () => {
+    const h = harness();
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    const where = { threadId: 'omt_a' };
+    await h.router.onMessage(msg(where));
+    await flush();
+    h.clock.advance(CHAT_QUIET_MS - 1);
+    h.registry.checkQuietChats();
+    await h.router.onMessage(msg({ ...where, text: '/status' }));
+    expect(h.channel.texts).toHaveLength(1);
+    expect(lastReply(h)).not.toContain('stalled');
+    h.clock.advance(1);
+    h.channel.hold();
+    h.registry.checkQuietChats();
+    h.registry.checkQuietChats();
+    h.channel.release();
+    await flush();
+    expect(h.channel.texts).toHaveLength(2);
+    expect(lastReply(h)).toContain('No agent update for 3m 0s. It may be stalled.');
+    const warning = h.channel.texts.at(-1);
+    expect(warning?.target).toMatchObject({ chatId: CHAT, ...where, stayInThread: true });
+    const [turn] = readEvents(h.db, boundSessionId(h, where.threadId)!, 0, 100).filter((e) => e.type === 'turn_submitted');
+    expect(warning?.uuid).toBe(replyUuid(APP, turn!.turnId!, 'chat-quiet'));
+    await h.router.onMessage(msg({ ...where, text: '/status' }));
+    expect(lastReply(h)).toContain('may be stalled');
+    h.clock.advance(CHAT_QUIET_MS);
+    h.registry.checkQuietChats();
+    await flush();
+    expect(h.channel.texts).toHaveLength(3);
+    expect(h.driver.lastRuntime?.cancels).toBe(0);
+    expect(h.driver.lastRuntime?.prompts).toHaveLength(1);
+  });
+
+  it('gives approvals precedence while parked and starts a fresh quiet interval on answer', async () => {
+    const h = harness();
+    h.driver.scripts = [async (ctl) => {
+      await ctl.ask('hidden action', OPTIONS);
+      await new Promise<void>(() => undefined);
+    }];
+    await h.router.onMessage(msg());
+    await flush();
+    const id = boundSessionId(h)!;
+    const approval = pendingForSession(h.db, id)[0]!;
+    h.clock.advance(86_400_000);
+    h.registry.park();
+    h.registry.checkQuietChats();
+    await h.router.onMessage(msg({ text: 'another' }));
+    await flush();
+    expect(h.channel.texts).toHaveLength(1);
+    expect(lastReply(h)).toContain('Waiting for approval');
+    expect(lastReply(h)).not.toMatch(/hidden|stalled/);
+    await h.router.onMessage(msg({ text: '/status' }));
+    expect(lastReply(h)).toContain('parked');
+    expect(lastReply(h)).toContain('Approval requested 24h 0m ago');
+    const nonce = approvalNonce(id, approval.approvalId, approval.generation);
+    await h.router.onCardAction(click(approval.approvalId, 'allow', nonce));
+    await flush();
+    h.clock.advance(CHAT_QUIET_MS - 1);
+    h.registry.checkQuietChats();
+    await flush();
+    expect(h.channel.texts.some((t) => t.text.includes('stalled'))).toBe(false);
+    h.clock.advance(1);
+    h.registry.checkQuietChats();
+    await flush();
+    expect(lastReply(h)).toContain('Approval answered 3m 0s ago. It may be stalled.');
+  });
+
+  it('isolates a failed warning from a later turn and never retries a potentially delivered notice', async () => {
+    const h = harness();
+    const resume = latch();
+    h.driver.scripts = [
+      async (ctl) => { await resume.promise; ctl.end('cancelled'); },
+      () => new Promise<void>(() => undefined),
+    ];
+    await h.router.onMessage(msg());
+    await flush();
+    h.clock.advance(CHAT_QUIET_MS);
+    h.channel.failNext('sendText', new Error('send failed'));
+    h.registry.checkQuietChats();
+    await flush();
+    h.registry.checkQuietChats();
+    await flush();
+    expect(h.channel.calls.filter((call) => call === 'sendText')).toHaveLength(1);
+    expect(h.notes.some((s) => s.includes('quiet notice failed'))).toBe(true);
+    resume.resolve();
+    await flush();
+    h.clock.advance(CHAT_QUIET_MS);
+    h.registry.checkQuietChats();
+    await h.router.onMessage(msg());
+    await flush();
+    expect(h.channel.texts).toHaveLength(0);
+    h.clock.advance(CHAT_QUIET_MS);
+    h.registry.checkQuietChats();
+    await flush();
+    expect(h.channel.texts).toHaveLength(1);
   });
 });
 

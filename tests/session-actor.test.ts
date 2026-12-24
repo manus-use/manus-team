@@ -7,10 +7,11 @@ import {
   SessionActor,
   SessionHeld,
 } from '../src/core/session-actor.js';
+import { CHAT_QUIET_MS } from '../src/core/chat-queue.js';
 import { approvalNonce } from '../src/core/ids.js';
 import { midSessionRefusal } from '../src/driver/acp/posture.js';
-import { createSession, getSession, observeProviderSessionId, setState } from '../src/db/sessions.js';
-import { bindSession, resolveBinding } from '../src/db/bindings.js';
+import { bumpGeneration, createSession, getSession, observeProviderSessionId, setState } from '../src/db/sessions.js';
+import { bindSession, resolveBinding, revokeBindingsAt } from '../src/db/bindings.js';
 import { createTurn, openTurns } from '../src/db/turns.js';
 import { createApproval, getApproval } from '../src/db/approvals.js';
 import { lastSeq, readEvents } from '../src/db/events.js';
@@ -50,7 +51,7 @@ afterEach(() => {
   while (open.length > 0) open.pop()?.close();
 });
 
-function harness(opts: { plan?: (raw: unknown) => void } = {}): Harness {
+function harness(opts: { plan?: (raw: unknown) => void; channel?: string } = {}): Harness {
   const db = testDb();
   open.push(db);
   const clock = new ManualClock(NOW);
@@ -63,14 +64,15 @@ function harness(opts: { plan?: (raw: unknown) => void } = {}): Harness {
     { id: 's_1', agentId: 'fake', workspaceId: 'plain-dir:x', ownerPrincipal: 'on_owner' },
     NOW,
   );
-  bindSession(db.db, KEY, 's_1', NOW);
+  const key = { ...KEY, channel: opts.channel ?? KEY.channel };
+  bindSession(db.db, key, 's_1', NOW);
 
   const actor = new SessionActor({
     db: db.db,
     sessionId: 's_1',
     driver,
     channel,
-    key: KEY,
+    key,
     target: { chatId: KEY.conversationId, threadId: KEY.threadId },
     cwd: '/tmp/workspace',
     clock,
@@ -350,6 +352,128 @@ describe('turn terminals', () => {
   });
 });
 
+describe('chat queue lifecycle', () => {
+  it('protects admitted prompts before delivery and excludes internal runtime cleanup', async () => {
+    const h = harness();
+    const run = h.submit();
+    expect(h.actor.status()).toMatchObject({ label: 'starting', busy: true, openTurns: 0 });
+    expect(h.actor.promptCount).toBe(1);
+    await run;
+    await settle();
+    h.driver.lastRuntime!.closeFor('posture');
+    expect(h.actor.queued).toBeGreaterThan(0);
+    expect(h.actor.promptCount).toBe(0);
+    await settle();
+    expect(h.actor.queued).toBe(0);
+  });
+
+  it('clamps all reported ages after the wall clock moves backwards', async () => {
+    const h = harness();
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    void h.submit('one', 'one');
+    void h.submit('two', 'two');
+    await settle();
+    h.clock.advance(-5_000);
+    expect(h.actor.queueSummary(h.actor.status())).toContain('oldest waiting for 0s');
+    expect(h.actor.chatProgress()).toBe('Current turn running for 0s. No agent update for 0s.');
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+  });
+
+  it('tracks startup separately and resets the quiet clock on delivery', async () => {
+    const h = harness();
+    let start!: () => void;
+    h.driver.onStart = () => new Promise<void>((done) => { start = done; });
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    void h.submit();
+    await settle();
+    h.clock.advance(CHAT_QUIET_MS - 1);
+    expect(h.actor.chatProgress()).toContain('starting for 2m 59s');
+    start();
+    await settle();
+    h.clock.advance(1);
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+    expect(h.actor.chatProgress()).toContain('No agent update for 0s');
+  });
+
+  it('counts real activity, ignores usage and keeps payloads out of progress messages', async () => {
+    const h = harness();
+    let control!: TurnControl;
+    h.driver.scripts = [(ctl) => {
+      control = ctl;
+      return new Promise<void>(() => undefined);
+    }];
+    void h.submit();
+    await settle();
+    h.clock.advance(CHAT_QUIET_MS - 1);
+    control.emit({ kind: 'thought-chunk', text: 'private data' });
+    await settle();
+    h.clock.advance(CHAT_QUIET_MS - 1);
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+    control.emit({ kind: 'usage', raw: 'private data' });
+    await settle();
+    h.clock.advance(1);
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts[0]?.text).toContain('Agent activity 3m 0s ago');
+    expect(h.channel.texts[0]?.text).not.toContain('private data');
+    control.emit({ kind: 'plan', raw: 'private data' });
+    await settle();
+    expect(h.actor.chatProgress()).not.toContain('stalled');
+    h.clock.advance(CHAT_QUIET_MS);
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(1);
+  });
+
+  it('warns for a board wake only when it holds a human prompt, quoting that prompt', async () => {
+    const h = harness();
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    void h.actor.submit({
+      messageId: 'wake_1', appId: KEY.appId, origin: { wake: { id: 1, by: 'secret', name: 'private' } },
+      input: { text: 'hidden', paths: [] },
+    });
+    await settle();
+    h.clock.advance(CHAT_QUIET_MS);
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+    void h.actor.submit({
+      messageId: 'other', appId: KEY.appId, chatBinding: { ...KEY, threadId: 'omt_other' },
+      input: { text: 'elsewhere', paths: [] },
+    });
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+    void h.actor.submit({ messageId: 'human', appId: KEY.appId, replyTo: 'human', input: { text: 'next', paths: [] } });
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts[0]?.target.replyTo).toBe('human');
+    expect(h.channel.texts[0]?.text).toContain('Board update');
+    expect(h.channel.texts[0]?.text).not.toMatch(/hidden|secret|private/);
+  });
+
+  it.each(['kanban', 'cron'])('keeps %s sessions outside chat notifications', async (channel) => {
+    const h = harness({ channel });
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    void h.submit();
+    await settle();
+    h.clock.advance(CHAT_QUIET_MS);
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+  });
+
+  it.each(['generation', 'binding', 'quarantined', 'archived'] as const)('suppresses notices after a change to %s', async (change) => {
+    const h = harness();
+    h.driver.scripts = [() => new Promise<void>(() => undefined)];
+    void h.submit();
+    await settle();
+    h.clock.advance(CHAT_QUIET_MS);
+    if (change === 'generation') bumpGeneration(h.db.db, 's_1');
+    else if (change === 'binding') revokeBindingsAt(h.db.db, KEY, h.clock.now());
+    else setState(h.db.db, 's_1', change, h.clock.now());
+    await h.actor.checkQuietChat();
+    expect(h.channel.texts).toHaveLength(0);
+  });
+});
+
 describe('idempotency and ordering', () => {
   it('does not re-run a turn for a redelivered message', async () => {
     // Past `seen_messages`, this is the last line of defence. Re-prompting an agent
@@ -359,6 +483,7 @@ describe('idempotency and ordering', () => {
     expect(await h.submit('same', 'om_1')).toBe('completed');
     expect(h.driver.lastRuntime?.prompts).toHaveLength(1);
     expect(h.notes.some((n) => n.startsWith('duplicate submit'))).toBe(true);
+    expect(h.actor.promptCount).toBe(0);
   });
 
   it('runs queued prompts one at a time, in order', async () => {
@@ -406,6 +531,7 @@ describe('idempotency and ordering', () => {
     const h = harness();
     setState(h.db.db, 's_1', 'quarantined', NOW);
     await expect(h.submit('held', 'om_1')).rejects.toBeInstanceOf(SessionHeld);
+    expect(h.actor.promptCount).toBe(0);
 
     setState(h.db.db, 's_1', 'idle', NOW);
     expect(await h.submit('after', 'om_2')).toBe('completed');

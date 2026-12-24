@@ -41,6 +41,8 @@ export interface StatusInputs {
   session: SessionRow;
   openTurns: readonly TurnRow[];
   pending: readonly ApprovalRow[];
+  /** Accepted chat prompts, including any between admission and turn creation. */
+  queuedPrompts?: number;
   /**
    * Whether a runtime exists, as three states rather than two. Collapsing `cold`
    * and `absent` is how session-exists-but-process-dead falls into the create
@@ -134,6 +136,11 @@ export function projectSessionStatus(inputs: StatusInputs): StatusView {
       detail: `Working on ${openTurns.length} turn(s).`,
       busy: true,
     };
+  }
+
+  // Don't retire the actor or replace its binding in the gap between turns.
+  if ((inputs.queuedPrompts ?? 0) > 0) {
+    return { ...base, label: 'starting', detail: 'Preparing the next turn.', busy: true };
   }
 
   if (presence === 'cold' || session.state === 'cold') {

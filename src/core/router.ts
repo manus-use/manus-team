@@ -259,7 +259,7 @@ export class Router {
 
     const actor = await this.#deps.registry.actorFor(session.id, key);
     // Read before the submit, which counts itself in.
-    const ahead = actor.queued;
+    const ahead = actor.promptCount;
 
     let queued: Promise<unknown>;
     try {
@@ -273,6 +273,7 @@ export class Router {
       const grant = dispatch?.offer(session.id, key, message);
       let retire: (() => void) | undefined;
       queued = actor.submit({
+        chatBinding: key,
         messageId: message.messageId,
         appId: message.appId,
         input: { text: message.text, paths: pathsOf(message) },
@@ -294,20 +295,11 @@ export class Router {
     // a throw, and is reported below. The depth is what tells them apart now: only
     // an accepted prompt is counted. Acknowledging a refused one as "Queued" and
     // then reporting it refused contradicts itself.
-    const accepted = actor.queued > ahead;
+    const accepted = actor.promptCount > ahead;
 
     // Not awaited, for the same reason the turn is not: a slow reactions endpoint
     // must not hold the chat-wide lane.
     const acked = accepted ? this.#acknowledge(message.messageId) : Promise.resolve(false);
-
-    if (accepted && ahead > 0) {
-      await this.#reply(
-        target,
-        message,
-        'queued',
-        `Queued: ${ahead} ahead of this one. It starts when ${ahead === 1 ? 'that finishes' : 'they finish'}; \`/stop\` cancels the running one.`,
-      );
-    }
 
     // Deliberately not awaited. The chat-wide ingress lane is still held; holding
     // it for the length of a turn would stall every other thread in this chat
@@ -319,6 +311,22 @@ export class Router {
       .finally(() => {
         void acked.then((ok) => (ok ? this.#unacknowledge(message.messageId) : undefined));
       });
+
+    // Keep the chat-wide lane free for /status and independent threads.
+    if (accepted && ahead > 0) {
+      const view = actor.status();
+      const stop = view.openTurns > 0 && actor.presence === 'live' && this.#deps.authorizer.hasTier(message.sender, 'operate')
+        ? ' `/stop` cancels the running turn.' : '';
+      const thread = message.chatType === 'group'
+        ? ' For independent work, start a separate thread.' : '';
+      void this.#reply(
+        { ...target, stayInThread: true },
+        message,
+        'queued',
+        `Queued: ${ahead} ahead of this one. ${actor.chatProgress(view)}\n` +
+          `Your message will start automatically. Use \`/status\` to check the queue.${stop}${thread}`,
+      );
+    }
   }
 
   /**
@@ -437,13 +445,18 @@ export class Router {
         }
         const actor = await actorFor(binding.sessionId);
         const view = actor.status();
+        const progress = actor.chatProgress(view);
+        // Preserve the approval count and parked notice even during a long wait.
+        const detail = view.label === 'waiting-for-you' && progress !== view.detail
+          ? `${view.detail}\n${progress}` : progress;
         await this.#reply(
-          target,
+          { ...target, stayInThread: true },
           message,
           'status',
-          `**${view.label}**: ${forDisplay(view.detail)}\n` +
+          `**${view.label}**: ${forDisplay(detail)}\n` +
             `session \`${binding.sessionId}\` · generation ${view.generation} · ` +
             `${view.openTurns} open turn(s) · ${view.pendingApprovals} pending approval(s)` +
+            `\n${actor.queueSummary(view)}` +
             continuityLine(lastEventOfType(this.#deps.db, binding.sessionId, 'provider_session_observed')?.payload),
         );
         return;

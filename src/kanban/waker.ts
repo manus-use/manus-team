@@ -1293,6 +1293,7 @@ export class Waker {
       }
       deps.cronTurns?.turnSubmitted(session.id, turnKey, false);
       submitted = actor.submit({
+        chatBinding: key,
         messageId,
         appId: deps.appId,
         input: { text: prompt.text, paths: [] },
