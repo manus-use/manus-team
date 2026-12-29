@@ -336,7 +336,9 @@ describe('chat', () => {
       const report = await say('stats --board vi --workflow vi-sync', GUEST);
       expect(report).toContain('Tasks: 1\nWorkflow instances: 1');
       expect(report.split('\n')[0]).toBe('```');
-      expect(report).toMatch(/Workflow +Running\n +-+ +-+\n +vi-sync +1\n```$/);
+      expect(report).toMatch(/Workflow +Running\n +-+ +-+\n +vi-sync +1\n/);
+      expect(report).toMatch(/By requester:\n +Requester +Starts +Running\n +-+ +-+ +-+\n +Owner +1 +1\n```$/);
+      expect(report).not.toMatch(/on_owner|lark:|Guest/);
       expect(await say('stats', GUEST)).toContain('Tasks: 0\nWorkflow instances: 0');
       expect(await say('stats --board unknown')).toContain('no board unknown');
       expect(await say('stats --board vi --board default')).toContain('Usage');

@@ -91,6 +91,22 @@ const hashOf = (id: string): string =>
   (gateway.prepare('SELECT dag_sha256 AS h FROM kanban_workflow_instances WHERE instance_id = ?').get(id) as { h: string } | undefined)?.h ?? 'none';
 const count = (table: string): number => (gateway.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
 
+it('counts unique operator starts separately from applied DAGs, without changing stats JSON', async () => {
+  for (let i = 0; i < 2; i++) {
+    expect((await mt(['start', 'vendor-eval', ...PARAMS, '--key', 'report'])).code).toBe(0);
+  }
+  const dag = (await mt(['preview', 'vendor-eval', ...PARAMS, '--json'])).out;
+  expect((await mt(['apply', '-'], { stdin: dag })).code).toBe(0);
+  const args = ['kanban', 'stats', '--workflow', 'vendor-eval'];
+  const report = await f.run(args);
+  expect(report.out).toContain('Workflow instances: 2');
+  expect(report.out).toMatch(/Requester +Starts +Running\n +-+ +-+ +-+\n +\(operator\) +1 +1$/);
+  expect(report.out).not.toContain(ME);
+  const json = JSON.parse((await f.run([...args, '--json'])).out);
+  expect(json.total_instances).toBe(2);
+  expect(json).not.toHaveProperty('by_requester');
+});
+
 describe('mt kanban workflow preview', () => {
   it('prints the same summary as chat, and with --json the DAG file, byte for byte the same twice, every key written', async () => {
     const plain = await mt(['preview', 'vendor-eval', ...PARAMS]);

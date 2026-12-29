@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { jsonLine } from '../src/cli/operator.js';
 import { boardsOf, getBoard } from '../src/db/kanban-read.js';
 import { migrate, openDb, type Db } from '../src/db/open.js';
+import { notePerson } from '../src/db/people.js';
 import { listenWorker, workerSocketPath, type WorkerServer } from '../src/kanban/socket.js';
 import { clearSecrets } from '../src/secrets.js';
 import { SCHEMA_DIR } from './helpers/db.js';
@@ -85,6 +86,31 @@ describe('mt kanban stats', () => {
     expect(JSON.parse((await mt(['stats', '--json'])).out)).toMatchObject({ board: 'default', total_tasks: 1 });
     expect(JSON.parse((await mt(['stats', '--workflow', 'unused', '--json'])).out)).toMatchObject({ total_tasks: 0 });
     expect(requests).toEqual([]);
+  });
+
+  it('distinguishes human, role and unassigned rows while keeping principals in operator JSON', async () => {
+    const env = { LARK_APP_ID: 'cli_app' };
+    notePerson(gateway, { appId: 'cli_app', unionId: 'on_one', openId: 'ou_a', name: 'Alice Chen' }, 1);
+    notePerson(gateway, { appId: 'cli_other', unionId: 'on_two', openId: 'ou_b', name: 'Other bot' }, 1);
+    for (const name of ['lark:on_one', 'lark:on_two']) newTask(gateway, { assignee: { kind: 'human', name } });
+    newTask(gateway, { assignee: null });
+    newTask(gateway);
+    const report = await mt(['stats'], env);
+    expect(report.code).toBe(0);
+    expect(report.out).toContain([
+      '  Assignee      Type   Ready',
+      '  ------------  -----  -----',
+      '  implementer   role       1',
+      '  Alice Chen    human      1',
+      '  person        human      1',
+      '  (unassigned)  -          1',
+    ].join('\n'));
+    expect(report.out).not.toMatch(/lark:|on_one|on_two|Other bot/);
+    const result = JSON.parse((await mt(['stats', '--json'], env)).out);
+    expect(result.by_assignee.map((r: { assignee: unknown }) => r.assignee)).toEqual([
+      { kind: 'role', name: 'implementer' }, { kind: 'human', name: 'lark:on_one' },
+      { kind: 'human', name: 'lark:on_two' }, null,
+    ]);
   });
 
   it('rejects missing and ambiguous selectors and refuses board runs and cron fires', async () => {

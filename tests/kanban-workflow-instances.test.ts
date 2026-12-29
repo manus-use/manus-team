@@ -95,11 +95,15 @@ describe('board stats', () => {
     expect(service.instances('default', true).read).toBe(200);
     expect(createTask(h.db, { title: 'standalone', createdBy: ALICE, createdVia: VIA }, NOW).ok).toBe(true);
     const spy = vi.spyOn(h.db, 'prepare');
-    const stats = service.stats('default', 'vendor-eval');
+    const stats = service.stats('default', 'vendor-eval', { requesters: true });
     expect(spy.mock.calls.length).toBeLessThan(10);
     spy.mockRestore();
     expect(stats).toMatchObject({ total_tasks: 804, total_instances: 201, by_status: { archived: 4, blocked: 1 },
       by_workflow: [{ name: 'vendor-eval', counts: { running: 199, blocked: 1, archived: 1, done: 0 } }] });
+    expect(stats.by_requester).toEqual([
+      { requester: ALICE, counts: { starts: 201, running: 199, blocked: 1, archived: 1, done: 0 } },
+    ]);
+    expect(service.stats('default')).not.toHaveProperty('by_requester');
     expect(service.stats('default')).toMatchObject({ total_tasks: 805, total_instances: 201 });
     expect(service.stats('default').by_assignee).toContainEqual(expect.objectContaining({ assignee: null }));
   }, 20000);

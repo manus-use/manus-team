@@ -290,6 +290,16 @@ describe('people by name in replies (spec §9.3)', () => {
     }
   });
 
+  it('names human assignees in stats without counting the creator or reviewer as the assignee', async () => {
+    await aliceTask('Name check');
+    created(await say('task new Still waiting'));
+    const stats = await say('stats');
+    expect(stats).toMatch(/Assignee +Type +Ready +Running/);
+    expect(stats).toMatch(/Alice Smith +human +0 +1/);
+    expect(stats).toMatch(/\(unassigned\) +- +1 +0/);
+    expect(stats).not.toMatch(/Owner|Bob|lark:|on_alice|Name check/);
+  });
+
   it('shows the principal for a person with no name, and tells two people of one name apart by the start of their union_id', async () => {
     const taskId = created(await say('task new Unnamed\nassignee: @Alice Smith', OWNER, [AT_ALICE]));
     notePerson(t.db, { appId: 'cli_app', unionId: 'on_alice2', openId: 'ou_alice2', name: 'Alice Smith' }, 1);

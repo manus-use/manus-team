@@ -1811,8 +1811,8 @@ export class KanbanService {
   }
 
   /** A board's totals, assignees and workflow instances from the same snapshot. */
-  stats(onBoard: string, workflow?: string) {
-    return this.#db.transaction(() => boardStats(this.#db, onBoard, workflow)).deferred();
+  stats(onBoard: string, workflow?: string, { requesters = false } = {}) {
+    return this.#db.transaction(() => boardStats(this.#db, onBoard, workflow, requesters)).deferred();
   }
 
   /** Every task on a board -- or on every board -- with its display status (spec §4.1): `/kanban task list`. */

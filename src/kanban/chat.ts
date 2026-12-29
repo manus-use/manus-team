@@ -352,8 +352,8 @@ export class KanbanChat {
         const service = this.#deps.service;
         const selected = command.board ?? service.chatBoard(chatAt(key)).name;
         if (!service.boardNamed(selected)) return refused({ ok: false, code: 'unknown_board', message: `there is no board ${visible(selected)}` });
-        const page = chatStats(service.stats(selected, command.workflow), command.offset, this.#nameOf);
-        return renderStats(page);
+        const stats = service.stats(selected, command.workflow, { requesters: true });
+        return renderStats(chatStats(stats, command.offset, (id) => this.#deps.people.nameOf(id)));
       }
       case 'list': {
         // A board named by `--board`, archived ones included, the chat's own unchanged (workflows spec §19.5).

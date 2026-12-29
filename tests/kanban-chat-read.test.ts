@@ -62,18 +62,79 @@ afterEach(() => {
   clearSecrets();
 });
 
+function telegram(command: string) {
+  const chat = { channel: 'telegram', appId: 'telegram:1', conversationId: '7', threadId: '' };
+  return telegramBoard(api).run(command, {
+    appId: chat.appId, chatId: chat.conversationId, chatType: 'p2p', threadId: '', sender,
+    messageId: '1', senderIsBot: false, text: '', mentionedBot: false, mentionAll: false,
+    attachments: [], createTime: NOW,
+  }, chat);
+}
+
+it('shows Telegram human assignee types only on pages with people and never exposes their IDs', async () => {
+  newTask(t.db, { assignee: { kind: 'human', name: ALICE } });
+  newTask(t.db, { assignee: { kind: 'human', name: 'lark:on_unknown' } });
+  for (let i = 0; i < 12; i++) newTask(t.db, { assignee: { kind: 'role', name: 'role-' + i } });
+  const first = await telegram('stats');
+  expect(first.preformatted).toBe(true);
+  expect(first.text).toMatch(/Assignee +Type +Ready/);
+  expect(first.text).toMatch(/Alice +human +1/);
+  expect(first.text).toMatch(/person +human +1/);
+  expect(first.text).not.toMatch(/on_unknown|on_alice|lark:/);
+  expect(first.text).toContain('Next page: /kanban stats --board default --offset 12');
+  const next = await telegram('stats --board default --offset 12');
+  expect(next.text).toMatch(/Assignee +Ready/);
+  expect(next.text).not.toContain('Type');
+});
+
+it('pages workflow requesters separately for direct stats and keeps them out of agent JSON', async () => {
+  const params = { from: 'json' as const, params: { topic: 'fruit', vendors: ['a'] } };
+  if (VIA.kind !== 'chat') throw Error('expected a chat origin');
+  for (const [i, createdBy] of [ALICE, ALICE, 'lark:on_hidden'].entries()) {
+    const start = board.startWorkflow({
+      workflow: 'vendors', params, createdBy,
+      createdVia: i === 1 ? { ...VIA, dispatch: { role: 'worker', sessionId: session, turnId: 't_1' } } : VIA,
+    });
+    if (!start.ok) throw Error(start.message);
+  }
+  const source = newTask(t.db, { assignee: { kind: 'role', name: 'worker' } });
+  const { runId } = claimed(t.db, source.taskId);
+  const automated = board.startWorkflow({
+    workflow: 'vendors', params, createdBy: `run:${runId}`, createdVia: { kind: 'run', runId },
+  });
+  if (!automated.ok) throw Error(automated.message);
+  const json = read('stats');
+  expect(json).toMatchObject({ total_instances: 4, count: 2, next_offset: null });
+  expect(json).not.toHaveProperty('by_requester');
+  expect(JSON.stringify(json)).not.toMatch(/Alice|on_hidden/);
+  expect(JSON.stringify(json)).not.toContain(runId);
+  const report = await telegram('stats --board default --workflow vendors');
+  expect(report.text).toMatch(/By requester:\n +Requester +Starts +Running/);
+  expect(report.text).toMatch(/Alice +2 +2/);
+  expect(report.text).toMatch(/person +1 +1/);
+  expect(report.text).toMatch(/\(automation\) +1 +1/);
+  expect(report.text).not.toMatch(/lark:|on_hidden|s_reader/);
+  expect(report.text).not.toContain(runId);
+  expect((await telegram('stats --board second')).text).not.toContain('By requester');
+  expect((await telegram('stats --workflow other')).text).not.toContain('By requester');
+  for (let i = 0; i < 10; i++) newTask(t.db, { assignee: { kind: 'role', name: 'role-' + i } });
+  const first = await telegram('stats');
+  expect(first.text).not.toContain('By requester');
+  expect(first.text).toContain('Next page: /kanban stats --board default --offset 12');
+  const second = await telegram('stats --board default --offset 12');
+  expect(second.text).toContain('Workflow instances: 4');
+  expect(second.text).toContain('By requester:');
+  expect(second.text).toMatch(/Alice +2 +2/);
+  expect(second.text).not.toMatch(/By workflow:|By assignee:|Next page:/);
+});
+
 it('shows Telegram workflow progress in columns using only the chat projection', async () => {
   const start = board.startWorkflow({
     workflow: 'vendors', params: { from: 'json', params: { topic: 'fruit', vendors: ['a'] } },
     createdBy: ALICE, createdVia: VIA,
   });
   if (!start.ok) throw Error(start.message);
-  const chat = { channel: 'telegram', appId: 'telegram:1', conversationId: '7', threadId: '' };
-  const reply = await telegramBoard(api).run('workflow instances all', {
-    appId: chat.appId, chatId: chat.conversationId, chatType: 'p2p', threadId: '', sender,
-    messageId: '1', senderIsBot: false, text: '', mentionedBot: false, mentionAll: false,
-    attachments: [], createTime: NOW,
-  }, chat);
+  const reply = await telegram('workflow instances all');
   expect(reply.preformatted).toBe(true);
   expect(reply.text).toEqual([
     'Board default', '',

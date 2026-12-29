@@ -101,21 +101,37 @@ function tail(text: string, max: number): string {
  */
 export type NameOf = (principal: string) => string | undefined;
 
-/** Bound chat replies even on boards with many assignees or workflows. Page
- * the two sections in display order, repeating the complete totals. */
+/** Resolve only the groups in this report. Keep counts separate even if two
+ * people have the same name, and never fall back to their raw identifiers. */
+export function statsNames(stats: BoardStats, nameOf: NameOf): BoardStats {
+  const person = (principal: string) => {
+    const safe = named(masked(nameOf(principal) ?? ''), () => 'person').replace(/\s+/g, ' ').trim();
+    return head(safe, 60, '…') || 'person';
+  };
+  const assignees = stats.by_assignee.map(({ assignee, counts }) => ({
+    assignee: assignee?.kind === 'human' ? { ...assignee, name: person(assignee.name) } : assignee,
+    counts,
+  }));
+  const requesters = stats.by_requester?.map(({ requester, counts }) => ({
+    requester: requester.startsWith('lark:') ? person(requester) : requester, counts,
+  }));
+  return { ...stats, by_assignee: assignees, ...(requesters && { by_requester: requesters }) };
+}
+
+/** Page the sections in display order, repeating the complete totals. */
 export function chatStats(stats: BoardStats, offset: number, nameOf: NameOf) {
-  const { by_assignee, by_workflow } = stats;
-  const count = by_assignee.length + by_workflow.length;
+  const { by_assignee, by_workflow, by_requester } = stats;
+  const afterWorkflows = by_assignee.length + by_workflow.length;
+  const count = afterWorkflows + (by_requester?.length ?? 0);
   const end = offset + 12;
-  const rows = by_assignee.slice(offset, end).map(({ assignee, counts }) => {
-    if (assignee?.kind !== 'human') return { assignee, counts };
-    const display = nameOf(assignee.name) || 'person';
-    const safe = named(masked(display), () => 'person').replace(/\s+/g, ' ').trim();
-    return { assignee: { ...assignee, name: head(safe, 60, '…') || 'person' }, counts };
-  });
-  const start = Math.max(0, offset - by_assignee.length);
-  const workflows = by_workflow.slice(start, Math.max(0, end - by_assignee.length));
-  return { ...stats, by_assignee: rows, by_workflow: workflows, count, next_offset: end < count ? end : null };
+  const page = <T>(rows: T[], start: number) => rows.slice(Math.max(0, offset - start), Math.max(0, end - start));
+  const display = statsNames({
+    ...stats,
+    by_assignee: page(by_assignee, 0),
+    by_workflow: page(by_workflow, by_assignee.length),
+    ...(by_requester && { by_requester: page(by_requester, afterWorkflows) }),
+  }, nameOf);
+  return { ...display, count, next_offset: end < count ? end : null };
 }
 
 /** How long a person's name may be in chat: a label's cut. */

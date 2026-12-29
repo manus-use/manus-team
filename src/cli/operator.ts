@@ -1,7 +1,7 @@
 import { parseStats, statsText } from '../kanban/stats.js';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { listed, previewLines, whenMade } from '../kanban/chat-render.js';
+import { listed, previewLines, statsNames, whenMade } from '../kanban/chat-render.js';
 import { boardSetting, LIST_FILTERS, tooBig, type NewTaskCommand } from '../kanban/chat-parse.js';
 import { CHAT_ID, NEEDS_BOT, THREAD_ID, chatRefused } from '../core/lark-ids.js';
 import { DAG_LIMITS, checkDagShape, checkDagTasks, dagFile } from '../kanban/dag.js';
@@ -907,11 +907,13 @@ export async function operatorCommand(command: string, rest: readonly string[], 
     const args = parseStats(rest, 'operator');
     if (!args) throw new UsageError('kanban stats takes [--board <name>] [--workflow <name>] [--json]');
     const selected = args.board ?? DEFAULT_BOARD;
-    return act(io, args.json, 'mt kanban stats', (service) => {
+    return act(io, args.json, 'mt kanban stats', (service, _by, board) => {
       const missing = noSuchBoard(service, selected);
       if (missing) return missing;
-      const stats = service.stats(selected, args.workflow);
-      return { ok: true, lines: statsText(stats, (name) => line(name, 80)), json: stats };
+      const stats = service.stats(selected, args.workflow, { requesters: !args.json });
+      if (args.json) return { ok: true, lines: [], json: stats };
+      const display = statsNames(stats, board.nameOf);
+      return { ok: true, lines: statsText(display, (name) => line(name, 80)), json: {} };
     }, { workflows: true });
   }
   if (command === 'people') return people(rest, io);

@@ -1212,9 +1212,16 @@ export function membersWithTasks(db: Db, instanceId: string): Array<MemberRow & 
 
 /** All workflow starts and applied DAGs, including historical definitions.
  * Read only identities for stats, never DAGs, parameters or execution plans. */
-export function instanceNames(db: Db, board: string, workflow?: string) {
-  return db.prepare<[string, string | null, string | null], { id: string; name: string | null }>(
-    `SELECT instance_id AS id, name FROM kanban_workflow_instances
+export function instanceNames(db: Db, board: string, workflow?: string, requesters = false) {
+  // Only direct reports ask for the origin of a workflow start. An applied DAG
+  // is an instance too, but never a request to start a named workflow.
+  const origin = requesters
+    ? "CASE WHEN source = 'start' THEN coalesce(json_extract(created_via, '$.kind'), 'unknown') END AS via, created_by AS creator"
+    : 'NULL AS via, NULL AS creator';
+  return db.prepare<[string, string | null, string | null], {
+    id: string; name: string | null; via: string | null; creator: string | null;
+  }>(
+    `SELECT instance_id AS id, name, ${origin} FROM kanban_workflow_instances
       WHERE board = ? AND (? IS NULL OR name = ?) ORDER BY name IS NULL, name`,
   ).all(board, workflow ?? null, workflow ?? null);
 }

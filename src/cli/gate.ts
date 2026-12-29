@@ -5,8 +5,8 @@ import { loadTeamSettings, WAKE_DEFAULTS, type Env, type TeamSettings, type Wake
 import { processZone } from '../cron/schedule.js';
 import { tierReader } from '../db/grants.js';
 import { openDb } from '../db/open.js';
-import { peopleOf, personByOpenId } from '../db/people.js';
-import { PeopleDirectory } from '../kanban/people.js';
+import { namedPeopleOf, peopleOf, personByOpenId } from '../db/people.js';
+import { PeopleDirectory, personPrincipal } from '../kanban/people.js';
 import { CHAT_CHANNEL, SESSION_MARKER } from '../kanban/gates.js';
 import { KanbanService } from '../kanban/service.js';
 import { tiersOf } from '../policy/auth.js';
@@ -127,6 +127,8 @@ export interface BoardAccess {
    * Undefined with no app id, as there is no bot to list them for.
    */
   seen(): SeenPerson[] | undefined;
+  /** Resolve a display name within this bot's directory without a tier check. */
+  nameOf(principal: string): string | undefined;
   /** `kanban.wake` as this shell's settings give it (wake spec §11): the terminal's reading, as for every setting. */
   wake: WakeSettings;
   /**
@@ -283,6 +285,12 @@ export function openBoard(io: MtIo, what: string, opts: OpenOptions = {}): Board
     workflowsDir: join(settings.home, 'workflows'),
     ...(people === undefined ? {} : { people }),
   });
+  let names: Map<string, string> | undefined;
+  const nameOf = (principal: string) => {
+    if (appId === undefined) return undefined;
+    names ??= new Map(namedPeopleOf(db, appId).map((p) => [personPrincipal(p.unionId), p.name]));
+    return names.get(principal);
+  };
   const seen = (): SeenPerson[] | undefined =>
     appId === undefined
       ? undefined
@@ -299,7 +307,7 @@ export function openBoard(io: MtIo, what: string, opts: OpenOptions = {}): Board
     return person === undefined ? { ok: false, code: 'invalid', message: OWNER_UNSEEN } : { ok: true, principal: `lark:${person.unionId}` };
   };
   const zone = settings.cron?.tz ?? processZone();
-  return { service, home: settings.home, kanbanEnabled: settings.kanbanEnabled, appId, peopleMissing, seen, wake, owner, zone, close: () => db.close() };
+  return { service, home: settings.home, kanbanEnabled: settings.kanbanEnabled, appId, peopleMissing, seen, nameOf, wake, owner, zone, close: () => db.close() };
 }
 
 /** A write the gateway held the lock through, every retry: not this command's fault. */

@@ -757,7 +757,7 @@ to send. The gateway checks your tier when you send it and records the action un
 
 | In a chat agent's shell | What the gateway returns |
 | --- | --- |
-| `mt kanban stats` | Task counts by status and assignee and instance counts by workflow across the entire board. |
+| `mt kanban stats` | Task counts by status and assignee, instance counts by workflow, and starts by requester. |
 | `mt kanban board list` | Board names, phase counts and the current board. Add `all` to include archived boards. |
 | `mt kanban task list` | Active tasks. Add a status such as `blocked` or `all` for every status. |
 | `mt kanban task show <id>` | Assignment, dependencies, wait or block reason and latest report, when present |
@@ -1308,14 +1308,24 @@ Selecting another board leaves the conversation on its original board.
 
 - **By status** counts every task once, including archived tasks. It uses the same
   statuses as `task list all`, including zero counts.
-- **By assignee** groups the same tasks by their current assignee. Unassigned tasks
-  have their own row.
+- **By assignee** groups tasks by their current assignee. If the page includes a
+  human, the `Type` column distinguishes people from roles. A person appears under
+  their last known Lark display name, or `person` when no name is available.
+  Only tasks with no assignee appear under `(unassigned)`. A ready task in this
+  row has cleared its dependencies and still needs an assignment. The creator
+  and reviewer do not automatically become assignees.
 - **By workflow** counts instances by name and state across all starts, including those
   older than the 200 newest. Applied DAGs without a name share a separate row.
   A workflow can be running while its tasks wait for dependencies.
+- **By requester** counts each workflow start once, grouped by who started it and
+  the instance's current state. A chat request uses the sender's name, even when
+  a chat agent submits it. Terminal starts share the `(operator)` row and starts
+  from agent runs share `(automation)`. A separately applied DAG counts as an
+  instance under **By workflow** and contributes no starts. The requester table
+  appears only when the report includes workflow starts.
 
 The terminal, Lark and Telegram show space-aligned tables for `stats`, `task list`
-and `workflow instances`. In the assignee and workflow tables, each status gets a
+and `workflow instances`. In the breakdown tables, each status gets a
 column if any row on the page has a nonzero count for it. Read down that column to
 compare counts, including zeros. The status summary always shows every status.
 
@@ -1323,15 +1333,22 @@ In this example, only the worker has completed tasks, and one workflow is blocke
 
 ```text
 By assignee:
-  Assignee      Blocked    Done
-  ------------  -------  ------
-  worker              0  12,345
-  (unassigned)        5       0
+  Assignee      Type   Ready  Blocked    Done
+  ------------  -----  -----  -------  ------
+  worker        role       0        0  12,345
+  Alice Chen    human      1        5       0
+  (unassigned)  -          2        0       0
 
 By workflow:
   Workflow  Blocked   Done
   --------  -------  -----
   report          1  1,233
+
+By requester:
+  Requester   Starts  Blocked   Done
+  ----------  ------  -------  -----
+  Alice Chen   1,230        1  1,229
+  (operator)       4        0      4
 ```
 
 Add `--workflow vi-exposure` to limit every section to that workflow's instances and
@@ -1339,9 +1356,12 @@ their member tasks. The filter uses the name stored at start, so historical runs
 visible after a definition changes. A name with no matching instances returns zero counts.
 A standalone task or a follow-up outside the instance is excluded by this filter.
 
-Use `--json` for structured output in a terminal. Chat agents always receive JSON.
-Chat returns up to 12 assignee and workflow rows per page. Use the suggested
-`--offset` for more rows. Each page repeats the full task and instance totals.
+Readers of this board can see requester names in the terminal and direct chat
+reports. Operator `--json` keeps the stored assignee identifiers. Chat agents
+receive JSON with display names for assignees. Both JSON formats omit requesters.
+
+Chat returns up to 12 breakdown rows per page. Use the suggested `--offset` for
+more rows. Each page repeats the full task and instance totals.
 
 ### What a board changes
 
