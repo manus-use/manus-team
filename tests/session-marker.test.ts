@@ -69,7 +69,12 @@ describe('mt in a shell with the marker alone', () => {
     const env = { MT_AGENT_SESSION: 's_1', MT_CHAT_CHANNEL: 'telegram' };
     const board = await fx.run(['kanban', 'task', 'list', '--json'], { env: { MT_CHAT_CHANNEL: 'telegram' } });
     expect(JSON.parse(board.out)).toMatchObject({ ok: false, code: 'operator_command' });
-    for (const args of [['cron', 'list'], ['service', 'status'], ['update'], ['auth', 'list'], ['role', 'create', 'test']]) {
+    for (const args of [['cron', 'list'], ['cron', 'show', 'c_1'], ['cron', 'status']]) {
+      const result = await fx.run(args, { env });
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('including lookups by ID');
+    }
+    for (const args of [['service', 'status'], ['update'], ['auth', 'list'], ['role', 'create', 'test']]) {
       const result = await fx.run(args, { env });
       expect(result.code).toBe(1);
       expect(result.err).toContain('Only scoped Kanban queries');

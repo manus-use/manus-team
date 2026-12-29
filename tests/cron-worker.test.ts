@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { bindSession } from '../src/db/bindings.js';
-import { getJob, type JobRow } from '../src/db/cron.js';
+import { TelegramCron } from '../src/channel/telegram/cron.js';
+import { getJob, skipFire, startFire, type JobRow } from '../src/db/cron.js';
 import { createSession } from '../src/db/sessions.js';
 import { createTurn, setTurnState } from '../src/db/turns.js';
 import { CronService } from '../src/cron/service.js';
@@ -106,6 +107,87 @@ describe("a chat turn's agent", () => {
     const token = chatTurn(true);
     h.db.prepare("UPDATE turns SET state = 'completed', ended_at = 1 WHERE session_id = 's_chat'").run();
     expect(await add(token, {})).toMatchObject({ ok: false, code: 'unauthorized' });
+  });
+});
+
+describe('Telegram owner cron status', () => {
+  const owner = { channel: 'telegram', appId: 'telegram:10', conversationId: '7', threadId: '' };
+  let view: TelegramCron;
+  let changes: number;
+  beforeEach(() => {
+    changes = 0;
+    view = new TelegramCron(service, owner.appId, owner.conversationId);
+    tokens = new CronTokens({ db: h.db, telegramReads: (key) => view.allows(key) });
+    api = new CronApi({ db: h.db, service, tokens, appId: 'cli_app', changed: () => { changes++; },
+      telegramRead: (key, command, input) => view.query(key, command, input) });
+  });
+  function job() {
+    const r = service.add({ schedule: 'every 1h', role: 'worker', prompt: 'private text', delivery: null,
+      createdBy: 'session:s_chat', createdVia: {} });
+    if (!r.ok) throw new Error(r.message);
+    return r.job;
+  }
+
+  it('requires the right channel, bot, owner, active turn and newest token', async () => {
+    for (const key of [KEY, { ...owner, appId: 'telegram:99' }, { ...owner, conversationId: '-7' },
+      { ...owner, conversationId: '8' }]) {
+      expect(view.query(key, 'list', {})).toMatchObject({ ok: false, code: 'unauthorized' });
+      if (key.channel === 'telegram') expect(tokens.envFor('s_chat', key)).toBeUndefined();
+    }
+    const token = chatTurn(false, 's_chat', 'default', owner);
+    expect(tokens.lookup(token)).toBeUndefined();
+    tokens.turnSubmitted('s_chat', 'k1', true);
+    expect(tokens.lookup(token)).toBeDefined();
+    const newer = tokens.envFor('s_chat', owner)!.MT_CRON_TOKEN!;
+    expect(tokens.lookup(token)).toBeUndefined();
+    expect(tokens.lookup(newer)).toBeDefined();
+    setTurnState(h.db, 's_chat', 't_1', 'awaiting_approval');
+    expect(tokens.lookup(newer)).toBeUndefined();
+  });
+
+  it('rejects socket mutations including jobs owned by the session, invalid selectors and scope overrides', async () => {
+    const token = chatTurn(true, 's_chat', 'default', owner);
+    const job_id = job().jobId;
+    for (const cron of ['pause', 'remove', 'run', 'resume', 'edit', 'add']) {
+      expect(await api.handle({ cron, token, input: cron === 'add' ? { schedule: 'every 1h', prompt: 'x' } : { job_id } }))
+        .toMatchObject({ ok: false });
+    }
+    for (const input of [{ job_id }, { offset: -1 }, { chat: 'oc_other' }, { offset: null }, { role: 'x' }]) {
+      expect(await api.handle({ cron: 'list', token, input })).toMatchObject({ ok: false });
+    }
+    expect(service.list()).toMatchObject([{ jobId: job_id, state: 'active' }]);
+    expect(changes).toBe(0);
+  });
+
+  it('distinguishes live work from a later skipped slot without returning free text or firing the scheduler', async () => {
+    const token = chatTurn(true, 's_chat', 'default', owner);
+    const { jobId, schedule, tz, nextRunAt } = job();
+    const slot = nextRunAt!;
+    const next = slot + 3_600_000;
+    const expected = { jobId, schedule, tz, trigger: 'schedule' } as const;
+    expect(startFire(h.db, { ...expected, slot, scheduledAt: slot, next, maxRunning: 2 }, slot).ok).toBe(true);
+    expect(skipFire(h.db, { ...expected, slot: next, scheduledAt: next, next: next + 3_600_000,
+      outcome: 'skipped_running', error: 'private error' }, next).ok).toBe(true);
+    const result = await api.handle({ cron: 'show', token, input: { job_id: jobId } });
+    expect(result).toMatchObject({ ok: true, jobs: [{ job_id: jobId, running: true, state: 'active',
+      latest_outcome: 'skipped_running', started_at: expect.any(String), next_run_at: expect.any(String) }] });
+    expect(JSON.stringify(result)).not.toMatch(/private|session|name|result|error|script|role|workspace|delivery/);
+    expect(changes).toBe(0);
+  });
+
+  it('pages by stable IDs, reports paused and requested runs, and hides removed jobs', () => {
+    const jobs = Array.from({ length: 12 }, () => job());
+    const [first, second, third] = jobs;
+    expect(service.pause(first!.jobId).ok).toBe(true);
+    expect(service.run(second!.jobId).ok).toBe(true);
+    expect(service.remove(third!.jobId).ok).toBe(true);
+    expect(view.query(owner, 'show', { job_id: first!.jobId })).toMatchObject({ jobs: [{ state: 'paused', next_run_at: null }] });
+    expect(view.query(owner, 'status', { job_id: second!.jobId })).toMatchObject({ jobs: [{ running: false, run_requested_at: expect.any(String) }] });
+    expect(view.query(owner, 'status', { job_id: third!.jobId })).toEqual(view.query(owner, 'status', { job_id: 'c_missing' }));
+    expect(view.query(owner, 'status', {})).toMatchObject({ next_offset: 10 });
+    const last = view.query(owner, 'list', { offset: 10 });
+    expect(last.ok && last.jobs.length).toBe(1);
+    expect(last).toMatchObject({ next_offset: null });
   });
 });
 

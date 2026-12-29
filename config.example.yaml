@@ -72,6 +72,7 @@ maxLiveSessions: 8
 #   groups: []                   # negative chat IDs, no groups by default
 #   directMessages: true
 #   kanban: off                  # read allows board queries when kanban.enabled is true
+#   cron: off                    # owner-read shows all gateway job schedules and run status in the owner's DM only
 
 lark:
   # enabled: false               # Telegram only, no Lark credentials required

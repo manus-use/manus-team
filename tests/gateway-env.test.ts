@@ -81,7 +81,7 @@ describe('readGatewayEnv', () => {
   });
 
   it('refuses a name the gateway does not read, naming it and never a value', () => {
-    for (const name of ['LARK_APP_SECRT', 'API_KEY', 'MT_KANBAN_TOKEN', 'PATH', 'MT_AGENT_ENV_']) {
+    for (const name of ['LARK_APP_SECRT', 'API_KEY', 'MT_KANBAN_TOKEN', 'MT_CHAT_CHANNEL', 'PATH', 'MT_AGENT_ENV_']) {
       envFile(`LARK_APP_SECRET=${SECRET}\n${name}=value-not-for-printing\n`);
       let message = '';
       try {

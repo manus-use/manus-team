@@ -12,7 +12,7 @@ code.
 | Channel | Status |
 |---|---|
 | Lark / Feishu | Built: chat, streaming reply cards, threads, buttons, approvals |
-| [Telegram](docs/configuration.md#telegram-setup) | Optional private chats, groups, forum topics, edited replies, approvals and read-only board queries |
+| [Telegram](docs/configuration.md#telegram-setup) | Optional private chats, groups, forum topics, edited replies, approvals, board queries and owner-only cron status |
 | Discord | Planned |
 | Others (Slack, a web page, …) | Possible later |
 
@@ -20,7 +20,8 @@ A channel is one adapter behind the gateway's channel port, [src/channel/types.t
 Both channels share the agent drivers, session registry, queue and board service.
 Each has its own identities, permissions and conversations. Telegram can run alone or
 alongside Lark. Use Lark for board writes, person cards, wakes, notifications and cron
-in chat. Telegram can opt in to cross-board reads. See the [channel design](docs/specs/2026-12-29-telegram-channel-design.md).
+management in chat. Telegram can opt in to cross-board reads and
+[owner-only cron status](docs/configuration.md#telegram-cron-status). See the [channel design](docs/specs/2026-12-29-telegram-channel-design.md).
 
 ## What you can do
 

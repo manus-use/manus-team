@@ -29,7 +29,7 @@ describe('Telegram setup', () => {
   it('defaults to owner-only DMs, without board access, Lark or agent credentials', () => {
     const c = config(base);
     expect(c.telegram).toMatchObject({ owner: String(owner), talk: [String(owner)], operate: [String(owner)],
-      directMessages: true, groups: [], kanban: 'off', botId: '123' });
+      directMessages: true, groups: [], kanban: 'off', cron: 'off', botId: '123' });
     expect(c.lark.enabled).toBe(false);
     expect(buildEnv({ MT_TELEGRAM_BOT_TOKEN: token }, c.agent!.env)).not.toHaveProperty('MT_TELEGRAM_BOT_TOKEN');
     const auth = telegramAuthorizer(c.telegram!);
@@ -39,6 +39,7 @@ describe('Telegram setup', () => {
 
   it.each([
     { owner: '@somebody' }, { owner: '9007199254740992' }, { groups: [owner] }, { talk: ['-10'] },
+    { cron: 'write' }, { cron: 'owner-read', directMessages: false, groups: [group] },
     { operate: [12] }, { kanban: 'dispatch' }, { directMessages: false }, { token }, { enabled: false },
   ])('rejects invalid channel settings %#', (change) => {
     expect(() => config({ ...base, ...change })).toThrow();

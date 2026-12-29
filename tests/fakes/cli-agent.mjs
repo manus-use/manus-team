@@ -189,7 +189,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, fstatSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, fstatSync, mkdirSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const MODE = process.env['FAKE_CLI_MODE'] ?? 'basic';
@@ -239,6 +239,13 @@ if (LOG !== undefined) {
   );
 }
 
+// Gateway permission tests wait for the file to exist. Publish only complete JSON.
+function publishReport(file, report) {
+  const temporary = file + '.' + process.pid + '.tmp';
+  writeFileSync(temporary, JSON.stringify(report));
+  renameSync(temporary, file);
+}
+
 const dispatchFixture = /(?:^|\n)dispatch-board-fixture (talk|operate)/.exec(prompt);
 if (LOG && dispatchFixture) {
   const turn = /--turn (t_[a-zA-Z0-9_]+)/.exec(prompt)?.[1];
@@ -253,7 +260,7 @@ if (LOG && dispatchFixture) {
   const comment = send('task', 'comment', task.task_id ?? 'k_missing', 'Schedule the presentation');
   const stop = send('task', 'stop', task.task_id ?? 'k_missing');
   const file = dispatchFixture[1];
-  writeFileSync(join(dirname(LOG), file + '-dispatch.json'), JSON.stringify({ hint: !!turn, task, retry, workflow, comment, stop }));
+  publishReport(join(dirname(LOG), file + '-dispatch.json'), { hint: !!turn, task, retry, workflow, comment, stop });
 }
 
 if (LOG && prompt.trim() === 'read-board-fixture') {
@@ -268,7 +275,7 @@ if (LOG && prompt.trim() === 'read-board-fixture') {
   const list = read('task', 'list', 'all');
   const show = read('task', 'show', list.items?.[0]?.task_id ?? 'k_missing');
   const write = read('task', 'new', 'must never exist');
-  writeFileSync(join(dirname(LOG), 'chat-reads.json'), JSON.stringify({ boards, other, cross, move, list, show, write }));
+  publishReport(join(dirname(LOG), 'chat-reads.json'), { boards, other, cross, move, list, show, write });
 }
 
 let SESSION = 'ses_fake_cli';

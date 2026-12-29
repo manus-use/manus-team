@@ -144,6 +144,7 @@ export interface TelegramConfig {
   groups: readonly string[];
   directMessages: boolean;
   kanban: 'off' | 'read';
+  cron: 'off' | 'owner-read';
 }
 
 export interface GatewayConfig {
@@ -1122,7 +1123,7 @@ function parseFile(path: string, text: string): FileConfig {
   ]);
   reject(path, 'lark', larkRaw, ['enabled', 'appId', 'domain']);
   const telegram = subsection(path, root, 'telegram');
-  reject(path, 'telegram', telegram, ['enabled', 'owner', 'talk', 'operate', 'groups', 'directMessages', 'kanban']);
+  reject(path, 'telegram', telegram, ['enabled', 'owner', 'talk', 'operate', 'groups', 'directMessages', 'kanban', 'cron']);
   reject(path, 'auth', authRaw, [
     'owner',
     'talk',
@@ -1174,7 +1175,10 @@ function parseFile(path: string, text: string): FileConfig {
     const groups = telegramIds(telegram['groups'], 'groups');
     const directMessages = bool(path, 'telegram.directMessages', telegram['directMessages']) ?? true;
     if (!directMessages && groups.length === 0) fail('Enable telegram.directMessages or list telegram.groups');
-    out.telegram = { owner, talk, operate, groups, directMessages, kanban };
+    const cron = telegram['cron'] ?? 'off';
+    if (cron !== 'off' && cron !== 'owner-read') fail('telegram.cron must be off or owner-read');
+    if (cron !== 'off' && !directMessages) fail('telegram.cron requires telegram.directMessages');
+    out.telegram = { owner, talk, operate, groups, directMessages, kanban, cron };
   }
 
   out.auth = {

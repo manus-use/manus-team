@@ -195,7 +195,7 @@ async function runPrompt(id, params) {
 
   pendingPrompt = id;
 
-  if (MODE === 'chat-grants') {
+  if (MODE === 'chat-grants' || MODE === 'cron-grants') {
     const { createConnection } = await import('node:net');
     const token = process.env.MT_KANBAN_CHAT_TOKEN;
     const ask = (request) => new Promise((resolve, reject) => {
@@ -204,13 +204,23 @@ async function runPrompt(id, params) {
       peer.on('connect', () => peer.write(JSON.stringify({ token, ...request }) + '\n'));
       peer.setEncoding('utf8').on('data', (chunk) => answer += chunk);
       peer.on('error', reject);
-      peer.on('end', () => resolve(JSON.parse(answer).ok));
+      peer.on('end', () => resolve(JSON.parse(answer)));
     });
+    if (MODE === 'cron-grants' && process.env.MT_CRON_TOKEN) {
+      const token = process.env.MT_CRON_TOKEN;
+      const listing = await ask({ cron: 'list', token, input: {} });
+      const input = { job_id: listing.jobs?.[0]?.job_id };
+      record({
+        method: 'cron-reads', listing,
+        status: await ask({ cron: 'status', token, input }),
+        write: await ask({ cron: 'pause', token, input }),
+      });
+    }
     record({
       method: 'agent-grants', channel: process.env.MT_CHAT_CHANNEL, hasBotSecret: !!process.env.MT_TELEGRAM_BOT_TOKEN,
       cron: !!process.env.MT_CRON_TOKEN, wake: !!process.env.MT_WAKE_TOKEN,
-      read: !!token && await ask({ chat_read: 'board list', args: [] }),
-      dispatch: !!token && await ask({ chat_dispatch: 'workflow start', args: ['test', '--turn', 'fake'] }),
+      read: !!token && (await ask({ chat_read: 'board list', args: [] })).ok,
+      dispatch: !!token && (await ask({ chat_dispatch: 'workflow start', args: ['test', '--turn', 'fake'] })).ok,
     });
   }
 

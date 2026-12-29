@@ -44,7 +44,7 @@ async function run(grants: Record<string, string>, ...calls: string[][]) {
   const messages = [
     { method: 'initialize', params: {} }, { method: 'tools/list', params: {} },
     ...calls.map((argv) => ({
-      method: 'tools/call', params: { name: 'mt_agent', arguments: { argv, input: { summary: 'text' } } },
+      method: 'tools/call', params: { name: 'mt_agent', arguments: { argv, input: grants.MT_CHAT_CHANNEL ? {} : { summary: 'text' } } },
     })),
   ];
   proc.stdin.end(messages.map((m, id) => JSON.stringify({ jsonrpc: '2.0', id, ...m }) + '\n').join(''));
@@ -79,6 +79,20 @@ describe('Codex scoped gateway tool', () => {
     expect(await run({ MT_KANBAN_TOKEN: 'token-value', MT_KANBAN_RUN: 'r_test' },
       ['kanban', 'complete'], ['kanban', 'board', 'list'], ['service', 'restart'])).toEqual([false, true, true]);
     expect(requests).toEqual([{ run: 'r_test', token: 'token-value', command: 'complete', input: { summary: 'text' } }]);
+  });
+
+  it('passes only Telegram cron reads through the scoped tool', async () => {
+    const grants = { MT_CRON_TOKEN: 'token-value', MT_CHAT_CHANNEL: 'telegram' };
+    expect(await run(grants, ['cron', 'list'], ['cron', 'status'], ['cron', 'status', 'c_1'],
+      ['cron', 'show', 'c_1', '--json'], ['cron', 'list', '--offset', '10'], ['cron', 'pause'], ['cron', 'add'],
+      ['cron', 'run', 'c_1'], ['kanban', 'board', 'list'])).toEqual([false, false, false, false, false, true, true, true, true]);
+    expect(requests).toEqual([
+      { cron: 'list', token: 'token-value', input: {} },
+      { cron: 'status', token: 'token-value', input: {} },
+      { cron: 'status', token: 'token-value', input: { job_id: 'c_1' } },
+      { cron: 'show', token: 'token-value', input: { job_id: 'c_1' } },
+      { cron: 'list', token: 'token-value', input: { offset: 10 } },
+    ]);
   });
 
   it('keeps a cron fire isolated from board commands', async () => {

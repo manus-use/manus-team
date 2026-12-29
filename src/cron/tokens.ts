@@ -38,6 +38,8 @@ export interface CronTokensDeps {
   worker?: WorkerAccess;
   /** The roles, for a session's role's own PATH, as a run's and a fire's (§7.1). */
   roles?: ReadonlyMap<string, Role>;
+  /** Only the configured Telegram owner's DM may get a read-only cron token. */
+  telegramReads?: (key: BindingKey) => boolean;
   max?: number;
 }
 
@@ -64,6 +66,7 @@ export class CronTokens {
   readonly #worker: WorkerAccess | undefined;
   readonly #roles: ReadonlyMap<string, Role>;
   readonly #max: number;
+  readonly #telegramReads: CronTokensDeps['telegramReads'];
   /** By hash, in the order minted. */
   readonly #byHash = new Map<string, Held>();
   /** The chat tokens among them. */
@@ -78,6 +81,7 @@ export class CronTokens {
     this.#worker = deps.worker;
     this.#roles = deps.roles ?? new Map();
     this.#max = deps.max ?? MAX_TOKENS;
+    this.#telegramReads = deps.telegramReads;
   }
 
   /**
@@ -114,11 +118,11 @@ export class CronTokens {
 
   /**
    * A chat session's environment, asked on each actor build (§7.1): a new token,
-   * scoped to the place the actor is built for, its predecessor expired. None
-   * for a session bound anywhere but the Lark channel.
+   * scoped to the place the actor is built for, its predecessor expired.
+   * Telegram tokens are restricted to reads by the gateway API.
    */
   envFor(sessionId: string, key: BindingKey): Readonly<Record<string, string>> | undefined {
-    if (key.channel !== 'lark') return undefined;
+    if (key.channel !== 'lark' && !(key.channel === 'telegram' && this.#telegramReads?.(key))) return undefined;
     const previous = this.#newest.get(sessionId);
     if (previous !== undefined) {
       const held = this.#byHash.get(previous);
@@ -176,7 +180,13 @@ export class CronTokens {
     if (held === undefined || held.kind === 'fire') return held;
     if (this.#newest.get(held.sessionId) !== hash) return undefined;
     if (resolveBinding(this.#db, held.key)?.sessionId !== held.sessionId) return undefined;
-    if (openTurns(this.#db, held.sessionId).length === 0) return undefined;
+    const turns = openTurns(this.#db, held.sessionId);
+    if (turns.length === 0) return undefined;
+    if (held.key.channel === 'telegram') {
+      const running = turns.filter((t) => t.state === 'running');
+      if (!this.#telegramReads?.(held.key) || running.length !== 1 ||
+          this.#turns.get(held.sessionId)?.get(running[0]!.idempotencyKey) !== true) return undefined;
+    }
     return held;
   }
 

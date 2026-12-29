@@ -2,6 +2,7 @@ import { roleOfSession } from '../core/registry.js';
 import type { CronChat, CronDelivery, CronRefusal, JobRow } from '../db/cron.js';
 import { getTask, runByTokenHash, subscriptionsOf } from '../db/kanban-read.js';
 import type { Db } from '../db/open.js';
+import type { BindingKey } from '../types.js';
 import { getSession } from '../db/sessions.js';
 import { getJob } from '../db/cron.js';
 import { hashToken, sameHash, TOKEN_PATTERN } from '../kanban/token.js';
@@ -16,7 +17,8 @@ import type { CronTokens, Held } from './tokens.js';
  * field strict, an unknown one refused, `{"ok": false, "code", "message"}` on a
  * refusal. Its authority is the shell's token, and its chat is the token's: a
  * chat turn's, a fire's, or a board run's first subscription of this bot.
- * Nothing here writes: it calls `CronService`.
+ * The Telegram owner's optional schedule view has a separate read path
+ * for list, status and show. No Telegram request reaches a mutating handler.
  */
 
 export const CRON_COMMANDS = ['add', 'list', 'pause', 'remove'] as const;
@@ -29,6 +31,7 @@ export interface CronApiDeps {
   service: CronService;
   tokens: CronTokens;
   appId: string;
+  telegramRead?: (key: BindingKey, command: string, input: Record<string, unknown>) => CronApiResponse;
   /** After a change: a tick, so the change is acted on at once. */
   changed?: () => void;
 }
@@ -102,13 +105,22 @@ export class CronApi {
     if (typeof command !== 'string' || typeof token !== 'string' || (run !== undefined && typeof run !== 'string')) {
       return refused('bad_request', 'a cron request names its command and its token, as text');
     }
-    if (!(CRON_COMMANDS as readonly string[]).includes(command)) {
-      return refused('unknown_command', `no command ${JSON.stringify(command.slice(0, 64))} (one of ${CRON_COMMANDS.join(', ')})`);
-    }
+    const standard = (CRON_COMMANDS as readonly string[]).includes(command);
+    const unknown = () => refused('unknown_command', `no command ${JSON.stringify(command.slice(0, 64))} (one of ${CRON_COMMANDS.join(', ')})`);
+    if (!standard && command !== 'show' && command !== 'status') return unknown();
     const asker = this.#asker(token, run);
     if ('ok' in asker) return asker;
     const input = raw['input'] ?? {};
     if (!isRecord(input)) return refused('invalid', `mt cron ${command} reads a JSON object on stdin`);
+    // The token's binding decides the surface even when the caller talks to
+    // the socket directly. A Telegram request must never reach #act or tick.
+    if (asker.kind === 'chat' && asker.held.key.channel === 'telegram') {
+      if (!['list', 'status', 'show'].includes(command) || !this.#deps.telegramRead) {
+        return refused('unauthorized', 'Telegram cron access is read-only.');
+      }
+      return this.#deps.telegramRead(asker.held.key, command, input);
+    }
+    if (!standard) return unknown();
     const bad = this.#badInput(command as CronCommand, input);
     if (bad !== undefined) return bad;
     const r = this.#act(command as CronCommand, asker, input);

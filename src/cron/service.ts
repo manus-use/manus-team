@@ -4,6 +4,7 @@ import {
   KEY_REMOVED,
   addJob,
   cronRefuse,
+  cronStatusPage,
   editJob,
   firesOf,
   getJob,
@@ -316,6 +317,11 @@ export class CronService {
   /** Every job but the removed, or one chat's (§6.1). */
   list(chat?: CronChat): JobRow[] {
     return listJobs(this.#db, chat);
+  }
+
+  /** Schedule and run metadata across the gateway, for an authorized owner. */
+  statusPage(jobId: string | undefined, offset: number, limit: number) {
+    return cronStatusPage(this.#db, jobId, offset, limit);
   }
 
   /** A job and its newest fires, newest first. */

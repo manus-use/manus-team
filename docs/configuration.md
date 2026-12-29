@@ -146,6 +146,7 @@ telegram:
   # operate: ["234567890"]
   # groups: ["-1001234567890"]
   # kanban: read
+  # cron: owner-read
 workspace: /home/mt/project
 agent:
   driver: acp
@@ -204,6 +205,42 @@ To allow cross-board reads, set both `kanban.enabled: true` and
 no Lark union ID. Telegram turns get no dispatch grant, even if the default
 role has one in Lark. Use Lark for workflow starts and board mutations.
 See the [design and reviews](specs/2026-12-29-telegram-channel-design.md).
+
+#### Telegram cron status
+
+If the gateway already runs cron jobs, add `cron: owner-read` to its existing
+`telegram` section, keep the current owner and restart the gateway. This works
+with Kanban on or off. A Telegram-only gateway can also see jobs left by Lark.
+
+```yaml
+telegram:
+  enabled: true
+  owner: "123456789"
+  cron: owner-read
+```
+
+The separate top-level `cron.enabled` setting controls the scheduler. When
+it is off, Telegram reports that the scheduler is disabled and the agent
+receives no cron token. Turning the scheduler on can run existing jobs.
+
+In a private chat with the bot, the configured owner can ask “Which jobs are
+running and when do they run next?” or use these commands.
+
+| Command | Result |
+|---|---|
+| `/cron list` or `/cron status` | Ten jobs per page. Follow the returned command, such as `/cron list 10`, for the next page. |
+| `/cron status c_…` or `/cron show c_…` | The job with the given ID. Use an ID from the list. |
+
+The scope includes all gateway jobs except removed jobs, including Lark jobs
+and jobs without a chat destination. It exposes the job ID, schedule, time zone,
+state, next run, current or pending run and latest outcome with its timestamp.
+`active` means scheduled. `running` means a run is in progress. Job names can
+contain prompt text, so the list omits names along with prompts, scripts,
+results, errors, owners and destinations. Lookups by name are unavailable.
+
+The owner’s agent uses `mt cron list`, `mt cron list --offset 10` or
+`mt cron status JOB_ID` through its scoped tool. Both interfaces are read-only.
+Groups and other users, including operators, have no access even with a job ID.
 
 ## 2. Who may use it
 
@@ -764,7 +801,8 @@ stops a fire whose turn is quiet that long; `tz` is the zone a new job gets when
 checked as an IANA zone, and the process's own zone when unset. Every job keeps the zone it was
 given.
 
-With cron off, `/cron` says so and chat agents get no cron token. With it on, a chat agent's
+With cron off, `/cron` says so and chat agents get no cron token. With it on, Telegram
+can opt in to [owner-only status checks](#telegram-cron-status). A Lark chat agent's
 shell holds `MT_CRON_TOKEN`, so an agent can add a job of its own, and the operator's `mt service`,
 `mt update` and `mt cron` are refused there. Independently, enabling Kanban gives chat agents
 `MT_KANBAN_CHAT_TOKEN`, the socket and `mt` on their `PATH` for
@@ -860,6 +898,7 @@ When Lark is enabled, set `LARK_APP_SECRET` in `$MT_HOME/.env` or the environmen
 | `telegram.groups` | `[]` | negative chat IDs | file only | Explicitly enabled groups and supergroups. |
 | `telegram.directMessages` | `true` | boolean | file only | Direct chats with admitted users. |
 | `telegram.kanban` | `off` | `off` or `read` | file only | Allow scoped reads when the board is on. |
+| `telegram.cron` | `off` | `off` or `owner-read` | file only | Allow [gateway-wide schedule and run status](#telegram-cron-status) in the owner’s DM only. Requires direct messages and a running scheduler. |
 
 ### auth
 

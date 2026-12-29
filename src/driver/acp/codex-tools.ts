@@ -1,10 +1,11 @@
+import { CHAT_CHANNEL } from '../../kanban/gates.js';
 import { redactKnownSecrets } from '../../secrets.js';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const KEYS = [
   'MT_KANBAN_SOCKET', 'MT_KANBAN_RUN', 'MT_KANBAN_TOKEN',
-  'MT_KANBAN_CHAT_TOKEN', 'MT_WAKE_TOKEN', 'MT_CRON_TOKEN', 'MT_CRON_FIRE',
+  'MT_KANBAN_CHAT_TOKEN', 'MT_WAKE_TOKEN', 'MT_CRON_TOKEN', 'MT_CRON_FIRE', CHAT_CHANNEL,
 ];
 
 /** A sandboxed shell may not connect to the local gateway socket. Give a

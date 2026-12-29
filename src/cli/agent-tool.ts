@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import { inAgentRun, inKanbanAgent } from './gate.js';
+import { CHAT_CHANNEL } from '../kanban/gates.js';
 import { runMt } from './mt.js';
 import { DEFAULT_MAX_REQUEST_BYTES } from '../kanban/socket.js';
 
@@ -7,7 +8,10 @@ import { DEFAULT_MAX_REQUEST_BYTES } from '../kanban/socket.js';
 // fallback. The exact same agent routing and gateway checks apply as for mt.
 const tool = {
   name: 'mt_agent',
-  description: 'Run an authorized mt kanban or mt cron command. Supply words after mt and optionally the JSON object for stdin.',
+  description: 'Run an authorized mt kanban or mt cron command. Supply words after mt and optionally the JSON object for stdin.' +
+    (process.env[CHAT_CHANNEL] !== 'telegram' ? '' : process.env.MT_CRON_TOKEN
+      ? ' Telegram cron is read-only. Use ["cron","list"] or ["cron","status","c_ID"] for gateway jobs. Names are private.'
+      : ' Cron is unavailable in this chat, including lookups by ID.'),
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['argv'],
     properties: {
@@ -29,6 +33,9 @@ async function call(args: unknown) {
   const env = process.env;
   const argv = object(args) ? args['argv'] : undefined;
   const input = object(args) ? args['input'] : undefined;
+  if (env[CHAT_CHANNEL] === 'telegram' && Array.isArray(argv) && argv[0] === 'cron' && !env.MT_CRON_TOKEN) {
+    return answer('Cron access is disabled in this chat, including lookups by ID.', true);
+  }
   if (!Array.isArray(argv) || argv.length < 2 || !argv.every((word) => typeof word === 'string') ||
       (input !== undefined && !object(input)) || !env['MT_KANBAN_SOCKET'] ||
       !((argv[0] === 'kanban' && argv[1] !== 'hook' && inKanbanAgent(env)) ||

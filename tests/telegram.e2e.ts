@@ -7,6 +7,7 @@ import { createGateway, loadStartup, type Gateway } from '../src/index.js';
 import { LarkAdapter } from '../src/channel/lark/adapter.js';
 import { LarkInbound } from '../src/channel/lark/inbound.js';
 import { resolveBinding } from '../src/db/bindings.js';
+import { addJob, getJob } from '../src/db/cron.js';
 import { getApproval } from '../src/db/approvals.js';
 import { clearSecrets, redactKnownSecrets } from '../src/secrets.js';
 
@@ -78,7 +79,7 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function start(mode = 'basic', reads = false, dual = false, services = true) {
+async function start(mode = 'basic', { reads = false, dual = false, kanban = true, cron = true, ownerCron = false } = {}) {
   if (dual && !vi.isMockFunction(LarkAdapter.prototype.connect)) {
     vi.spyOn(LarkAdapter.prototype, 'connect').mockResolvedValue();
     vi.spyOn(LarkAdapter.prototype, 'disconnect').mockResolvedValue();
@@ -89,8 +90,9 @@ async function start(mode = 'basic', reads = false, dual = false, services = tru
     workspace: join(home, 'workspaces/default'),
     lark: dual ? { appId: 'cli_testing' } : { enabled: false },
     ...(dual ? { auth: { owner: 'ou_owner' } } : {}),
-    telegram: { enabled: true, owner: 7, talk: [8], groups: [-123], kanban: reads ? 'read' : 'off' },
-    kanban: { enabled: services }, cron: { enabled: services },
+    telegram: { enabled: true, owner: 7, talk: [8], groups: [-123], kanban: reads ? 'read' : 'off',
+      ...(ownerCron && { cron: 'owner-read', operate: [8] }) },
+    kanban: { enabled: kanban }, cron: { enabled: cron },
     agent: { driver: 'acp', command: process.execPath, args: [script] },
   };
   writeFileSync(join(home, 'config.yaml'), JSON.stringify(file));
@@ -107,7 +109,7 @@ async function start(mode = 'basic', reads = false, dual = false, services = tru
 
 describe('Telegram through the gateway', () => {
   it('starts with just a bot and no Lark, board or scheduler', async () => {
-    await start('basic', false, false, false);
+    await start('basic', { kanban: false, cron: false });
     await send(msg(1, '/start'), msg(2, '/status'));
     expect(heard('Manus Team')).toBe(true);
     expect(heard('No session here yet.')).toBe(true);
@@ -135,7 +137,7 @@ describe('Telegram through the gateway', () => {
     const connect = vi.spyOn(LarkAdapter.prototype, 'connect').mockResolvedValue();
     vi.spyOn(LarkAdapter.prototype, 'disconnect').mockResolvedValue();
     vi.spyOn(LarkInbound.prototype, 'start').mockImplementation(() => undefined);
-    const gateway = await start('basic', false, true);
+    const gateway = await start('basic', { dual: true });
     expect(connect).toHaveBeenCalledOnce();
     await send(msg(1, 'unauthorized', { from: human(9), chat: { id: 9, type: 'private' } }),
       msg(1, '@ManusTestBot ignored', { chat: { ...group, id: -222 } }),
@@ -179,7 +181,7 @@ describe('Telegram through the gateway', () => {
   }, 15000);
 
   it('allows projected board reads without a write, a Lark identity, or a cron command', async () => {
-    const gateway = await start('basic', true);
+    const gateway = await start('basic', { reads: true });
     await send(msg(1, '/kanban board list'), msg(2, '/kanban workflow instances'), msg(3, '/kanban task new bad'),
       msg(4, '/cron list'), msg(5, '/auth list'));
     expect(heard('Board ')).toBe(true);
@@ -191,13 +193,57 @@ describe('Telegram through the gateway', () => {
   });
 
   it.each([true, false])('scopes the actual agent socket grants with Telegram reads %s', async (enabled) => {
-    await start('chat-grants', enabled, true);
+    await start('chat-grants', { reads: enabled, dual: true });
     await send(msg(1, 'read boards'));
     await wait(() => heard('world (read boards)'));
     const log = readFileSync(join(home, 'agent.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(log).toContainEqual({
       method: 'agent-grants', channel: 'telegram', hasBotSecret: false, cron: false, wake: false, read: enabled, dispatch: false,
     });
+  }, 15000);
+
+  it('keeps the scheduler off when only the Telegram read setting is enabled', async () => {
+    const gateway = await start('basic', { ownerCron: true, kanban: false, cron: false });
+    await send(msg(1, '/cron status'));
+    expect(heard('scheduler is disabled')).toBe(true);
+    expect(gateway.cron).toBeUndefined();
+  });
+
+  it.each([false, true])('restricts gateway cron status to the owner DM with Kanban %s', async (reads) => {
+    const gateway = await start('cron-grants', { ownerCron: true, kanban: reads, dual: reads, reads });
+    const lark = { channel: 'lark', account: 'cli_private', chat: 'oc_private', thread: '', root: null };
+    for (const [i, delivery] of [lark, null].entries()) {
+      expect(addJob(gateway.db, {
+        jobId: 'c_' + i, name: 'private name', schedule: 'every 1h', tz: 'UTC', role: 'private-role',
+        workspace: 'private-ws', prompt: 'private prompt', script: 'private script', delivery,
+        nextRunAt: Date.now() + 3_600_000, createdBy: 'lark:on_private', createdVia: {}, idempotencyKey: null,
+      }, Date.now() + i).ok).toBe(true);
+    }
+    const other = { chat: { id: 8, type: 'private' }, from: human(8) };
+    await send(msg(1, '/cron list', other), msg(2, '/cron show c_0', other),
+      msg(1, '/cron@ManusTestBot status', { chat: group }), msg(2, '/cron@ManusTestBot show c_1', { chat: group }));
+    expect(heard('c_0')).toBe(false);
+    expect(heard('c_1')).toBe(false);
+    expect(heard('owner’s private chat')).toBe(true);
+    await send(msg(1, '/cron list'), msg(2, '/cron status c_0'), msg(3, '/cron pause c_0'));
+    expect(heard('c_0 · active')).toBe(true);
+    expect(heard('c_1 · active')).toBe(true);
+    expect(heard('read-only here')).toBe(true);
+    expect(resolveBinding(gateway.db, key)).toBeUndefined();
+    await send(msg(4, 'check cron'), msg(3, 'other', other), msg(3, '@ManusTestBot group', { chat: group }));
+    await wait(() => heard('world (check cron)') && heard('world (other)') && heard('world (group)'));
+    const log = readFileSync(join(home, 'agent.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const entries = log.filter((e) => e.method === 'cron-reads');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      listing: { ok: true, jobs: [{ job_id: 'c_0' }, { job_id: 'c_1' }] },
+      status: { ok: true, jobs: [{ job_id: 'c_0', running: false, schedule: 'every 1h' }] },
+      write: { ok: false, code: 'unauthorized' },
+    });
+    expect(log.filter((e) => e.method === 'agent-grants' && e.cron)).toHaveLength(1);
+    expect(JSON.stringify(entries) + calls.map((c) => c.text).join(' ')).not.toContain('private-');
+    expect(JSON.stringify(entries)).not.toContain('private');
+    expect(getJob(gateway.db, 'c_0')?.state).toBe('active');
   }, 15000);
 
   it('admits status outside a busy queue and reserves cancellation for operators', async () => {

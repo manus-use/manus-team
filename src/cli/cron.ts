@@ -7,6 +7,7 @@ import { formatWall, isoWithOffset, processZone } from '../cron/schedule.js';
 import { CronService, type EditRequest } from '../cron/service.js';
 import { readGatewayZone } from '../cron/zone-file.js';
 import { CRON_COMMANDS } from '../cron/worker.js';
+import { CHAT_CHANNEL } from '../kanban/gates.js';
 import { DEFAULT_MAX_REQUEST_BYTES } from '../kanban/socket.js';
 import { redactKnownSecrets } from '../secrets.js';
 import { decodeUtf8 } from '../text.js';
@@ -299,10 +300,17 @@ export async function cronOperator(command: string | undefined, rest: readonly s
   }
 }
 
-/** `mt cron <add|list|pause|remove> < input.json`, an agent's, in its shell (§6.3). */
+/** The agent's JSON API (§6.3). Telegram also accepts a job ID or page offset as arguments. */
 export async function cronAgent(command: string, rest: readonly string[], io: MtIo): Promise<number> {
   const say = (answer: Record<string, unknown>): void => io.out(JSON.stringify(answer));
-  if (rest.length > 0) {
+  const telegram = io.env[CHAT_CHANNEL] === 'telegram';
+  const args = telegram && rest.at(-1) === '--json' ? rest.slice(0, -1) : rest;
+  let selector: Record<string, unknown> | undefined;
+  if (telegram && command !== 'list' && args.length === 1 && /^c_[a-z0-9]+$/.test(args[0]!)) {
+    selector = { job_id: args[0] };
+  } else if (telegram && command === 'list' && args.length === 2 && args[0] === '--offset' && /^\d+$/.test(args[1]!)) {
+    selector = { offset: Number(args[1]) };
+  } else if (args.length > 0) {
     say({ ok: false, code: 'bad_request', message: `mt cron ${command} takes no arguments here: its input is JSON on stdin` });
     return 2;
   }
@@ -315,7 +323,7 @@ export async function cronAgent(command: string, rest: readonly string[], io: Mt
     return 1;
   }
   let input: unknown = {};
-  if (command !== 'list' || io.stdinIsTTY !== true) {
+  if ((!telegram && command !== 'list') || io.stdinIsTTY !== true) {
     if (io.stdinIsTTY === true) {
       say({ ok: false, code: 'invalid', message: `mt cron ${command} reads JSON on stdin; stdin is a terminal: redirect a file or pipe it` });
       return 1;
@@ -331,11 +339,18 @@ export async function cronAgent(command: string, rest: readonly string[], io: Mt
       return 1;
     }
     try {
-      input = text.trim() === '' && command === 'list' ? {} : JSON.parse(text);
+      input = text.trim() === '' && (command === 'list' || telegram) ? {} : JSON.parse(text);
     } catch {
       say({ ok: false, code: 'invalid', message: `mt cron ${command} reads one JSON object on stdin, and this is not JSON` });
       return 1;
     }
+  }
+  if (selector !== undefined) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length > 0) {
+      say({ ok: false, code: 'invalid', message: 'Give a cron selector in the command or JSON input only once.' });
+      return 1;
+    }
+    input = selector;
   }
   const request = { cron: command, token, input, ...(cronToken === undefined && run !== undefined ? { run } : {}) };
   let line: string;

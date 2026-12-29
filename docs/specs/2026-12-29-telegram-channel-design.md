@@ -36,7 +36,7 @@ its members are trusted with the selected workspace and model access.
    Verify the sent message, bot, chat, topic, binding, tier, nonce, generation
    and original options. A stale or copied button grants nothing. Offer
    cross-board reads only by explicit opt-in. No Lark grants, impersonation,
-   dispatch, wake or cron tokens. Restrict direct board commands to the same
+   dispatch, wake or cron write permissions. Restrict direct board commands to the same
    projected read API used by typed turns.
 4. **Delivery and recovery.** Process updates in order. Advance the offset
    after routing, never after merely receiving a batch. The [Bot API](https://core.telegram.org/bots/api#getupdates)
@@ -68,6 +68,22 @@ The gateway controls protocol permissions. A chat agent still operates with
 the local access of its configured role. Prefer a supervised, sandboxed
 default role and a dedicated service account. A board read grant does not
 sandbox a shell. Use a separate installation for a different trust boundary.
+
+## Owner-only cron status
+
+The optional [Telegram cron setting](../configuration.md#telegram-cron-status)
+extends the initial release. It defaults to off. With `telegram.cron` set to
+`owner-read` and the scheduler enabled, the configured owner's private chat
+can query schedule and run status across all channels. The bot ID, private
+chat ID and authenticated sender identify that owner. The operate tier alone
+never grants access. Slash commands work while the agent is busy.
+
+Agent requests need the newest token for a still-bound owner session and its
+running turn. The socket routes Telegram tokens only to the status query.
+Removing a client-side check cannot turn one into a write token. The query
+selects only schedule and run metadata and reads the running and most recent
+ended rows independently. Names can include earlier prompts and are omitted.
+Lark job creation, access, delivery and ownership rules are unchanged.
 
 ## Operational checks
 

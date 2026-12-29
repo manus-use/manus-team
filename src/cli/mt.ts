@@ -280,10 +280,16 @@ export async function runMt(argv: readonly string[], io: MtIo): Promise<number> 
       io.out(USAGE);
       return 0;
     }
-    // A Telegram turn deliberately has no cron token. Do not mistake that
-    // for an operator shell or load the gateway's private environment.
+    // Never let a missing Telegram credential select the operator's CLI.
     if (io.env[CHAT_CHANNEL] === 'telegram' && group !== 'kanban') {
-      return refuse(io, 'Only scoped Kanban queries are available to Telegram agents.');
+      if (group === 'cron') {
+        if (!io.env['MT_CRON_TOKEN']) return refuse(io, 'Cron access is disabled in this chat, including lookups by ID.');
+        if (command === 'list' || command === 'status' || command === 'show') {
+          return await cronAgent(command, rest, io);
+        }
+        return refuse(io, 'Telegram cron access is read-only. Use mt cron list or mt cron status JOB_ID.');
+      }
+      return refuse(io, 'Only scoped Kanban queries and authorized cron status checks are available to Telegram agents.');
     }
     if (group === 'role' && command === 'list') {
       expectNothing(parse(rest, {}).positionals, 'role list');
