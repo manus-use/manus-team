@@ -128,7 +128,7 @@ export function listText(
     who(e.task.assignee),
     line(e.task.title, 120),
   ]);
-  return table([['task', 'status', 'age', 'assignee', 'title'], ...rows]);
+  return table([['task', 'status', 'age', 'assignee', 'title'], ...rows], { rule: true, right: [2] });
 }
 
 /** `mt kanban people` (kanban spec §22.2): each person this bot has seen, by name, with their principal and talk tier. */
@@ -412,7 +412,7 @@ export function instancesText(
     line(s.instance.createdBy, 80),
     when(s.instance.createdAt),
   ]);
-  return [...table([['instance', 'workflow', 'status', 'members', 'by', 'when'], ...rows]), ...past];
+  return [...table([['instance', 'workflow', 'status', 'members', 'by', 'when'], ...rows], { rule: true, right: [3] }), ...past];
 }
 
 /**

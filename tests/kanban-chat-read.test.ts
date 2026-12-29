@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { telegramBoard } from '../src/channel/telegram/commands.js';
 import { bindSession, revokeBindingsAt } from '../src/db/bindings.js';
 import { createSession } from '../src/db/sessions.js';
 import { createTurn, endTurn, setTurnState } from '../src/db/turns.js';
@@ -59,6 +60,27 @@ beforeEach(() => {
 afterEach(() => {
   t.close();
   clearSecrets();
+});
+
+it('shows Telegram workflow progress in columns using only the chat projection', async () => {
+  const start = board.startWorkflow({
+    workflow: 'vendors', params: { from: 'json', params: { topic: 'fruit', vendors: ['a'] } },
+    createdBy: ALICE, createdVia: VIA,
+  });
+  if (!start.ok) throw Error(start.message);
+  const chat = { channel: 'telegram', appId: 'telegram:1', conversationId: '7', threadId: '' };
+  const reply = await telegramBoard(api).run('workflow instances all', {
+    appId: chat.appId, chatId: chat.conversationId, chatType: 'p2p', threadId: '', sender,
+    messageId: '1', senderIsBot: false, text: '', mentionedBot: false, mentionAll: false,
+    attachments: [], createTime: NOW,
+  }, chat);
+  expect(reply.preformatted).toBe(true);
+  expect(reply.text).toEqual([
+    'Board default', '',
+    'instance        workflow  status       members',
+    '--------------  --------  -------  -----------',
+    `${start.instance.instanceId}  vendors   running  0 of 3 done`,
+  ].join('\n'));
 });
 
 describe('the running sender', () => {

@@ -1,6 +1,6 @@
 import { forPlainText, truncate } from '../escape.js';
 import {
-  ChannelError, ONE_MESSAGE, type ApprovalCardSpec, type ApprovalOutcomeView, type CardParts,
+  ChannelError, ONE_MESSAGE, type ApprovalCardSpec, type ApprovalOutcomeView, type CardParts, type CardButton, type SendTextOptions,
   type CardSession, type Channel, type ChatMembers, type SendResult, type SendTarget,
 } from '../types.js';
 
@@ -83,15 +83,18 @@ export class TelegramAdapter implements Channel {
     return { chat_id: parts[2]!, message_id: Number(parts[3]) };
   }
 
-  async #send(target: SendTarget, text: string, keyboard?: object): Promise<SendResult> {
+  async #send(target: SendTarget, text: string, keyboard?: object, preformatted = false): Promise<SendResult> {
     if (target.receiveIdType || !/^-?[1-9]\d*$/.test(target.chatId) ||
         (target.threadId && !positive(Number(target.threadId)))) {
       throw new ChannelError(400, 'Invalid Telegram destination', false);
     }
     const reply = target.replyTo ? this.#address(target.replyTo) : undefined;
     if (reply && reply.chat_id !== target.chatId) throw new ChannelError(400, 'Telegram reply crosses chats', false);
+    // Entity offsets are UTF-16 units in the final masked and bounded text.
+    const body = plain(text);
     const send = () => this.api.call('sendMessage', {
-      chat_id: target.chatId, text: plain(text), link_preview_options: { is_disabled: true },
+      chat_id: target.chatId, text: body, link_preview_options: { is_disabled: true },
+      ...(preformatted && { entities: [{ type: 'pre', offset: 0, length: body.length }] }),
       ...(target.threadId ? { message_thread_id: Number(target.threadId) } : {}),
       ...(reply ? { reply_parameters: { message_id: reply.message_id, allow_sending_without_reply: false } } : {}),
       ...(keyboard ? { reply_markup: keyboard } : {}),
@@ -115,8 +118,8 @@ export class TelegramAdapter implements Channel {
     });
   }
 
-  async sendText(target: SendTarget, text: string, _uuid: string): Promise<SendResult> {
-    return { ...await this.#send(target, text), card: false };
+  async sendText(target: SendTarget, text: string, _uuid: string, _buttons?: readonly CardButton[], opts?: SendTextOptions): Promise<SendResult> {
+    return { ...await this.#send(target, text, undefined, opts?.preformatted), card: false };
   }
 
   async openCard(target: SendTarget, parts: CardParts, _uuid: string): Promise<CardSession> {

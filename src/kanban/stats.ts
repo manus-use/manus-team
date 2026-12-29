@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { instanceNames, memberPhases, taskStatusCounts, unmadeSteps } from '../db/kanban-read.js';
 import type { Db } from '../db/open.js';
 import { nameProblem } from '../names.js';
+import { table } from '../table.js';
 import type { DisplayStatus } from './status.js';
 import type { Assignee } from './types.js';
 import { instanceStatus, type InstanceStatus } from './workflow.js';
@@ -72,27 +73,40 @@ export function parseStats(args: readonly string[], mode: 'operator' | 'chat' | 
   }
 }
 
+const formatCount = new Intl.NumberFormat('en-US').format;
+
+function breakdown(title: string, rows: { name: string; counts: Record<string, number> }[]): string[] {
+  if (!rows.length) return ['  (none)'];
+  const columns = Object.keys(rows[0]!.counts).filter((key) => rows.some(({ counts }) => counts[key]! > 0));
+  const headings = columns.map((key) => key[0]!.toUpperCase() + key.slice(1));
+  return table([
+    [title, ...headings],
+    ...rows.map(({ name, counts }) => [name, ...columns.map((key) => formatCount(counts[key]!))]),
+  ], { rule: true, right: columns.map((_, i) => i + 1) }).map((row) => '  ' + row);
+}
+
+/** Human output only. Counts in the read API and --json remain numbers. */
 export function statsText(stats: BoardStats & { next_offset?: number | null }, label = (s: string) => s): string[] {
-  const brief = (counts: Record<string, number>) => Object.entries(counts)
-    .filter(([, n]) => n > 0).map(([status, n]) => status + '=' + n).join(', ');
-  const section = (title: string, rows: [string, string][]) => {
-    const width = rows.reduce((max, [key]) => Math.max(max, key.length), 0);
-    return ['', title + ':', ...(rows.length ? rows.map(([key, value]) => '  ' + key.padEnd(width) + '  ' + value) : ['  (none)'])];
-  };
-  const scope = '--board ' + label(stats.board) + (stats.workflow ? ' --workflow ' + label(stats.workflow) : '');
   const lines = [
     'Board: ' + label(stats.board) + (stats.workflow ? ' · Workflow: ' + label(stats.workflow) : ''),
-    'Tasks: ' + stats.total_tasks + ' · Workflow instances: ' + stats.total_instances,
-    ...section('By status', Object.entries(stats.by_status).map(([key, n]) => [key, String(n)])),
+    '',
+    'Tasks: ' + formatCount(stats.total_tasks),
+    'Workflow instances: ' + formatCount(stats.total_instances),
+    '',
+    'By status:',
+    ...table(Object.entries(stats.by_status).map(([key, n]) => [key, formatCount(n)]), { right: [1] }).map((row) => '  ' + row),
   ];
   if (stats.by_assignee.length || !stats.total_tasks) {
-    lines.push(...section('By assignee', stats.by_assignee.map(({ assignee, counts }) =>
-      [assignee ? label(assignee.name) : '(unassigned)', brief(counts)])));
+    lines.push('', 'By assignee:', ...breakdown('Assignee', stats.by_assignee.map(({ assignee, counts }) =>
+      ({ name: assignee ? label(assignee.name) : '(unassigned)', counts }))));
   }
   if (stats.by_workflow.length || !stats.total_instances) {
-    lines.push(...section('By workflow', stats.by_workflow.map(({ name, counts }) =>
-      [name ? label(name) : '(unnamed DAG)', brief(counts)])));
+    lines.push('', 'By workflow:', ...breakdown('Workflow', stats.by_workflow.map(({ name, counts }) =>
+      ({ name: name ? label(name) : '(unnamed DAG)', counts }))));
   }
-  if (stats.next_offset != null) lines.push('', 'Next page: /kanban stats ' + scope + ' --offset ' + stats.next_offset);
+  if (stats.next_offset != null) {
+    const scope = '--board ' + label(stats.board) + (stats.workflow ? ' --workflow ' + label(stats.workflow) : '');
+    lines.push('', 'Next page: /kanban stats ' + scope + ' --offset ' + stats.next_offset);
+  }
   return lines;
 }

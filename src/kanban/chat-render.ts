@@ -5,12 +5,13 @@ import { formatWall, processZone } from '../cron/schedule.js';
 import type { BoardEntry, BoardSummary, ReviewRequest, TaskView } from '../db/kanban-read.js';
 import { toolGroupsCounted, type ToolLine } from '../channel/render.js';
 import { redactKnownSecrets, withholdSecretPrefix } from '../secrets.js';
-import { stripControl } from '../text.js';
+import { BIDI, stripControl } from '../text.js';
+import { table } from '../table.js';
 import { LIST_FILTERS, USAGE } from './chat-parse.js';
 import { describeReported } from './commit.js';
 import { FLOW_TOO_LARGE, flowFor, type FlowTask } from './flow.js';
 import { laterCount, laterLines, type Plan } from './routing.js';
-import type { BoardStats } from './stats.js';
+import { statsText, type BoardStats } from './stats.js';
 import type { DisplayStatus } from './status.js';
 import { DEFAULT_BOARD, REPORTED_OUTCOMES, type Assignee, type DeferredState, type DeferredWhy, type FailedGate, type GateRow, type KanbanEvent, type RunOutcome, type RunRow, type TaskRow, type TodoStatus, type Waiting } from './types.js';
 
@@ -22,6 +23,7 @@ import { DEFAULT_BOARD, REPORTED_OUTCOMES, type Assignee, type DeferredState, ty
  * pasted from anywhere. A body, a summary, a comment and an agent's output keep
  * their markdown through `forMarkdown`, which neutralizes Feishu's tags; titles,
  * names, reasons and errors go through `forDisplay`, which escapes everything.
+ * Inside fenced tables, `codeCell` neutralizes tags and closing fences.
  * A piece is masked and cut before it is escaped, so a cut cannot leave the
  * start of a secret showing, nor split an escape. Gate commands are shown
  * masked too: a secret may have become known after the gate was defined (spec
@@ -193,6 +195,36 @@ function id(taskId: string): string {
 
 const LIST_MAX = 30;
 
+/** Plain text for a single chat table cell, masked before clipping. */
+export function tableCell(text: string, max = NAME_MAX): string {
+  return head(masked(text).replace(BIDI, '').replace(/\s+/g, ' ').trim(), max, '…');
+}
+
+/** Keep Lark tags inert and prevent user text from closing the code block. */
+function codeCell(text: string, max = NAME_MAX): string {
+  return forMarkdown(tableCell(text, max)).replace(/`{3,}/g, (ticks) => 'ˋ'.repeat(ticks.length));
+}
+
+export function renderStats(stats: ReturnType<typeof chatStats>): string {
+  return ['```', ...statsText(stats, codeCell), '```'].join('\n');
+}
+
+/** Measure the completed message including any headers, fences and continuation
+ * hint. Never cut through a row or leave a Markdown fence open. */
+export function fitTable(
+  columns: string[], rows: string[][], render: (lines: string[], kept: number) => string,
+  right: number[] = [],
+): string {
+  const lines = table([columns, ...rows], { rule: true, right });
+  let kept = rows.length;
+  let text = render(lines, kept);
+  while (kept > 0 && text.length >= WORKFLOW_REPLY_MAX) {
+    kept--;
+    text = render(lines.slice(0, kept + 2), kept);
+  }
+  return text;
+}
+
 /** The statuses `/kanban task list` shows with no filter: everything someone may still act on. */
 const ACTIVE: readonly DisplayStatus[] = ['running', 'reviewing', 'review', 'ready', 'todo', 'blocked'];
 
@@ -273,12 +305,12 @@ export function renderList(
   filter: DisplayStatus | 'all' | undefined,
   board: string = DEFAULT_BOARD,
   nameOf?: NameOf,
-  named?: { archived: boolean },
+  selection?: { archived: boolean },
 ): string {
-  // A board named by `board:` is always named, `default` too, and its hints carry it (workflows spec §19.5).
-  const on = board === DEFAULT_BOARD && named === undefined ? '' : ` on board ${label(board)}`;
-  const also = named === undefined ? '' : ` --board ${board}`;
-  const header = named?.archived === true ? [`Board **${label(board)}** is archived: nothing is added to it.`] : [];
+  // A board named by `--board` is always named, `default` too, and its hints carry it (workflows spec §19.5).
+  const on = board === DEFAULT_BOARD && selection === undefined ? '' : ` on board ${label(board)}`;
+  const also = selection === undefined ? '' : ` --board ${board}`;
+  const header = selection?.archived === true ? [`Board **${label(board)}** is archived: nothing is added to it.`] : [];
   const ordered = listed(entries, filter);
   if (ordered.length === 0) {
     const empty =
@@ -287,14 +319,17 @@ export function renderList(
         : `No ${filter === 'all' ? '' : `${filter} `}tasks${on}.`;
     return [...header, empty].join('\n');
   }
-  const lines = ordered
-    .slice(0, LIST_MAX)
-    .map((e) => `${id(e.task.taskId)} **${e.status}**: ${titleText(e.task.title, nameOf, 120)} · ${who(e.task.assignee, nameOf)}`);
-  const more = ordered.length - LIST_MAX;
-  if (more > 0) lines.push(`… and ${more} more. \`/kanban task list <${LIST_FILTERS.join('|')}>${also}\` narrows it.`);
-  if (header.length > 0) lines.unshift(...header);
-  else if (on !== '') lines.unshift(`Board **${label(board)}**:`);
-  return lines.join('\n');
+  if (!header.length && on !== '') header.push(`Board **${label(board)}**:`);
+  const rows = ordered.slice(0, LIST_MAX).map(({ task, status }) => {
+    const a = task.assignee;
+    const assignee = !a ? 'nobody' : a.kind === 'role' ? 'role ' + a.name : personName(a.name, nameOf);
+    return [task.taskId, status, codeCell(assignee), codeCell(named(task.title, nameOf), 120)];
+  });
+  return fitTable(['task', 'status', 'assignee', 'title'], rows, (lines, kept) => {
+    const more = ordered.length - kept;
+    const tail = more ? [`… and ${more} more. \`/kanban task list <${LIST_FILTERS.join('|')}>${also}\` narrows it.`] : [];
+    return [...header, '```', ...lines, '```', ...tail].join('\n');
+  });
 }
 
 /** How many of a board's tasks are where, leaving out what is none: chat's and the terminal's board list. */
@@ -1247,7 +1282,7 @@ export function membersDone(s: { status: string; done: number; total: number }):
   return `${s.done} of ${s.total} ${s.status === 'archived' ? 'finished' : 'done'}`;
 }
 
-/** `/kanban workflow instances [all] [--board <name>]` (workflows spec §10, §19.5): the board's instances, newest first, at most 30 lines. */
+/** `/kanban workflow instances [all] [--board <name>]` (workflows spec §10, §19.5): the board's instances, newest first, at most 30 rows. */
 export function renderInstances(
   summaries: readonly { instance: { instanceId: string; name: string | null; createdBy: string; createdAt: number }; status: string; done: number; total: number; blocked: number }[],
   opts: {
@@ -1256,7 +1291,7 @@ export function renderInstances(
     total: number;
     read: number;
     nameOf: (principal: string) => string | undefined;
-    /** Named by `board:`: the board is always said, and the hint carries it, so it works as typed. */
+    /** Named by `--board`: the board is always said, and the hint carries it, so it works as typed. */
     named?: boolean;
   },
 ): string {
@@ -1271,11 +1306,15 @@ export function renderInstances(
       ...past,
     ].join('\n');
   }
-  const lines = summaries.map((s) => {
-    const status = s.status === 'blocked' ? `blocked (${s.blocked})` : s.status;
-    return `- ${id(s.instance.instanceId)} **${label(workflowName(s.instance.name))}** ${status}, ${membersDone(s)} · by ${makerText(s.instance.createdBy, opts.nameOf)}, ${whenText(s.instance.createdAt)}`;
-  });
-  return fitted([`Workflow instances${on}:`], lines, past, (more) => `… and ${more} more.`);
+  const rows = summaries.slice(0, LIST_MAX).map((s) => [
+    s.instance.instanceId, codeCell(workflowName(s.instance.name)),
+    s.status === 'blocked' ? `blocked (${s.blocked})` : s.status, membersDone(s),
+    codeCell(personName(s.instance.createdBy, opts.nameOf)), whenText(s.instance.createdAt),
+  ]);
+  return fitTable(['instance', 'workflow', 'status', 'members', 'by', 'when'], rows, (lines, kept) => [
+    `Workflow instances${on}:`, '```', ...lines, '```',
+    ...(kept < summaries.length ? [`… and ${summaries.length - kept} more.`] : []), ...past,
+  ].join('\n'), [3]);
 }
 
 /** How an instance was made, as `show` says it: in chat, at the terminal, by a wake (wake spec §19.12), or by a run, by its task. */

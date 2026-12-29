@@ -214,7 +214,7 @@ describe("a role's wake through createGateway", () => {
     expect(wake).toEqual([{ state: 'delivered', role: 'vi-coordinator', task: reaction }]);
 
     await say(OWNER, '/kanban task list all', { threadId: thread });
-    expect(texts().at(-1)).toContain(`\`${reaction}\``);
+    expect(texts().at(-1)).toContain(`${reaction}  done    role vi-coordinator  React to board updates:`);
     await say(OWNER, `/kanban task show ${taskId}`, { threadId: thread });
     expect(texts().at(-1)).toMatch(/Wake: on, set by Alice, for role vi-coordinator, depth 0; last woke \d\d:\d\d/);
     expect(texts().at(-1)).toContain(`Reactions: \`${reaction}\` (done)`);

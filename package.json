@@ -24,6 +24,7 @@
     "@agentclientprotocol/sdk": "^1.4.0",
     "@larksuiteoapi/node-sdk": "^1.73.0",
     "better-sqlite3": "^11.8.1",
+    "string-width": "^8.2.2",
     "yaml": "^2.9.0"
   },
   "devDependencies": {

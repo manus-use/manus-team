@@ -123,8 +123,10 @@ describe('/kanban board use', () => {
     expect(getTask(t.db, taskId)?.board).toBe('web-app');
     expect(passes).toBe(2);
 
-    expect((await say('task list')).split('\n')).toEqual(['Board **web-app**:', `\`${taskId}\` **ready**: On the web app · role implementer`]);
-    expect(await say('task list', OTHER)).toBe(`\`${plain}\` **ready**: On default · role implementer`);
+    const report = await say('task list');
+    expect(report.startsWith('Board **web-app**:\n```\n')).toBe(true);
+    expect(report).toContain(`${taskId}  ready   role implementer  On the web app`);
+    expect(await say('task list', OTHER)).toContain(`${plain}  ready   role implementer  On default`);
     expect(await say('task list done')).toBe('No done tasks on board web-app.');
   });
 

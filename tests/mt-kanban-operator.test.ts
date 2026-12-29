@@ -76,7 +76,7 @@ describe('mt kanban stats', () => {
     const report = await mt(['stats', '--board', 'vi']);
     expect(report.code).toBe(0);
     expect(report.out).toMatch(/By status:[\s\S]*ready\s+1/);
-    expect(report.out).toContain('By assignee:\n  implementer  ready=1');
+    expect(report.out).toContain('By assignee:\n  Assignee     Ready\n  -----------  -----\n  implementer      1');
     expect(report.out).toContain('By workflow:\n  (none)');
     expect(report.out).not.toContain('sensitive title');
     const json = await mt(['stats', '--board=vi', '--json']);

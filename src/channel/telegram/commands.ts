@@ -1,4 +1,6 @@
-import type { KanbanCommands } from '../../core/router.js';
+import type { KanbanAnswer, KanbanCommands } from '../../core/router.js';
+import { LIST_FILTERS } from '../../kanban/chat-parse.js';
+import { fitTable, membersDone, tableCell, workflowName } from '../../kanban/chat-render.js';
 import { statsText, type BoardStats } from '../../kanban/stats.js';
 import { CHAT_READS, type ChatReadApi } from '../../kanban/chat-read-api.js';
 import { truncate } from '../escape.js';
@@ -23,7 +25,6 @@ export function telegramHelp(reads: boolean, cron = false, dispatch = false): st
 
 function format(answer: Record<string, unknown>): string {
   if (answer.ok !== true) return String(answer.message ?? 'Board query unavailable.');
-  if ('by_status' in answer) return statsText(answer as BoardStats).join('\n');
   const lines = ['Board ' + String(answer.board)];
   if (record(answer.task)) {
     const t = answer.task;
@@ -48,6 +49,39 @@ function format(answer: Record<string, unknown>): string {
   return lines.join('\n');
 }
 
+/** Telegram's pre entity preserves spaces without parsing task text as Markdown. */
+function boardReply(verb: string, args: string[], answer: Record<string, unknown>): KanbanAnswer {
+  if (answer.ok && verb === 'stats') {
+    return { text: statsText(answer as BoardStats, tableCell).join('\n'), preformatted: true };
+  }
+  if (!answer.ok || !Array.isArray(answer.items) || !answer.items.length ||
+      (verb !== 'task list' && verb !== 'workflow instances')) return { text: format(answer) };
+
+  const tasks = verb === 'task list';
+  const columns = tasks ? ['task', 'status', 'assignee', 'title'] : ['instance', 'workflow', 'status', 'members'];
+  const rows = answer.items.map((item) => {
+    if (tasks) {
+      const a = item.assignee;
+      const assignee = !a ? 'nobody' : a.kind === 'role' ? 'role ' + a.name : a.name;
+      return [item.task_id, item.status, tableCell(assignee), tableCell(item.title, 120)];
+    }
+    const status = item.status === 'blocked' ? `blocked (${item.blocked})` : item.status;
+    return [item.instance_id, tableCell(workflowName(item.name)), status, membersDone(item)];
+  });
+  // A wide page may fit fewer rows than the JSON response. Resume at the
+  // first undisplayed row, keeping both the filter and the board.
+  const offset = Number(answer.next_offset ?? answer.count) - rows.length;
+  const filter = args.find((arg, i) => args[i - 1] !== '--board' && LIST_FILTERS.some((f) => f === arg));
+  const scope = [...(filter ? [filter] : []), '--board', answer.board];
+  const text = fitTable(columns, rows, (lines, kept) => {
+    const next = offset + kept;
+    const more = next < Number(answer.count)
+      ? ['', ['Next page: /kanban', verb, ...scope, '--offset', next].join(' ')] : [];
+    return ['Board ' + String(answer.board), '', ...lines, ...more].join('\n');
+  }, tasks ? [] : [3]);
+  return { text, preformatted: true };
+}
+
 export function telegramBoard(api: ChatReadApi | undefined): KanbanCommands {
   return {
     async run(arg, message, key) {
@@ -56,7 +90,7 @@ export function telegramBoard(api: ChatReadApi | undefined): KanbanCommands {
       const verb = group === 'stats' ? group : group + ' ' + rest[0];
       const args = group === 'stats' ? rest : rest.slice(1);
       if (!CHAT_READS.some((v) => v === verb)) return { text: READ_HELP };
-      return { text: format(api.command(key, message.sender, verb, args)) };
+      return boardReply(verb, args, api.command(key, message.sender, verb, args));
     },
     threaded() {},
     async card() { return 'Board actions are unavailable here.'; },

@@ -27,9 +27,4 @@ export function refuse(io: MtIo, message: string): number {
   return 1;
 }
 
-/** Rows as aligned columns, for the list commands. */
-export function table(rows: readonly (readonly string[])[]): string[] {
-  const widths: number[] = [];
-  for (const row of rows) row.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)));
-  return rows.map((row) => row.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join('  ').trimEnd());
-}
+export { table } from '../table.js';

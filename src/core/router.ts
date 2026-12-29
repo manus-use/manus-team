@@ -3,7 +3,7 @@ import { appendEvent, lastEventOfType } from '../db/events.js';
 import { claimMessage, recordOutcome } from '../db/dedup.js';
 import { getApproval } from '../db/approvals.js';
 import { bindingsInConversation, resolveBinding } from '../db/bindings.js';
-import { ChannelError, ONE_MESSAGE, type Channel, type SendTarget } from '../channel/types.js';
+import { ChannelError, ONE_MESSAGE, type Channel, type SendTarget, type SendTextOptions } from '../channel/types.js';
 import { forDisplay, truncate } from '../channel/escape.js';
 import { redactKnownSecrets } from '../secrets.js';
 import { isResumableProviderId } from '../provider-id.js';
@@ -73,6 +73,7 @@ export interface InboundCardAction {
  */
 export interface KanbanAnswer {
   text: string;
+  preformatted?: boolean;
   quoted?: string;
   thread?: string;
 }
@@ -558,7 +559,8 @@ export class Router {
         }
         // Each piece was escaped, and masked, as it was put in; the whole reply is
         // masked once more, for what was not: ids, names, the board's own words.
-        await this.#reply(target, message, 'kanban', redactKnownSecrets(answer.quoted ?? answer.text));
+        await this.#reply(target, message, 'kanban', redactKnownSecrets(answer.quoted ?? answer.text),
+          answer.preformatted ? { preformatted: true } : undefined);
         if (answer.thread !== undefined) this.#threaded(answer.thread, key, message.messageId, undefined);
         return;
       }
@@ -865,12 +867,15 @@ export class Router {
     message: InboundMessage,
     purpose: string,
     text: string,
+    options?: SendTextOptions,
   ): Promise<void> {
     try {
       await this.#deps.channel.sendText(
         target,
         truncate(text, ONE_MESSAGE),
         replyUuid(this.#deps.appId, message.messageId, purpose),
+        undefined,
+        options,
       );
     } catch (err) {
       // A failed reply is not worth failing the message over: the interesting

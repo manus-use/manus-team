@@ -222,7 +222,14 @@ describe('the board from Lark, end to end', () => {
     expect(s.lark.texts.at(-1)?.text).toBe(`Done: **Write the parser** \`${taskId}\`\n> did: Write the parser`);
 
     await s.router.onMessage(said('/kanban task list all'));
-    expect(s.lark.texts.at(-1)?.text).toBe(`Board **web-app**:\n\`${taskId}\` **done**: Write the parser · role implementer`);
+    expect(s.lark.texts.at(-1)?.text).toBe([
+      'Board **web-app**:',
+      '```',
+      'task            status  assignee          title',
+      '--------------  ------  ----------------  ----------------',
+      `${taskId}  done    role implementer  Write the parser`,
+      '```',
+    ].join('\n'));
   });
 
   it("an agent that crashes is retried, then given up on, and the thread hears both", async () => {

@@ -1,4 +1,3 @@
-import { statsText } from './stats.js';
 import { timingSafeEqual } from 'node:crypto';
 import { forDisplay } from '../channel/escape.js';
 import { mentionedPerson } from '../channel/mentions.js';
@@ -30,6 +29,7 @@ import {
   renderInstance,
   renderInstances,
   renderList,
+  renderStats,
   renderPreview,
   renderStarted,
   startedReply,
@@ -353,7 +353,7 @@ export class KanbanChat {
         const selected = command.board ?? service.chatBoard(chatAt(key)).name;
         if (!service.boardNamed(selected)) return refused({ ok: false, code: 'unknown_board', message: `there is no board ${visible(selected)}` });
         const page = chatStats(service.stats(selected, command.workflow), command.offset, this.#nameOf);
-        return statsText(page, label).join('\n');
+        return renderStats(page);
       }
       case 'list': {
         // A board named by `--board`, archived ones included, the chat's own unchanged (workflows spec §19.5).

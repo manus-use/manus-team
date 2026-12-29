@@ -334,9 +334,10 @@ describe('chat', () => {
     it('allows talk readers to count on another board without switching or starting work', async () => {
       await say('workflow start vi-sync');
       const report = await say('stats --board vi --workflow vi-sync', GUEST);
-      expect(report).toContain('Tasks: 1 · Workflow instances: 1');
-      expect(report).toMatch(/vi-sync\s+running=1/);
-      expect(await say('stats', GUEST)).toContain('Tasks: 0 · Workflow instances: 0');
+      expect(report).toContain('Tasks: 1\nWorkflow instances: 1');
+      expect(report.split('\n')[0]).toBe('```');
+      expect(report).toMatch(/Workflow +Running\n +-+ +-+\n +vi-sync +1\n```$/);
+      expect(await say('stats', GUEST)).toContain('Tasks: 0\nWorkflow instances: 0');
       expect(await say('stats --board unknown')).toContain('no board unknown');
       expect(await say('stats --board vi --board default')).toContain('Usage');
       expect(await say('task list board:vi', GUEST)).toContain('Usage: `/kanban task list');
@@ -367,7 +368,7 @@ describe('chat', () => {
       );
     });
 
-    it("carries board: in the 30-line cut's hint", async () => {
+    it("carries --board in the 30-row limit hint", async () => {
       for (let n = 0; n < 31; n += 1) newTask(t.db, { board: 'vi', title: `Task ${n}` });
       const lines = (await say('task list --board vi')).split('\n');
       expect(lines.at(-1)).toBe('… and 1 more. `/kanban task list <todo|ready|running|review|reviewing|blocked|done|archived|all> --board vi` narrows it.');

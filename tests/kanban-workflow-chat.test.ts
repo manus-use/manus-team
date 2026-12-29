@@ -242,7 +242,7 @@ describe('a title built from a person param, by name in chat only (spec §9.3)',
     const [taskId] = members();
     const task = getTask(t.db, taskId ?? '');
     expect(task?.title).toBe('Ask lark:on_alice');
-    expect((await chat.run('task list', message(TEAM), TEAM)).text).toContain(': Ask Alice Smith · Alice Smith');
+    expect((await chat.run('task list', message(TEAM), TEAM)).text).toContain('Alice Smith  Ask Alice Smith');
     const show = (await chat.run(`task show ${taskId}`, message(TEAM), TEAM)).text;
     expect(show.split('\n')[0]).toMatch(/^\*\*Ask Alice Smith\*\* /);
     expect(show).toContain('> Ask Alice Smith today.');
@@ -340,7 +340,9 @@ describe('/kanban workflow list, instances, show and archive', () => {
   it("lists the chat board's instances, shows one, and archives it at operator tier", async () => {
     const id = instanceOf((await chat.run(START, message(TEAM), TEAM)).text);
     const listed = (await chat.run('workflow instances', message(TEAM, { sender: GUEST }), TEAM)).text;
-    expect(listed).toMatch(new RegExp(`^Workflow instances:\\n- \`${id}\` \\*\\*vendor-eval\\*\\* running, 0 of 4 done · by Owner, \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC$`));
+    expect(listed.startsWith('Workflow instances:\n```\n')).toBe(true);
+    expect(listed.split('\n')[4]).toMatch(new RegExp(`^${id} +vendor-eval +running +0 of 4 done +Owner +\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC$`));
+    expect(listed.endsWith('\n```')).toBe(true);
     const shown = (await chat.run(`workflow show ${id}`, message(TEAM, { sender: GUEST }), TEAM)).text.split('\n');
     expect(shown.slice(0, 7)).toEqual(['```', '● ⏳ shortlist', '● ⏳ evaluate ×2', '● ⏳ recommend', '```', '', `**vendor-eval** \`${id}\`: running, 0 of 4 done`]);
     expect(shown).toContain('Params: reviewer: reviewer · topic: log storage · vendors: acme, globex');
@@ -362,7 +364,7 @@ describe('/kanban workflow list, instances, show and archive', () => {
       'No running or blocked workflow instances. `/kanban workflow instances all` shows done and archived ones too.',
     );
     // An archived member counts as finished, not done: an archived instance says so.
-    expect((await chat.run('workflow instances all', message(TEAM), TEAM)).text).toMatch(new RegExp(`\\*\\* archived, 4 of 4 finished · by Owner`));
+    expect((await chat.run('workflow instances all', message(TEAM), TEAM)).text).toMatch(/archived +4 of 4 finished +Owner/);
     expect((await chat.run(`workflow show ${id}`, message(TEAM), TEAM)).text.split('\n').slice(0, 7)).toEqual([
       '```',
       '● ⏭ shortlist',
@@ -375,7 +377,7 @@ describe('/kanban workflow list, instances, show and archive', () => {
     expect((await chat.run('workflow show w_none', message(TEAM), TEAM)).text).toBe('Not done: no workflow instance w\\_none');
   });
 
-  it('lists another board\'s instances with board:, the chat\'s own unchanged', async () => {
+  it('lists another board\'s instances with --board, the chat\'s own unchanged', async () => {
     createBoard(t.db, 'research', 'lark:on_owner', NOW);
     await chat.run('board use research', message(TEAM), TEAM);
     const id = instanceOf((await chat.run(START, message(TEAM), TEAM)).text);
@@ -384,7 +386,8 @@ describe('/kanban workflow list, instances, show and archive', () => {
       'No running or blocked workflow instances. `/kanban workflow instances all` shows done and archived ones too.',
     );
     const listed = (await chat.run('workflow instances --board research', message(TEAM, { sender: GUEST }), TEAM)).text;
-    expect(listed).toMatch(new RegExp(`^Workflow instances on board \\*\\*research\\*\\*:\\n- \`${id}\` \\*\\*vendor-eval\\*\\* running`));
+    expect(listed.startsWith('Workflow instances on board **research**:\n```\n')).toBe(true);
+    expect(listed.split('\n')[4]).toMatch(new RegExp(`^${id} +vendor-eval +running`));
     expect((await chat.run('workflow instances all --board research', message(TEAM), TEAM)).text).toContain(id);
     expect((await chat.run('workflow instances --board nowhere', message(TEAM), TEAM)).text).toBe('Not done: there is no board nowhere');
   });

@@ -681,7 +681,7 @@ describe('/cron add and mt cron add', () => {
         const cwd = mkdtempSync(join(h.root, 'ws-review-'));
         const lines = (await run(s, cwd)).split('\n');
         expect(lines[0], where(s.block)).toMatch(/^task\s+status\s+age\s+assignee\s+title$/);
-        expect(lines[1], where(s.block)).toMatch(new RegExp(`^${openId}\\s+ready\\s+0m\\s+role worker\\s+Fix the flaky export$`));
+        expect(lines[2], where(s.block)).toMatch(new RegExp(`^${openId}\\s+ready\\s+0m\\s+role worker\\s+Fix the flaky export$`));
         expect(readdirSync(cwd), where(s.block)).toEqual([]);
       }
 

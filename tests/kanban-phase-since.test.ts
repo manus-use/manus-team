@@ -159,7 +159,7 @@ describe('mt kanban task list', () => {
     ]);
     const lines = (await fx.run(['kanban', 'task', 'list'])).out.split('\n');
     expect(lines[0]).toMatch(/^task\s+status\s+age\s+assignee\s+title$/);
-    expect(lines[1]).toMatch(new RegExp(`^${fresh.taskId}\\s+ready\\s+45m\\s+nobody\\s+Fresh$`));
-    expect(lines[2]).toMatch(new RegExp(`^${old.taskId}\\s+blocked\\s+5h\\s+role default\\s+Old$`));
+    expect(lines[2]).toMatch(new RegExp(`^${fresh.taskId}\\s+ready\\s+45m\\s+nobody\\s+Fresh$`));
+    expect(lines[3]).toMatch(new RegExp(`^${old.taskId}\\s+blocked\\s+5h\\s+role default\\s+Old$`));
   });
 });

@@ -110,9 +110,10 @@ describe('listText', () => {
     expect(listText(service.list('default'), 'done', 'default', ages())).toEqual(['no done tasks on board default']);
     const ids = Array.from({ length: 31 }, (_, i) => create(`task ${i}`));
     const lines = listText(service.list('default'), undefined, 'default', ages());
-    expect(lines).toHaveLength(32);
+    expect(lines).toHaveLength(33);
     expect(lines[0]).toMatch(/^task\s+status\s+age\s+assignee\s+title$/);
-    expect(lines[1]).toMatch(new RegExp(`^${ids[0]}\\s+ready\\s+1h\\s+role implementer\\s+task 0$`));
+    expect(lines[1]).toMatch(/^-+(  -+){4}$/);
+    expect(lines[2]).toMatch(new RegExp(`^${ids[0]}\\s+ready\\s+1h\\s+role implementer\\s+task 0$`));
   });
 });
 

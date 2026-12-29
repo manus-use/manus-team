@@ -199,6 +199,8 @@ export interface ApprovalOutcomeView {
 
 /** How a text is sent, beside its buttons. */
 export interface SendTextOptions {
+  /** Preserve columns in a plain-text command reply on channels with native text entities. */
+  preformatted?: boolean;
   /**
    * Send it as a card even with no buttons, a card with no actions, so it can be
    * redrawn later (wake spec §5.9: a notice whose block's Unblock button the

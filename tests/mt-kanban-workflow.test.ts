@@ -245,7 +245,8 @@ describe('mt kanban workflow list, instances, show and archive', () => {
     const id = started.instance_id;
     const listed = (await mt(['instances'])).out.split('\n');
     expect(listed[0]).toMatch(/^instance\s+workflow\s+status\s+members\s+by\s+when$/);
-    expect(listed[1]).toMatch(new RegExp(`^${id}\\s+vendor-eval\\s+running\\s+0 of 3 done\\s+${ME}\\s+\\d{4}-`));
+    expect(listed[1]).toMatch(/^-+(  -+){5}$/);
+    expect(listed[2]).toMatch(new RegExp(`^${id}\\s+vendor-eval\\s+running\\s+0 of 3 done\\s+${ME}\\s+\\d{4}-`));
     const shown = (await mt(['show', id])).out.split('\n');
     expect(shown.slice(0, 5)).toEqual(['● ⏳ shortlist', '● ⏳ evaluate ×1', '● ⏳ recommend', '', `vendor-eval (${id}): running, 0 of 3 done, on board default`]);
     expect(shown).toContain(`params: reviewer: reviewer · topic: logs ${MASK} · vendors: acme`);
@@ -268,7 +269,7 @@ describe('mt kanban workflow list, instances, show and archive', () => {
     expect((await mt(['archive', id])).out).toBe(`every task of ${id} is archived already; nothing changed`);
     expect((await mt(['instances'])).out).toBe('no running or blocked workflow instances on board default; mt kanban workflow instances all shows done and archived ones too');
     // An archived member counts as finished, not done: an archived instance says so.
-    expect((await mt(['instances', 'all'])).out.split('\n')[1]).toMatch(new RegExp(`^${id}\\s+vendor-eval\\s+archived\\s+3 of 3 finished\\s+`));
+    expect((await mt(['instances', 'all'])).out.split('\n')[2]).toMatch(new RegExp(`^${id}\\s+vendor-eval\\s+archived\\s+3 of 3 finished\\s+`));
     expect((await mt(['show', id])).out.split('\n')[4]).toBe(`vendor-eval (${id}): archived, 3 of 3 finished, on board default`);
   });
 

@@ -10,6 +10,7 @@ import { resolveBinding } from '../src/db/bindings.js';
 import { addJob, firesOf, getJob, listJobs } from '../src/db/cron.js';
 import { getApproval } from '../src/db/approvals.js';
 import { clearSecrets, redactKnownSecrets } from '../src/secrets.js';
+import { newTask } from './helpers/kanban.js';
 
 const token = '12345:TelegramTokenForLocalTestingOnly';
 const bot = { id: 12345, is_bot: true, username: 'ManusTestBot' };
@@ -30,6 +31,7 @@ interface Call {
   message_thread_id?: number;
   offset?: number;
   text?: string;
+  entities?: Array<{ type: string; offset: number; length: number }>;
   reply_markup?: { inline_keyboard: Array<Array<{ callback_data: string }>> };
 }
 
@@ -189,6 +191,26 @@ describe('Telegram through the gateway', () => {
     await wait(() => heard('picked:allow'));
   }, 15000);
 
+  it('paginates preformatted task lists at whole rows, preserving the board and filter', async () => {
+    const gateway = await start('basic', { reads: true });
+    const ids = Array.from({ length: 31 }, (_, i) => newTask(gateway.db, {
+      title: '任务 👩‍💻 ' + i + ' ' + 'x'.repeat(130), assignee: null,
+    }).taskId);
+    await send(msg(1, '/kanban task list all --board default'));
+    const first = calls.find((c) => c.text?.includes('Next page: /kanban task list'))!;
+    expect(first.text!.length).toBeLessThan(3800);
+    expect(first.entities).toEqual([{ type: 'pre', offset: 0, length: first.text!.length }]);
+    expect(first.text).toMatch(/task +status +assignee +title\n/);
+    const next = first.text!.match(/Next page: (\/kanban task list all --board default --offset (\d+))$/)!;
+    expect(Number(next[2])).toBeLessThan(30);
+    expect(ids.filter((id) => first.text!.includes(id))).toHaveLength(Number(next[2]));
+    await send(msg(2, next[1]!));
+    const second = calls.filter((c) => c.method === 'sendMessage').at(-1)!;
+    expect(second.text).not.toContain('Next page');
+    expect(second.entities).toEqual([{ type: 'pre', offset: 0, length: second.text!.length }]);
+    for (const id of ids) expect([first, second].filter((c) => c.text!.includes(id))).toHaveLength(1);
+  });
+
   it('allows projected board reads without a write, a Lark identity, or a cron command', async () => {
     const gateway = await start('basic', { reads: true });
     await send(msg(1, '/kanban board list'), msg(2, '/kanban workflow instances'), msg(3, '/kanban task new bad'),
@@ -197,7 +219,11 @@ describe('Telegram through the gateway', () => {
       msg(9, '/kanban task list board:default'), msg(10, '/kanban stats board:default'));
     expect(heard('Use --board NAME')).toBe(true);
     expect(heard('By status:')).toBe(true);
-    expect(heard('Tasks: 0 · Workflow instances: 0')).toBe(true);
+    expect(heard('Tasks: 0\nWorkflow instances: 0')).toBe(true);
+    const stats = calls.find((c) => c.text?.includes('By status:'))!;
+    expect(stats.entities).toEqual([{ type: 'pre', offset: 0, length: stats.text!.length }]);
+    expect(stats.text).not.toContain('```');
+    expect(calls.find((c) => c.text?.includes('Use --board NAME'))?.entities).toBeUndefined();
     expect(heard('No board has that name')).toBe(true);
     expect(heard('Board ')).toBe(true);
     expect(heard('No matching items.')).toBe(true);

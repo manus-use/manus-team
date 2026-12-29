@@ -91,12 +91,16 @@ describe('/kanban task list', () => {
     const board = boardList(h.db);
     const open = renderList(board, undefined);
     expect(open.split('\n')).toEqual([
-      `\`${running.taskId}\` **running**: running\\_one · role implementer`,
-      `\`${ready.taskId}\` **ready**: ready hi \\<at id=all\\>\\</at\\> team · role implementer`,
+      '```',
+      expect.stringMatching(/^task +status +assignee +title$/),
+      expect.stringMatching(/^-+(  -+){3}$/),
+      `${running.taskId}  running  role implementer  running_one`,
+      `${ready.taskId}  ready    role implementer  ready hi \\<at id=all\\>\\</at\\> team`,
+      '```',
     ]);
     expect(renderList(board, 'done')).toContain(done.taskId);
     expect(renderList(board, 'done')).not.toContain(ready.taskId);
-    expect(renderList(board, 'all').split('\n')).toHaveLength(3);
+    expect(renderList(board, 'all').split('\n')).toHaveLength(7);
     expect(renderList(board, 'archived')).toBe('No archived tasks.');
     expect(renderList([], undefined)).toBe('No open tasks. `/kanban task list all` shows done and archived ones too.');
   });
@@ -104,16 +108,34 @@ describe('/kanban task list', () => {
   it('keeps a long title to one line, cut with a one-line marker', () => {
     const k = newTask(h.db, { title: `${'word '.repeat(60)}end` });
     const line = renderList(boardList(h.db), undefined);
-    expect(line.split('\n')).toHaveLength(1);
-    expect(line).toContain(`\`${k.taskId}\` **ready**: ${'word '.repeat(60).slice(0, 119)}… · role implementer`);
+    expect(line.split('\n')).toHaveLength(5);
+    expect(line).toContain(`${k.taskId}  ready   role implementer  ${'word '.repeat(60).slice(0, 119)}…`);
     expect(line).not.toContain('(truncated)');
+  });
+
+  it('keeps long tables inside a closed code block, with a complete last row and an accurate remainder', () => {
+    for (let i = 0; i < 30; i++) {
+      newTask(h.db, { title: 'secret-task-key ``` ' + SPOOF + '\n' + 'x'.repeat(130) });
+    }
+    addSecrets(['secret-task-key']);
+    const text = renderList(boardList(h.db), 'all');
+    expect(text.length).toBeLessThan(3800);
+    expect(text.match(/```/g)).toHaveLength(2);
+    expect(text).toContain(MASK);
+    expect(text).not.toContain('secret-task-key');
+    expect(text).toContain('\\<at id=all\\>');
+    const shown = text.split('\n').filter((line) => line.endsWith('…')).length;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(30);
+    expect(text).toContain('…\n```\n… and ' + (30 - shown) + ' more.');
   });
 
   it('shows at most 30, and says how many more there are', () => {
     for (let i = 0; i < 32; i += 1) newTask(h.db, { title: `task ${i}` });
     const lines = renderList(boardList(h.db), undefined).split('\n');
-    expect(lines).toHaveLength(31);
-    expect(lines[30]).toMatch(/^… and 2 more\. /);
+    expect(lines).toHaveLength(35);
+    expect(lines[33]).toBe('```');
+    expect(lines[34]).toMatch(/^… and 2 more\. /);
   });
 });
 
@@ -200,7 +222,7 @@ describe('/kanban task show', () => {
     const view = taskView(h.db, k.taskId);
     if (view === undefined) throw new Error('no view');
     expect(renderShow(view, []).split('\n')[0]).toBe(`**Rotate ${MASK} today** \`${k.taskId}\`: ready`);
-    expect(renderList(boardList(h.db), undefined)).toContain(`: Rotate ${MASK} today ·`);
+    expect(renderList(boardList(h.db), undefined)).toContain(`  Rotate ${MASK} today\n`);
   });
 
   it('masks a secret split by a character that shows nothing, and keeps such characters elsewhere', () => {
@@ -217,7 +239,7 @@ describe('/kanban task show', () => {
     expect(text.split('\n')[0]).toBe(`**Rotate ${MASK} ${family}** \`${k.taskId}\`: ready`);
     expect(text).toContain(`key ${MASK} and שלום\u200F ok`);
     expect(text).not.toContain('sk-live');
-    expect(renderList(boardList(h.db), undefined)).toContain(`: Rotate ${MASK} ${family} ·`);
+    expect(renderList(boardList(h.db), undefined)).toContain(`  Rotate ${MASK} ${family}\n`);
   });
 
   it('escapes a line that would open or close a code fence inside a quoted body', () => {
@@ -564,10 +586,10 @@ describe('people by name in chat (spec §9.3)', () => {
     newTask(h.db, { title: 'unknown', assignee: { kind: 'human', name: 'lark:on_nobody' } });
     newTask(h.db, { title: 'agent', assignee: { kind: 'role', name: 'implementer' } });
     const list = renderList(boardList(h.db), undefined, 'default', nameOf);
-    expect(list).toContain(': review · Hemanth');
+    expect(list).toMatch(/Hemanth +review\n/);
     expect(list).not.toContain('8ba330');
-    expect(list).toContain('lark:on\\_nobody');
-    expect(list).toContain('· role implementer');
+    expect(list).toContain('lark:on_nobody');
+    expect(list).toContain('role implementer  agent');
     expect(list).not.toContain('<at');
   });
 
@@ -600,7 +622,7 @@ describe('people by name in chat (spec §9.3)', () => {
 
   it("shows a lark:<union_id> in a title or body by chat name, at render time only, falling back to the token", () => {
     const k = newTask(h.db, { title: `Ask ${HEMANTH} and lark:on_nobody`, body: `Ping ${HEMANTH} first.` });
-    expect(renderList(boardList(h.db), undefined, 'default', nameOf)).toContain(': Ask Hemanth and lark:on\\_nobody · role implementer');
+    expect(renderList(boardList(h.db), undefined, 'default', nameOf)).toContain('role implementer  Ask Hemanth and lark:on_nobody');
     const view = taskView(h.db, k.taskId);
     if (view === undefined) throw new Error('no view');
     const show = renderShow(view, [], 'default', nameOf);
@@ -608,6 +630,6 @@ describe('people by name in chat (spec §9.3)', () => {
     expect(show).toContain('> Ping Hemanth first.');
     expect(getTask(h.db, k.taskId)?.title).toBe(`Ask ${HEMANTH} and lark:on_nobody`);
     // Without names, as stored.
-    expect(renderList(boardList(h.db), undefined)).toContain(`Ask lark:on\\_8ba330a6567863a9d92c2268d2197f1e`);
+    expect(renderList(boardList(h.db), undefined)).toContain(`Ask lark:on_8ba330a6567863a9d92c2268d2197f1e`);
   });
 });

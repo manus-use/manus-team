@@ -886,10 +886,14 @@ naming it, as it is yours. `mt update --check` says which it would do.
 /kanban task list
 ```
 
-> `k_…` **running**: Survey the vendors · role worker
-> `k_…` **todo**: Price out vendor A · role worker
-> `k_…` **todo**: Write the vendor comparison · role worker
-> `k_…` **blocked**: Book the venue for the January offsite · Alice Chen
+```text
+task  status   assignee     title
+----  -------  -----------  --------------------------------------
+k_…   running  role worker  Survey the vendors
+k_…   todo     role worker  Price out vendor A
+k_…   todo     role worker  Write the vendor comparison
+k_…   blocked  Alice Chen   Book the venue for the January offsite
+```
 
 Without a status it shows the tasks someone may still act on, grouped as running, reviewing,
 review, ready, todo, then blocked. Name a status to see only those: `todo`, `ready`, `running`,
@@ -899,7 +903,9 @@ review, ready, todo, then blocked. Name a status to see only those: `todo`, `rea
 /kanban task list done
 ```
 
-It shows at most 30 lines, then how many more. With nothing open, it says:
+Chat shows up to 30 tasks per message. Wide tables can fit fewer rows. Lark reports how
+many tasks remain, and Telegram suggests a command for the next page. With nothing open,
+Lark gives this hint.
 
 > No open tasks. `/kanban task list all` shows done and archived ones too.
 
@@ -1303,10 +1309,30 @@ Selecting another board leaves the conversation on its original board.
 - **By status** counts every task once, including archived tasks. It uses the same
   statuses as `task list all`, including zero counts.
 - **By assignee** groups the same tasks by their current assignee. Unassigned tasks
-  have their own row. Only nonzero counts appear on each row.
+  have their own row.
 - **By workflow** counts instances by name and state across all starts, including those
   older than the 200 newest. Applied DAGs without a name share a separate row.
   A workflow can be running while its tasks wait for dependencies.
+
+The terminal, Lark and Telegram show space-aligned tables for `stats`, `task list`
+and `workflow instances`. In the assignee and workflow tables, each status gets a
+column if any row on the page has a nonzero count for it. Read down that column to
+compare counts, including zeros. The status summary always shows every status.
+
+In this example, only the worker has completed tasks, and one workflow is blocked.
+
+```text
+By assignee:
+  Assignee      Blocked    Done
+  ------------  -------  ------
+  worker              0  12,345
+  (unassigned)        5       0
+
+By workflow:
+  Workflow  Blocked   Done
+  --------  -------  -----
+  report          1  1,233
+```
 
 Add `--workflow vi-exposure` to limit every section to that workflow's instances and
 their member tasks. The filter uses the name stored at start, so historical runs remain
@@ -1962,11 +1988,15 @@ verify: every number in the table comes from a parent's summary
 
 `/kanban task list` now shows:
 
-> `k_…` **ready**: Write the caching options brief · role worker
-> `k_…` **todo**: Prototype caching option A · role worker
-> `k_…` **todo**: Prototype caching option B · role worker
-> `k_…` **todo**: Prototype caching option C · role worker
-> `k_…` **todo**: Write the caching recommendation · role worker
+```text
+task  status  assignee     title
+----  ------  -----------  --------------------------------
+k_…   ready   role worker  Write the caching options brief
+k_…   todo    role worker  Prototype caching option A
+k_…   todo    role worker  Prototype caching option B
+k_…   todo    role worker  Prototype caching option C
+k_…   todo    role worker  Write the caching recommendation
+```
 
 **What happens:**
 
@@ -2236,10 +2266,14 @@ the chat hears:
 
 **Checking the graph.** `/kanban workflow show w_…`, or `/kanban task list`:
 
-> `k_…` **ready**: Write the CSV column mapping for every report type · role worker
-> `k_…` **todo**: Add the CSV serializer · role worker
-> `k_…` **todo**: Add the CSV routes · role worker
-> `k_…` **todo**: Document CSV export · role worker
+```text
+task  status  assignee     title
+----  ------  -----------  --------------------------------------------------
+k_…   ready   role worker  Write the CSV column mapping for every report type
+k_…   todo    role worker  Add the CSV serializer
+k_…   todo    role worker  Add the CSV routes
+k_…   todo    role worker  Document CSV export
+```
 
 `/kanban task show k_…` on any of them gives its parents and children, and the instance it is
 from, so you can walk the graph:
@@ -2423,7 +2457,11 @@ them until they move.
 /kanban task list blocked
 ```
 
-> `k_…` **blocked**: Reconcile the invoices with the ledger · role worker
+```text
+task  status   assignee     title
+----  -------  -----------  --------------------------------------
+k_…   blocked  role worker  Reconcile the invoices with the ledger
+```
 
 `/kanban task list todo` shows what is waiting. Then:
 

@@ -277,7 +277,7 @@ describe('people by name in replies (spec §9.3)', () => {
     expect(await say(`task comment ${taskId} looks fine`)).toMatch(/^Comment/);
     expect(await say(`gate add ${taskId} true`)).toMatch(/^Gate 1 added/);
     const list = await say('task list');
-    expect(list).toMatch(/Name check · Alice Smith$/m);
+    expect(list).toMatch(/Alice Smith  Name check$/m);
     const show = await say(`task show ${taskId}`);
     expect(show).toContain('assignee: Alice Smith · reviewer: Bob ·');
     expect(show).toContain('#1 work · Alice Smith · working');
@@ -293,11 +293,11 @@ describe('people by name in replies (spec §9.3)', () => {
   it('shows the principal for a person with no name, and tells two people of one name apart by the start of their union_id', async () => {
     const taskId = created(await say('task new Unnamed\nassignee: @Alice Smith', OWNER, [AT_ALICE]));
     notePerson(t.db, { appId: 'cli_app', unionId: 'on_alice2', openId: 'ou_alice2', name: 'Alice Smith' }, 1);
-    expect(await say('task list')).toMatch(/Unnamed · Alice Smith \\\(on\\_alice\\\)$/m);
+    expect(await say('task list')).toMatch(/Alice Smith \(on_alice\)  Unnamed$/m);
     expect(await say(`task show ${taskId}`)).toContain('assignee: Alice Smith \\(on\\_alice\\) · reviewer: nobody');
     const quiet = created(await say('task new Quiet one\nassignee: lark:on_alice'));
     t.db.prepare("UPDATE people SET name = NULL WHERE union_id = 'on_alice'").run();
-    expect(await say('task list')).toMatch(new RegExp(`\`${quiet}\` .*Quiet one · lark:on\\\\_alice$`, 'm'));
+    expect(await say('task list')).toMatch(new RegExp(`^${quiet} +ready +lark:on_alice +Quiet one$`, 'm'));
   });
 });
 
