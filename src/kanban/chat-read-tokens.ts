@@ -27,8 +27,8 @@ interface Reader {
 export class ChatReadTokens extends ChatTokens {
   readonly #active = new Map<string, Reader>();
 
-  constructor(deps: ChatTokensDeps) {
-    super(deps, 'MT_KANBAN_CHAT_TOKEN');
+  constructor(deps: ChatTokensDeps, telegramReads = false) {
+    super(deps, 'MT_KANBAN_CHAT_TOKEN', telegramReads);
   }
 
   override envFor(sessionId: string, key: BindingKey): Readonly<Record<string, string>> | undefined {

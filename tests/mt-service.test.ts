@@ -150,6 +150,27 @@ describe('mt service install on macOS', () => {
     expect(statSync(plistPath(fx)).mode & 0o777).toBe(0o644);
   });
 
+  it('gives the right setup command when a Telegram-only service has no .env', async () => {
+    fx = fixture({ env: false });
+    writeFileSync(join(fx.mtHome, 'config.yaml'), config(fx.checkout) +
+      'lark: {enabled: false}\ntelegram: {enabled: true, owner: 99}\n');
+    const result = await fx.run(['service', 'install']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('"${MT_TELEGRAM_BOT_TOKEN:?is not set}"');
+    expect(result.err).not.toContain('LARK_APP_SECRET');
+  });
+
+  it('allows a Telegram-only service and keeps its token out of the service file and log', async () => {
+    const token = '12345:telegramServiceFixture_1234';
+    fx = fixture({ env: 'MT_TELEGRAM_BOT_TOKEN=' + token + '\n' });
+    writeFileSync(join(fx.mtHome, 'config.yaml'), config(fx.checkout) +
+      'lark: {enabled: false}\ntelegram: {enabled: true, owner: 99}\n');
+    notLoaded(fx);
+    const result = await fx.run(['service', 'install']);
+    expect(result.code, result.err).toBe(0);
+    expect(readFileSync(plistPath(fx), 'utf8') + result.out + result.err).not.toContain(token);
+  });
+
   it('never writes a secret into the plist, nor prints one', async () => {
     fx = fixture({ env: `LARK_APP_SECRET=${SECRET}\nLARK_APP_ID=cli_test\nMT_AGENT_ENV_API_KEY=sk-agent-0000\n` });
     notLoaded(fx);
@@ -629,7 +650,7 @@ describe('mt service status on macOS', () => {
     const r = await fx.run(['service', 'status']);
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/^installed: no/m);
-    expect(r.out).toMatch(/^pid lock: .*names no running gateway \(it is taken only with kanban\.enabled or cron\.enabled\)$/m);
+    expect(r.out).toMatch(/^pid lock: .*names no running gateway \(it is taken only with kanban\.enabled, cron\.enabled or telegram\.enabled\)$/m);
     expect(r.out).not.toMatch(/^database lock:/m);
   });
 

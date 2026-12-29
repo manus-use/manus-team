@@ -1,13 +1,12 @@
 import type { PermissionOption } from '../types.js';
 
 /**
- * The outbound port. Lark is the only implementation; the seam exists so the core
+ * The outbound port. Lark and Telegram implement this interface so the core
  * never imports a vendor SDK type, and so tests can drive a fake that records
  * call order.
  *
- * Everything here is at-least-once and idempotent-by-`uuid`. There is no
- * "exactly once" send, and pretending otherwise is how a crash-replay posts the
- * same answer twice.
+ * Lark accepts send UUIDs. Telegram does not. Retrying an ambiguous send
+ * can duplicate a reply, even though the inbound intent was claimed once.
  */
 
 /**

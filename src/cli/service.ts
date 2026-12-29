@@ -9,6 +9,7 @@ import {
   AGENT_ENV_PREFIX,
   BUNDLED_SCHEMA_DIR,
   ConfigError,
+  channelSecrets,
   GATEWAY_ENV_NAMES,
   loadConfig,
   loadTeamSettings,
@@ -121,9 +122,11 @@ const SUBCOMMANDS = ['install', 'uninstall', 'start', 'stop', 'restart', 'status
 const DEFAULT_HOME_DIR = '.manus-team';
 
 /** The .env line the README gives: writes the secret without printing it, and refuses when it is not set. */
-function envLine(path: string): string {
+function envLine(path: string, names: readonly string[]): string {
   const q = `'${path.replaceAll("'", `'\\''`)}'`;
-  return `(umask 077; printf 'LARK_APP_SECRET=%s\\n' "\${LARK_APP_SECRET:?is not set}" > ${q}) && chmod 600 ${q}`;
+  const format = names.map((name) => name + '=%s\\n').join('');
+  const values = names.map((name) => '"${' + name + ':?is not set}"').join(' ');
+  return `(umask 077; printf '${format}' ${values} > ${q}) && chmod 600 ${q}`;
 }
 
 /** Where everything is for this home, on this platform. */
@@ -557,7 +560,7 @@ class Service {
   }
 
   /**
-   * The gateway's .env, which must set LARK_APP_SECRET: the service starts with
+   * The gateway's .env must hold every enabled channel's secret. The service starts with
    * no shell environment, only PATH and MT_HOME, so that file is where its secret is.
    */
   private gatewayEnv(): GatewayEnvFile {
@@ -569,16 +572,17 @@ class Service {
       if (err instanceof ConfigError) throw new CommandFailed(err.message);
       throw err;
     }
+    const required = channelSecrets({ MT_HOME: t.mtHome, ...file.values });
     if (!file.present) {
       throw new CommandFailed(
         `${file.path} does not exist. The service starts with no shell environment, so the gateway's secret must be in that file. ` +
-          `Create it, in a shell that holds the secret, with: ${envLine(file.path)}`,
+          `Create it, in a shell that holds the secret, with: ${envLine(file.path, required)}`,
       );
     }
-    if ((file.values['LARK_APP_SECRET'] ?? '') === '') {
-      throw new CommandFailed(
-        `${file.path} does not set LARK_APP_SECRET. The service starts with no shell environment, so the gateway's secret must be in that file. ` +
-          `Add the line LARK_APP_SECRET=... to it with an editor`,
+    for (const name of required) {
+      if (!file.values[name]?.trim()) throw new CommandFailed(
+        `${file.path} does not set ${name}. The service starts with no shell environment, so the gateway's secret must be in that file. ` +
+          `Add the line ${name}=... to it with an editor`,
       );
     }
     return file;
@@ -696,7 +700,7 @@ class Service {
    * environment over the .env, collecting the passEnv names left unset; then
    * the startup's own `loadStartup`, from the build's dist/index.js, on a copy
    * of this shell's environment in which a stand-in fills only what is unset
-   * or empty in the merged one: each such passEnv name, and the Lark secret.
+   * or empty in the merged one: each such passEnv name and enabled channel secret.
    */
   private async checkByHand(): Promise<number> {
     const { io, t } = this;
@@ -729,10 +733,10 @@ class Service {
     const copy: Record<string, string | undefined> = { ...shell };
     const blank = (name: string): boolean => (merged[name] ?? '').trim() === '';
     const filled = [...new Set(unset.map((entry) => entry.split(': ')[1] ?? ''))].filter(blank);
-    if (blank('LARK_APP_SECRET')) filled.push('LARK_APP_SECRET');
+    for (const name of channelSecrets(merged)) if (blank(name)) filled.push(name);
     addSecrets([STAND_IN]);
     for (const name of filled) {
-      copy[name] = STAND_IN;
+      copy[name] = name === 'MT_TELEGRAM_BOT_TOKEN' ? '1:service_preflight_placeholder' : STAND_IN;
       io.out(`note: ${name} is not set here: the gateway will need it from the shell that starts it`);
     }
     let started: unknown;
@@ -884,7 +888,7 @@ class Service {
     const lockPath = join(t.mtHome, 'run', 'gateway.pid');
     const pid = this.lockPid();
     if (pid === undefined) {
-      io.out(`pid lock: ${lockPath} names no running gateway (it is taken only with kanban.enabled or cron.enabled)`);
+      io.out(`pid lock: ${lockPath} names no running gateway (it is taken only with kanban.enabled, cron.enabled or telegram.enabled)`);
     } else if (pid === state.pid) {
       io.out(`pid lock: ${lockPath} names pid ${pid}, the service's`);
     } else {

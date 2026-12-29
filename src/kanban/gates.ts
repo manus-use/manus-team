@@ -143,7 +143,7 @@ export function rawTail(all: Buffer): string {
 export function gateEnv(role: Role, parent: Readonly<Record<string, string | undefined>>): Record<string, string> {
   const env = buildEnv(parent, role.agent.env);
   for (const key of Object.keys(env)) {
-    if (key.startsWith('MT_KANBAN_') || key.startsWith('MT_CRON_') || key.startsWith('MT_WAKE_') || key === SESSION_MARKER) delete env[key];
+    if (key.startsWith('MT_KANBAN_') || key.startsWith('MT_CRON_') || key.startsWith('MT_WAKE_') || key === SESSION_MARKER || key === CHAT_CHANNEL) delete env[key];
   }
   return env;
 }
@@ -155,6 +155,8 @@ export function gateEnv(role: Role, parent: Readonly<Record<string, string | und
  * operator's commands by, so it changes no command but `mt auth`.
  */
 export const SESSION_MARKER = 'MT_AGENT_SESSION';
+/** Telegram shells have no operator CLI or cron fallback, including when the board is off. */
+export const CHAT_CHANNEL = 'MT_CHAT_CHANNEL';
 
 export interface GateContext {
   cwd: string;

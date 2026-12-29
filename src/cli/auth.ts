@@ -77,8 +77,7 @@ function personNamed(text: string, db: Db, appId: string): PersonRow | Outcome {
 /** This shell's settings and the database they name, migrated to grants; or why not. */
 function open(io: MtIo): Opened | Outcome {
   const settings = loadTeamSettings(io.env);
-  const secret = io.env['LARK_APP_SECRET'];
-  if (secret !== undefined && secret !== '') addSecrets([secret]);
+  addSecrets([io.env['LARK_APP_SECRET'] ?? '', io.env['MT_TELEGRAM_BOT_TOKEN'] ?? '']);
   const appId = settings.appId;
   if (appId === undefined) return { ok: false, code: 'no_bot', message: 'there is no bot to grant for: this shell finds no lark.appId or LARK_APP_ID' };
   if (!existsSync(settings.dbPath)) {

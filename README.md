@@ -1,7 +1,7 @@
 # manus-team
 
-manus-team runs a team of AI agents from Lark (Feishu) today, with Telegram, Discord and more
-planned. You chat with an agent in any group or direct message, and you give work to roles,
+manus-team runs a team of AI agents from Lark (Feishu) and Telegram.
+You chat with an agent in a group or direct message, and you give work to roles,
 such as an analyst, a reviewer or a report author, on a kanban board. Each role's agent works
 in its own workspace, a directory on the gateway's host, and reports back in the task's thread.
 A task can be any work: research, a document, an operation in Lark, a chore, or a change to
@@ -12,20 +12,15 @@ code.
 | Channel | Status |
 |---|---|
 | Lark / Feishu | Built: chat, streaming reply cards, threads, buttons, approvals |
-| Telegram | Planned |
+| [Telegram](docs/configuration.md#telegram-setup) | Optional private chats, groups, forum topics, edited replies, approvals and read-only board queries |
 | Discord | Planned |
 | Others (Slack, a web page, …) | Possible later |
 
 A channel is one adapter behind the gateway's channel port, [src/channel/types.ts](src/channel/types.ts).
-It receives messages and button presses, and sends text, cards, card updates and reactions.
-Chat, reply cards, approvals, the board's notices and person cards, wakes, progress cards and
-cron jobs all build on that port. An adapter also has to give threads or an equivalent, where a
-task's conversation lives; a stable person id, as Lark's union_id is; a message id, so a
-repeated delivery is dropped; sends that a repeated key does not post twice; and a group's
-members, without which person cards go by direct message. Some code above the port is Lark's
-today: a person is `lark:<union_id>`, the configured tiers are by open_id, failures are told
-apart by Lark's error codes, a few places write or check the channel name `lark`, and the
-gateway starts one Lark adapter only. A second channel needs that work first.
+Both channels share the agent drivers, session registry, queue and board service.
+Each has its own identities, permissions and conversations. Telegram can run alone or
+alongside Lark. Use Lark for board writes, person cards, wakes, notifications and cron
+in chat. Telegram can opt in to cross-board reads. See the [channel design](docs/specs/2026-12-29-telegram-channel-design.md).
 
 ## What you can do
 
@@ -97,7 +92,7 @@ Bot:   Waking the agent for 1 board update.
 
 ## Status and limits
 
-- **Lark is the only channel.** Other chat channels are planned, not built.
+- **Lark is enabled by default.** [Telegram](docs/configuration.md#telegram-setup) supports text chat and approvals. Both use the same default role and workspace.
 - **Two agent drivers.** `acp` (the default) speaks the Agent Client Protocol, for agents such
   as TRAE CLI, `claude-agent-acp` and [Codex](docs/configuration.md#codex-over-acp), and is the only driver with approval cards. An ACP agent can be told by
   its own configuration not to ask, so the gateway checks, at every start of its session, the
@@ -124,10 +119,11 @@ Bot:   Waking the agent for 1 board update.
 flowchart LR
   subgraph Chat["Chat channels"]
     Lark["Lark / Feishu"]
-    Future["Telegram, Discord (planned)"]:::planned
+    Telegram["Telegram bot"]
+    Future["Discord (planned)"]:::planned
   end
   subgraph Gateway["manus-team gateway"]
-    Adapter["Lark adapter<br/>(the channel port)"]
+    Adapter["Lark and Telegram adapters"]
     Router["Router + tiers<br/>(owner, operate, talk,<br/>grants read from the DB)"]
     Commands["Chat commands<br/>/kanban, /cron, /auth"]
     Sessions["Session registry + actors<br/>(chat, run and fire sessions)"]
@@ -145,6 +141,7 @@ flowchart LR
   end
   Mt["Operator's mt<br/>(a terminal)"]
   Lark <--> Adapter
+  Telegram <--> Adapter
   Future -.-> Adapter
   Adapter --> Router
   Router -- "turns, approval answers" --> Sessions
@@ -191,6 +188,9 @@ a person with operate permission can also ask it to create an assigned task, sta
 post a steering comment.
 
 ## Quick start
+
+For Telegram, follow [Telegram setup](docs/configuration.md#telegram-setup).
+For the default Lark setup, follow these steps.
 
 1. Create a Lark app with the bot's permissions and events: [Feishu/Lark app setup](#feishulark-app-setup).
 2. Run `./install.sh` in a checkout (Node 22.12 or later): [Installing](#installing).
@@ -336,8 +336,8 @@ git pull && npm ci && npm run build   # then restart the gateway
 **The service has no shell environment.** It gets `PATH` and `MT_HOME` and nothing else you
 exported, so:
 
-- the secret must be in `$MT_HOME/.env`: `install` refuses without a `.env` that sets
-  `LARK_APP_SECRET`. Any other `MT_*` or `LARK_*` setting this shell holds and the `.env` does
+- `$MT_HOME/.env` must set `LARK_APP_SECRET` for Lark and `MT_TELEGRAM_BOT_TOKEN`
+  for Telegram when enabled. Any other `MT_*` or `LARK_*` setting this shell holds and the `.env` does
   not is a warning: put it in the `.env`;
 - `install` loads the configuration as the service would, with only `PATH`, `MT_HOME` and the
   `.env`, and refuses when the gateway would not start on it, a missing `lark.appId` or owner,
@@ -454,7 +454,7 @@ one is refused.
   name by name, so an emergency override still needs no file edit. It is optional. The gateway
   and the `mt` commands that read its settings read it; no agent is given it, nor any of its
   values but an `MT_AGENT_ENV_*` one, which reaches the agent as it would from the environment.
-  Only its secrets are masked, `LARK_APP_SECRET` and `MT_AGENT_ENV_*`; paths, ids and limits
+  Only its secrets are masked, `LARK_APP_SECRET`, `MT_TELEGRAM_BOT_TOKEN` and `MT_AGENT_ENV_*`; paths, ids and limits
   such as `MT_WORKSPACE`, `LARK_APP_ID` and `MT_MAX_LIVE_SESSIONS` are shown as written, as they
   are from the config file.
 - **A role's `.env`** holds that role's own secrets. It may not set `MT_*`, `LARK_*` or `PATH`.
@@ -1243,10 +1243,9 @@ its goals, each with how far this build goes:
 
 - **Durable sessions** that survive gateway restart, agent crash, and weeks of idleness. Today
   a session's history survives and resumes on the next message, but a restart ends a live run.
-- **Multi-channel access:** one session drivable from several channels at once. Today Lark is
-  the only channel; others, such as Telegram and Discord, are planned.
-- **Central approvals:** the agent asks once, and any bound channel can answer. Built for the
-  `acp` driver, as Lark cards.
+- **Multi-channel access** through separate Lark and Telegram sessions. Telegram history
+  stays in its original chat and topic.
+- **Central approvals** for the `acp` driver, with Lark cards and Telegram buttons.
 - **Isolated workspaces:** a directory of its own, or a git worktree, for each board task in an
   isolated workspace. Checkpoints at turn boundaries are designed, not built.
 - **Audit:** an append-only event log is the system of record.

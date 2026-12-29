@@ -7,7 +7,7 @@ import { tierReader } from '../db/grants.js';
 import { openDb } from '../db/open.js';
 import { peopleOf, personByOpenId } from '../db/people.js';
 import { PeopleDirectory } from '../kanban/people.js';
-import { SESSION_MARKER } from '../kanban/gates.js';
+import { CHAT_CHANNEL, SESSION_MARKER } from '../kanban/gates.js';
 import { KanbanService } from '../kanban/service.js';
 import { tiersOf } from '../policy/auth.js';
 import type { GateRow } from '../kanban/types.js';
@@ -85,7 +85,7 @@ export function inAgentSession(env: Env): boolean {
 
 /** Kanban alone guards marker-only and wake-only shells as well. */
 export function inKanbanAgent(env: Env): boolean {
-  return inAgentSession(env) || env['MT_KANBAN_CHAT_TOKEN'] !== undefined || env['MT_WAKE_TOKEN'] !== undefined;
+  return inAgentSession(env) || env[CHAT_CHANNEL] === 'telegram' || env['MT_KANBAN_CHAT_TOKEN'] !== undefined || env['MT_WAKE_TOKEN'] !== undefined;
 }
 
 /**
@@ -96,7 +96,7 @@ export function inKanbanAgent(env: Env): boolean {
 export function runShellRefusal(what: string, env: Env): string {
   const found =
     AGENT_VARIABLES.find((name) => env[name] !== undefined) ??
-    [SESSION_MARKER, 'MT_KANBAN_CHAT_TOKEN', 'MT_WAKE_TOKEN'].find((name) => env[name] !== undefined) ?? AGENT_VARIABLES[0];
+    [SESSION_MARKER, CHAT_CHANNEL, 'MT_KANBAN_CHAT_TOKEN', 'MT_WAKE_TOKEN'].find((name) => env[name] !== undefined) ?? AGENT_VARIABLES[0];
   return `${what} is an operator's command, not an agent's; this shell has ${found} set. Run it from your own shell`;
 }
 
@@ -206,7 +206,7 @@ export function loadOperator(io: MtIo, what: string, opts: OpenOptions = {}): { 
   const settings = loadTeamSettings(io.env, undefined, { unsetPassEnv: unset });
   const team = loadTeam(settings, io.env, { unsetPassEnv: unset });
   const lark = io.env['LARK_APP_SECRET'];
-  addSecrets([...(lark === undefined || lark === '' ? [] : [lark]), ...teamSecrets(team)]);
+  addSecrets([io.env['MT_TELEGRAM_BOT_TOKEN'] ?? '', ...(lark === undefined || lark === '' ? [] : [lark]), ...teamSecrets(team)]);
   if (unset.length > 0) {
     io.err(`mt: ${unset.join(', ')} not set in this shell, so ${opts.unsetNote ?? 'a gate holding those values cannot be refused here'}`);
   }

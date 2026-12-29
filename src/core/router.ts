@@ -102,6 +102,7 @@ export interface RouterDeps {
   channel: Channel;
   channelId: string;
   appId: string;
+  helpText?: string;
   /** The board's commands; absent when `kanban.enabled` is off, and `/kanban` says so. */
   kanban?: KanbanCommands;
   /** Only delivered, human-initiated turns get a read grant. The callback retires it at settlement. */
@@ -377,7 +378,9 @@ export class Router {
         message,
         'held',
         'This session is held: a prompt was in flight when the gateway restarted and may or may not have been delivered. ' +
-          'Check what changed, then `/new` to start fresh or `/attach` to take it back.',
+          (this.#deps.channelId === 'telegram'
+            ? 'Check what changed, then ask an operator to start a fresh session with /new.'
+            : 'Check what changed, then `/new` to start fresh or `/attach` to take it back.'),
       );
       return;
     }
@@ -435,7 +438,7 @@ export class Router {
 
     switch (spec.name) {
       case 'help':
-        await this.#reply(target, message, 'help', renderHelp());
+        await this.#reply(target, message, 'help', this.#deps.helpText ?? renderHelp());
         return;
 
       case 'status': {
@@ -488,14 +491,16 @@ export class Router {
           target,
           message,
           'new',
-          `Fresh session \`${session.id}\`. The previous one is archived, not deleted. ` +
-            '`/sessions` lists it and `/attach` brings it back.',
+          key.channel === 'telegram'
+            ? `Fresh session ${session.id}. Previous sessions stay archived.`
+            : `Fresh session \`${session.id}\`. The previous one is archived, not deleted. ` +
+              '`/sessions` lists it and `/attach` brings it back.',
         );
         return;
       }
 
       case 'attach': {
-        if (arg === '') {
+        if (key.channel !== 'telegram' && arg === '') {
           await this.#reply(target, message, 'attach', 'Usage: `/attach <session-id>`');
           return;
         }
@@ -722,6 +727,11 @@ export class Router {
     const approval = getApproval(this.#deps.db, approvalId);
     if (approval === undefined) return 'That request no longer exists.';
 
+    // A callback from another channel must never settle a Telegram approval.
+    if (approval.cardMessageId?.startsWith('telegram:') || this.#deps.channelId === 'telegram') {
+      if (this.#deps.channelId !== 'telegram' || approval.cardMessageId !== action.messageId ||
+          !action.messageId.startsWith(this.#deps.appId + ':' + action.chatId + ':')) return 'That request belongs to another chat.';
+    }
     const actor = await this.#deps.registry.actorForBoundSession(approval.sessionId);
     if (actor === undefined) {
       return 'That session is no longer bound to a chat. Start a new one with /new.';

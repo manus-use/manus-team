@@ -71,7 +71,7 @@ export function workflowCheck(only: string | undefined, io: MtIo): number {
     const settings = loadTeamSettings(env, undefined, { unsetPassEnv: unset });
     const team = loadTeam(settings, env, { unsetPassEnv: unset });
     const lark = env['LARK_APP_SECRET'];
-    addSecrets([...(lark === undefined || lark === '' ? [] : [lark]), ...teamSecrets(team)]);
+    addSecrets([env['MT_TELEGRAM_BOT_TOKEN'] ?? '', ...(lark === undefined || lark === '' ? [] : [lark]), ...teamSecrets(team)]);
     // As the gateway's own service judges a task: a supervised role's approvals reach the chat following it.
     facts = { roles: team.roles, workspaces: new Set(team.workspaces.keys()), supervisedRoles: true };
     dir = join(settings.home, 'workflows');

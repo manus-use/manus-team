@@ -8,6 +8,9 @@ import { boardsAt } from './db/boards-at.js';
 import { SchemaTooNewError, migrate, openDb, type Db } from './db/open.js';
 import { sweepSeen } from './db/dedup.js';
 import { registerWorkspaces, worktreeOf } from './db/workspaces.js';
+import { TelegramAdapter, TelegramApi } from './channel/telegram/adapter.js';
+import { TelegramInbound, telegramAuthorizer } from './channel/telegram/inbound.js';
+import { telegramBoard, telegramHelp } from './channel/telegram/commands.js';
 import { LarkAdapter } from './channel/lark/adapter.js';
 import { LarkInbound } from './channel/lark/inbound.js';
 import { buildRoleDrivers } from './driver/build.js';
@@ -27,7 +30,7 @@ import { Dispatcher } from './kanban/dispatcher.js';
 import { Notifier } from './kanban/notices.js';
 import { UnblockRedraws } from './kanban/unblock-redraw.js';
 import { KanbanService } from './kanban/service.js';
-import { SESSION_MARKER } from './kanban/gates.js';
+import { CHAT_CHANNEL, SESSION_MARKER } from './kanban/gates.js';
 import { writeMtShim } from './kanban/shim.js';
 import { CardPoster } from './kanban/cards.js';
 import { ProgressCards } from './kanban/progress.js';
@@ -204,7 +207,7 @@ export function findingUuid(appId: string, sessionId: string, key: BindingKey, b
  * main() and createGateway call it.
  */
 export function registerConfiguredSecrets(config: GatewayConfig, team: Team): void {
-  addSecrets([config.lark.appSecret, ...teamSecrets(team)]);
+  addSecrets([config.lark.appSecret, config.telegram?.token ?? '', ...teamSecrets(team)]);
 }
 
 /**
@@ -362,7 +365,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     note(`role ${name} (${role.agent.driver}): the agent acts without approval cards (agent.unsupervised is set)`);
   }
 
-  const adapter = new LarkAdapter({
+  const adapter = config.lark.enabled === false ? undefined : new LarkAdapter({
     appId: config.lark.appId,
     appSecret: config.lark.appSecret,
     // The agent may only attach files from its own workspace. Without this the
@@ -370,6 +373,14 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     allowedFileDirs: [defaultWorkspace],
     ...(config.lark.domain === undefined ? {} : { domain: config.lark.domain }),
   });
+
+  const telegram = config.telegram && new TelegramAdapter(new TelegramApi(config.telegram.token), config.telegram.botId);
+  const telegramAuth = config.telegram && telegramAuthorizer(config.telegram);
+  const telegramReads = config.telegram?.kanban === 'read' && config.kanban.enabled;
+  const larkChannels = new Map<string, Channel>();
+  if (adapter) larkChannels.set(adapter.id, adapter);
+  const chatChannels = new Map(larkChannels);
+  if (telegram) chatChannels.set(telegram.id, telegram);
 
   const authorizer = new Authorizer({
     allowTalk: config.auth.allowTalk,
@@ -396,12 +407,12 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   const registry = new SessionRegistry({
     db,
     drivers,
-    // A chat's session posts to Lark; a kanban run's into the sink (spec §2.4 item 4),
+    // A chat session posts to its own channel; a kanban run's into the sink (spec §2.4 item 4),
     // which forwards a supervised agent's approval cards to the chat following its task (spec §7.1);
     // a cron fire's into a sink of its own, which forwards nothing (the cron spec, §5.2).
     channels: new Map<string, Channel>([
-      [adapter.id, adapter],
-      ['kanban', new KanbanSink(undefined, { db, channels: new Map<string, Channel>([[adapter.id, adapter]]), appId: config.lark.appId })],
+      ...chatChannels,
+      ['kanban', new KanbanSink(undefined, { db, channels: larkChannels, appId: config.lark.appId })],
       ['cron', new SinkChannel('cron', { subject: (jobId) => `cron job ${jobId}` })],
     ]),
     // A run's, else a fire's, else a chat session's cron token and wake token (the cron spec, §7; wake spec §9.2, §13);
@@ -409,6 +420,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     envFor: (sessionId, key) =>
       sessionEnv(
         sessionId,
+        key.channel === 'telegram' ? { ...readTokens?.envFor(sessionId, key), [CHAT_CHANNEL]: 'telegram' } :
         dispatcher?.envFor(sessionId) ?? scheduler?.envFor(sessionId) ?? chatEnv(
           tokens?.envFor(sessionId, key), wakeTokens?.envFor(sessionId, key), readTokens?.envFor(sessionId, key),
         ),
@@ -481,7 +493,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       // People are given work, and sent cards for it (spec §9.2); a supervised role's
       // approval cards go to the chat that follows its task (spec §7.1).
       people,
-      supervisedRoles: true,
+      supervisedRoles: adapter !== undefined,
       // A report runs its task's gates in the workspace, and reads the commit there
       // (spec §7.7, §7.8). They get only what an agent gets of this environment.
       checks: { workspaceDirs: team.workspaces, env: process.env },
@@ -492,7 +504,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       // Read at each use, as the startup's check and the terminal's read them (workflows spec §4, §10).
       workflowsDir: join(config.home, 'workflows'),
       // The switch and the depth, for a wake asked for (wake spec §3.4, §5.4).
-      wake: { enabled: config.kanban.wake.enabled, maxDepth: config.kanban.wake.maxDepth },
+      wake: { enabled: !!adapter && config.kanban.wake.enabled, maxDepth: config.kanban.wake.maxDepth },
       // A stand-in's archive supersedes its routed task's run; the dispatcher is built after the service (workflow routing spec §9.5).
       cancelRun: (runId) => dispatcher?.cancel(runId) ?? false,
     });
@@ -543,93 +555,101 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       // A rendered bytesec run's stop hook (hook nudges spec §3.4): the dispatcher's, built above.
       stopHook: (r, a) => dispatcher?.hookStop(r, a),
     });
-    // A notice's message redrawn once a block it offered Unblock for is lifted, by any path,
-    // the terminal's and an agent's mt included (spec §9.2, amended by the unblock redraw).
-    const redraws = new UnblockRedraws({
-      db,
-      service,
-      channels: new Map<string, Channel>([[adapter.id, adapter]]),
-      appId: config.lark.appId,
-      nameOf: (principal) => people.chatName(principal),
-      zone,
-      note,
-    });
-    unblockRedraws = redraws;
-    readTokens = new ChatReadTokens({ db, worker: access, roles: team.roles });
-    readApi = new ChatReadApi({ db, service, tokens: readTokens, canTalk: (sender) => authorizer.canTalk(sender), nameOf: (id) => people.nameOf(id) });
-    if ([...team.roles.values()].some((role) => role.kanbanPermission === 'dispatch')) {
-      dispatchApi = new ChatDispatchApi({
-        db, service, tokens: readTokens, roles: team.roles,
-        canOperate: (sender) => authorizer.canOperate(sender),
-        changed: () => dispatcher?.pass(),
-      });
-    }
-    // /kanban in chat (spec §9.1): through the same service, with the router's tiers.
-    kanbanChat = new KanbanChat({
-      service,
-      hasTier: (principal, tier) => authorizer.hasTier(principal, tier),
-      people,
-      appId: config.lark.appId,
-      redraw: (messageId, view) => adapter.updateCard(messageId, view),
-      liftedNotice: (messageId) => redraws.redrawMessage(messageId),
-      // A progress card's Stop (progress cards spec §8): its redraws are the loop's.
-      progressRedraw: (runId) => progress?.redrawNow(runId) ?? Promise.resolve(),
-      progressEnded: (messageId, runId) => progress?.redrawEnded(messageId, runId) ?? Promise.resolve(),
-      progressRefused: (messageId, runId) => progress?.refusedTier(messageId, runId) ?? Promise.resolve(),
-      // task show's Wake line, in the gateway's zone (wake spec §10).
-      wake: { enabled: config.kanban.wake.enabled, zone },
-      note,
-      changed: () => dispatcher?.pass(),
-      cancel: (runId) => {
-        dispatcher?.cancel(runId);
-      },
-    });
-    // What the chats following a task hear (spec §9.4), sent through Lark.
-    notifier = new Notifier({
-      db,
-      service,
-      channels: new Map<string, Channel>([[adapter.id, adapter]]),
-      appId: config.lark.appId,
-      blockRecurrenceLimit: config.kanban.blockRecurrenceLimit,
-      // By name, two of one name told apart (spec §9.3); the agent's prompts keep nameOf.
-      nameOf: (principal) => people.chatName(principal),
-      // With wakes on, a block's Unblock button may wait for the agent (wake spec §5.9); the waker answers.
-      ...(config.kanban.wake.enabled ? { wouldDefer: (sub: SubscriptionRow, event: KanbanEvent) => waker?.wouldDefer(sub, event) ?? false } : {}),
-      note,
-    });
-    // A person's run is sent its card: in its task's thread when they are in the group, else as a
-    // direct message (spec §9.2, §19.2), never while the task's "Created" reply is under way (§19.4).
-    const chat = kanbanChat;
-    cards = new CardPoster({
-      db,
-      service,
-      channel: adapter,
-      appId: config.lark.appId,
-      nameOf: (principal) => people.chatName(principal),
-      canTalk: (principal) => people.canTalk(principal),
-      held: (taskId) => chat.held(taskId),
-      note,
-    });
     note(`kanban: dispatching up to ${config.kanban.maxRunning} agent run(s) at once`);
-    // A live card for each long agent run a thread or a direct message follows (progress cards spec §7).
-    if (config.kanban.progress.enabled) {
-      progress = new ProgressCards({
+    readTokens = new ChatReadTokens({ db, worker: access, roles: team.roles }, telegramReads);
+    readApi = new ChatReadApi({
+      db, service, tokens: readTokens,
+      canTalk: (sender, key) => key.channel === 'telegram'
+        ? telegramReads && key.appId === telegram?.appId && !!telegramAuth?.canTalk(sender)
+        : key.channel === 'lark' && !!adapter && authorizer.canTalk(sender),
+      nameOf: (id) => people.nameOf(id),
+    });
+    if (adapter) {
+      // A notice's message redrawn once a block it offered Unblock for is lifted, by any path,
+      // the terminal's and an agent's mt included (spec §9.2, amended by the unblock redraw).
+      const redraws = new UnblockRedraws({
         db,
         service,
-        channels: new Map<string, Channel>([[adapter.id, adapter]]),
+        channels: larkChannels,
         appId: config.lark.appId,
-        minSeconds: config.kanban.progress.minSeconds,
-        failureLimit: config.kanban.failureLimit,
-        bootedAt: () => bootedAt,
         nameOf: (principal) => people.chatName(principal),
+        zone,
+        note,
+      });
+      unblockRedraws = redraws;
+      if ([...team.roles.values()].some((role) => role.kanbanPermission === 'dispatch')) {
+        dispatchApi = new ChatDispatchApi({
+          db, service, tokens: readTokens, roles: team.roles,
+          canOperate: (sender) => authorizer.canOperate(sender),
+          changed: () => dispatcher?.pass(),
+        });
+      }
+      // /kanban in chat (spec §9.1): through the same service, with the router's tiers.
+      kanbanChat = new KanbanChat({
+        service,
+        hasTier: (principal, tier) => authorizer.hasTier(principal, tier),
+        people,
+        appId: config.lark.appId,
+        redraw: (messageId, view) => adapter.updateCard(messageId, view),
+        liftedNotice: (messageId) => redraws.redrawMessage(messageId),
+        // A progress card's Stop (progress cards spec §8): its redraws are the loop's.
+        progressRedraw: (runId) => progress?.redrawNow(runId) ?? Promise.resolve(),
+        progressEnded: (messageId, runId) => progress?.redrawEnded(messageId, runId) ?? Promise.resolve(),
+        progressRefused: (messageId, runId) => progress?.refusedTier(messageId, runId) ?? Promise.resolve(),
+        // task show's Wake line, in the gateway's zone (wake spec §10).
+        wake: { enabled: config.kanban.wake.enabled, zone },
+        note,
+        changed: () => dispatcher?.pass(),
+        cancel: (runId) => {
+          dispatcher?.cancel(runId);
+        },
+      });
+      // What the chats following a task hear (spec §9.4), sent through Lark.
+      notifier = new Notifier({
+        db,
+        service,
+        channels: larkChannels,
+        appId: config.lark.appId,
+        blockRecurrenceLimit: config.kanban.blockRecurrenceLimit,
+        // By name, two of one name told apart (spec §9.3); the agent's prompts keep nameOf.
+        nameOf: (principal) => people.chatName(principal),
+        // With wakes on, a block's Unblock button may wait for the agent (wake spec §5.9); the waker answers.
+        ...(config.kanban.wake.enabled ? { wouldDefer: (sub: SubscriptionRow, event: KanbanEvent) => waker?.wouldDefer(sub, event) ?? false } : {}),
+        note,
+      });
+      // A person's run is sent its card: in its task's thread when they are in the group, else as a
+      // direct message (spec §9.2, §19.2), never while the task's "Created" reply is under way (§19.4).
+      const chat = kanbanChat;
+      cards = new CardPoster({
+        db,
+        service,
+        channel: adapter,
+        appId: config.lark.appId,
+        nameOf: (principal) => people.chatName(principal),
+        canTalk: (principal) => people.canTalk(principal),
         held: (taskId) => chat.held(taskId),
         note,
       });
+      // A live card for each long agent run a thread or a direct message follows (progress cards spec §7).
+      if (config.kanban.progress.enabled) {
+        progress = new ProgressCards({
+          db,
+          service,
+          channels: larkChannels,
+          appId: config.lark.appId,
+          minSeconds: config.kanban.progress.minSeconds,
+          failureLimit: config.kanban.failureLimit,
+          bootedAt: () => bootedAt,
+          nameOf: (principal) => people.chatName(principal),
+          held: (taskId) => chat.held(taskId),
+          note,
+        });
+      }
+      const wakeNote = wakeLine(config.kanban.wake, tasksWithWakeOn(db));
+      if (wakeNote !== undefined) note(wakeNote);
+      const progressNote = progressLine(config.kanban.progress, countOpenProgressCards(db));
+      if (progressNote !== undefined) note(progressNote);
     }
-    const wakeNote = wakeLine(config.kanban.wake, tasksWithWakeOn(db));
-    if (wakeNote !== undefined) note(wakeNote);
-    const progressNote = progressLine(config.kanban.progress, countOpenProgressCards(db));
-    if (progressNote !== undefined) note(progressNote);
     const isolated = Object.keys(config.isolated ?? {}).sort();
     if (isolated.length > 0) note(`kanban: each task in ${isolated.join(', ')} gets a directory of its own`);
   }
@@ -645,7 +665,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       db,
       service: cronService,
       sessions: registry,
-      channels: new Map<string, Channel>([[adapter.id, adapter]]),
+      channels: larkChannels,
       appId: config.lark.appId,
       settings: config.cron,
       note,
@@ -684,7 +704,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       db,
       service,
       registry,
-      channels: new Map<string, Channel>([[adapter.id, adapter]]),
+      channels: larkChannels,
       appId: config.lark.appId,
       people,
       admitsConversation: (chatId, chatType) => authorizer.admitsConversation(chatId, chatType),
@@ -708,7 +728,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       people,
       blockRecurrenceLimit: config.kanban.blockRecurrenceLimit,
       render: { lines: wokenShowText, json: showJson },
-      channels: new Map<string, Channel>([[adapter.id, adapter]]),
+      channels: larkChannels,
       appId: config.lark.appId,
       zone,
       nudge: () => dispatcher?.pass(),
@@ -725,7 +745,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       db,
       service: releasing,
       registry,
-      channels: new Map<string, Channel>([[adapter.id, adapter]]),
+      channels: larkChannels,
       appId: config.lark.appId,
       people,
       admitsConversation: (chatId, chatType) => authorizer.admitsConversation(chatId, chatType),
@@ -763,30 +783,41 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     };
   }
 
-  const router = new Router({
-    db,
-    registry,
-    authorizer,
-    channel: adapter,
-    channelId: adapter.id,
-    appId: config.lark.appId,
-    ...(kanbanChat === undefined ? {} : { kanban: kanbanChat }),
-    ...(cronChat === undefined ? {} : { cron: cronChat }),
-    auth: authChat,
-    // The gateway's roles, read at each /role list or /roles, the board on or off (tier grants spec §13).
-    roles: () => rolesReply(db, team.roles, config.kanban),
-    ...(readTokens === undefined ? {} : { boardReads: readTokens }),
-    ...(dispatchApi === undefined ? {} : { boardDispatch: dispatchApi }),
-    // Each turn's sender's tier, against its session's cron token (the cron spec, §7.1).
-    ...(tokens === undefined ? {} : { cronTurns: tokens }),
-    note,
-  });
-
-  const inbound = new LarkInbound({
+  const inbound = adapter && new LarkInbound({
     adapter,
-    router,
     config: { appId: config.lark.appId, downloadDir: config.downloadDir },
     note,
+    router: new Router({
+      db,
+      registry,
+      authorizer,
+      channel: adapter,
+      channelId: adapter.id,
+      appId: config.lark.appId,
+      ...(kanbanChat === undefined ? {} : { kanban: kanbanChat }),
+      ...(cronChat === undefined ? {} : { cron: cronChat }),
+      auth: authChat,
+      // The gateway's roles, read at each /role list or /roles, the board on or off (tier grants spec §13).
+      roles: () => rolesReply(db, team.roles, config.kanban),
+      ...(readTokens === undefined ? {} : { boardReads: readTokens }),
+      ...(dispatchApi === undefined ? {} : { boardDispatch: dispatchApi }),
+      // Each turn's sender's tier, against its session's cron token (the cron spec, §7.1).
+      ...(tokens === undefined ? {} : { cronTurns: tokens }),
+      note,
+    }),
+  });
+
+  const polling = telegram && telegramAuth && new TelegramInbound({
+    db, adapter: telegram, auth: telegramAuth, note,
+    router: new Router({
+      db, registry, channel: telegram, channelId: telegram.id, appId: telegram.appId, authorizer: telegramAuth,
+      helpText: telegramHelp(telegramReads),
+      roles: () => rolesReply(db, team.roles, config.kanban),
+      kanban: telegramBoard(telegramReads ? readApi : undefined),
+      ...(telegramReads && readTokens ? { boardReads: readTokens } : {}),
+      cron: { run: async () => 'Cron commands are unavailable on Telegram.' },
+      note,
+    }),
   });
 
   let housekeeping: NodeJS.Timeout | undefined;
@@ -828,6 +859,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         }
       }
 
+      if (worker === undefined && telegram) lock = lockGateway(config.home);
+
       // Before connecting. Reconciling against a channel that is already delivering
       // means deciding what happened to the last turn while the next one runs.
       const findings = registry.reconcileBoot();
@@ -845,9 +878,12 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         note(boardApi === undefined ? `cron: agents reach the gateway through ${socket}` : `kanban: runs report through ${socket}`);
       }
 
-      await adapter.connect();
-      inbound.start();
-      note(`connected as ${adapter.botOpenId ?? 'unknown bot identity'}`);
+      if (adapter && inbound) {
+        await adapter.connect();
+        inbound.start();
+        note(`connected as ${adapter.botOpenId ?? 'unknown bot identity'}`);
+      }
+      polling?.start();
       // Once connected: its first round catches up on what the chats missed while the gateway was down.
       notifier?.start();
       // And wakes the agent for what came while down, its notices first (wake spec §5.7, §5.8).
@@ -864,13 +900,18 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       // Only now, because saying it requires a connection. Failing to deliver a
       // finding must not prevent the gateway from starting -- the session is
       // already held, and refusing to start would remove the only way to look at it.
-      for (const finding of findingsOn(adapter.id, findings)) {
+      for (const finding of findings) {
         for (const key of finding.bindings) {
+          const destination = chatChannels.get(key.channel);
+          if (!destination) continue;
+          if (key.channel === 'telegram' &&
+              (key.appId !== telegram?.appId || telegramAuth?.admitsConversation(key.conversationId,
+                key.conversationId.startsWith('-') ? 'group' : 'p2p'))) continue;
           try {
-            await adapter.sendText(
+            await destination.sendText(
               { chatId: key.conversationId, threadId: key.threadId },
               finding.message,
-              findingUuid(config.lark.appId, finding.sessionId, key),
+              findingUuid(key.appId, finding.sessionId, key),
             );
           } catch (err) {
             note(
@@ -919,7 +960,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       // as the worker socket's are below; the next report after a restart runs them again.
       kanbanChat?.stop();
       // Stop taking work before draining it, or the drain never finishes.
-      inbound.stop();
+      inbound?.stop();
+      await polling?.stop();
       // Then the worker socket: a report still running its gates is stopped and
       // answered, applying nothing, while its agent is still there to be told --
       // before the sessions close and their turns end. The dispatcher, stopped
@@ -937,7 +979,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
         notifier?.idle(SHUTDOWN_DRAIN_MS),
         cards?.idle(SHUTDOWN_DRAIN_MS),
         kanbanChat?.idle(SHUTDOWN_DRAIN_MS),
-        inbound.idle(SHUTDOWN_DRAIN_MS),
+        inbound?.idle(SHUTDOWN_DRAIN_MS),
         scheduler?.idle(SHUTDOWN_DRAIN_MS),
         // A notice being redrawn: best effort, and one the stop cuts short before it is marked is tried again by the next boot.
         unblockRedraws?.idle(SHUTDOWN_DRAIN_MS),
@@ -968,7 +1010,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       if (posted === false) {
         note('cron: stopped with a fire\'s message still being posted; it stays pending, and the next boot posts it again with the same uuids');
       }
-      await adapter.disconnect().catch((err: unknown) => {
+      await adapter?.disconnect().catch((err: unknown) => {
         note(`disconnect failed: ${err instanceof Error ? err.message : String(err)}`);
       });
       // Actors last. Each close awaits its final card write, which needs the

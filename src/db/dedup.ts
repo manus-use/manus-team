@@ -49,7 +49,10 @@ export function recordOutcome(db: Db, messageId: string, outcome: SeenOutcome): 
 
 export function sweepSeen(db: Db, now: number, ttlMs: number = SEEN_TTL_MS): number {
   return txImmediate(db, (d) => {
-    const res = d.prepare('DELETE FROM seen_messages WHERE first_seen_at < ?').run(now - ttlMs);
+    // Telegram may redeliver unconfirmed updates for 24 hours.
+    const res = d.prepare(
+      "DELETE FROM seen_messages WHERE first_seen_at < ? AND (message_id NOT LIKE 'telegram:%' OR first_seen_at < ?)",
+    ).run(now - ttlMs, now - 26 * 60 * 60 * 1000);
     return res.changes;
   });
 }

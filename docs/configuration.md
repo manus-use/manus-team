@@ -45,7 +45,8 @@ setting under them would read as one.
 
 ## 1. The minimum to start
 
-Four things are required: the Lark app id, its secret, the owner, and a workspace with an agent.
+For [Telegram setup](#telegram-setup), you can skip Lark entirely.
+The default Lark setup requires the app ID, secret, owner and a workspace with an agent.
 
 ```yaml
 # ~/.manus-team/config.yaml
@@ -87,7 +88,7 @@ The gateway's `.env` may set only the variables the gateway reads (the
 and `MT_AGENT_ENV_<NAME>`; any other name is refused, as an unknown key is. It may not set
 `MT_HOME`, `MT_CONFIG` or `MT_DB`, which say where the gateway's files are and so belong to the
 environment the gateway starts with. The environment wins over it, name by name. No agent is
-given the file. Only its secrets, `LARK_APP_SECRET` and `MT_AGENT_ENV_*`, are masked in what
+given the file. Only its secrets, `LARK_APP_SECRET`, `MT_TELEGRAM_BOT_TOKEN` and `MT_AGENT_ENV_*`, are masked in what
 the gateway shows; ids, paths and limits are shown as written.
 
 **The owner** is your Lark `open_id`, `ou_…`. An open_id is per app: the same person has a
@@ -121,6 +122,88 @@ mt service logs -f   # until "connected as ou_…"
 Or by hand from a checkout, `npm run dev`. The service gets `PATH` and `MT_HOME` and nothing
 else from your shell, which is why the secret belongs in the `.env`:
 [Running as a service](../README.md#running-as-a-service).
+
+### Telegram setup
+
+Use Telegram alongside Lark or on its own. Create a dedicated bot with
+[BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
+Keep the token private. Put `MT_TELEGRAM_BOT_TOKEN=...` in the gateway's
+`$MT_HOME/.env` with mode 0600. Preserve existing entries. Use one gateway per bot.
+The gateway uses [long polling](https://core.telegram.org/bots/api#getupdates)
+and never removes a webhook. Use a separate bot if another service consumes updates.
+
+For Telegram only, the following is a complete example. Replace the example
+user ID, workspace and agent with your own. To keep Lark, add just the
+`telegram` section to your existing configuration.
+
+```yaml
+lark:
+  enabled: false
+telegram:
+  enabled: true
+  owner: "123456789"
+  # talk: ["234567890"]
+  # operate: ["234567890"]
+  # groups: ["-1001234567890"]
+  # kanban: read
+workspace: /home/mt/project
+agent:
+  driver: acp
+  command: codex-acp
+  codexMode: read-only
+```
+
+Use the numeric `message.from.id` for a person and the negative
+`message.chat.id` for a group. For a fresh bot, before starting the service,
+send it a private message or a group command addressed to it. With the token
+already in the shell environment, this local check shows just the IDs of
+pending messages. Check the sender through a trusted conversation before
+granting access. Avoid typing the token in a URL or command line.
+
+```sh
+node --input-type=module <<'JS'
+const token = process.env.MT_TELEGRAM_BOT_TOKEN
+try {
+  if (!token) throw new Error()
+  const response = await fetch('https://api.telegram.org/bot' + token + '/getUpdates', { redirect: 'error' })
+  const { ok, result } = await response.json()
+  if (!ok) throw new Error()
+  for (const { message } of result) {
+    if (message?.from) console.log({ user: message.from.id, chat: message.chat.id })
+  }
+} catch {
+  console.error('Check your bot token and make sure no webhook or other poller is active.')
+}
+JS
+```
+
+Only do this with a new, trusted bot. The check leaves updates pending, so use
+harmless test messages. Existing queued requests can be delivered on first start.
+The user and group lists are independent. By default only the owner can use
+the bot and no groups are admitted. Each operator must also have talk access.
+Use a supervised agent with a dedicated workspace. A group reply may expose
+workspace or board data to every group member, including people outside the
+talk list. Telegram and Lark share the default role and its filesystem access.
+
+Run `mt role check` and `mt service check`, then start or restart the gateway.
+Look for `Telegram connected as @...` in the log. The connection retries in the
+background, so a running service alone does not verify the token. Send `/start`
+or `/help` privately. In a group try `/status@YourBot` or reply to a bot message.
+The gateway accepts a leading `@YourBot` when delivered. With [privacy mode](https://core.telegram.org/bots/features#privacy-mode)
+on, Telegram can filter ordinary group text before the gateway sees it.
+
+Each forum topic has its own queue and history. Ordinary replies share the chat.
+Use `/status`, `/sessions` and `/roles`. Operators can use `/stop`, `/new`
+and answer approval buttons in the original chat and topic. Telegram does
+not support `/attach`, files, forwarded prompts, channel posts, Lark grants,
+cron controls, or proactive board delivery.
+
+To allow cross-board reads, set both `kanban.enabled: true` and
+`telegram.kanban: read`. Try `/kanban workflow instances --board vi`,
+`/kanban workflow show ID` or ask the agent for status. A Telegram sender has
+no Lark union ID. Telegram turns get no dispatch grant, even if the default
+role has one in Lark. Use Lark for workflow starts and board mutations.
+See the [design and reviews](specs/2026-12-29-telegram-channel-design.md).
 
 ## 2. Who may use it
 
@@ -760,17 +843,29 @@ of at least 1 unless the limits say otherwise.
 
 | Key | Default | Limits | Environment | Meaning |
 |---|---|---|---|---|
-| `lark.appId` | none | | `LARK_APP_ID` | The app id. Required. |
+| `lark.enabled` | `true` | `true` or `false` | file only | Turn off only when Telegram is enabled. |
+| `lark.appId` | none | | `LARK_APP_ID` | The app id. Required for Lark. |
 | `lark.domain` | Feishu | a URL | `LARK_DOMAIN` | `https://open.larksuite.com` for Lark. |
 
-The app secret has no key: it is `LARK_APP_SECRET`, required, in `$MT_HOME/.env` or the
-environment.
+When Lark is enabled, set `LARK_APP_SECRET` in `$MT_HOME/.env` or the environment.
+
+### telegram
+
+| Key | Default | Limits | Environment | Meaning |
+|---|---|---|---|---|
+| `telegram.enabled` | `false` | boolean | file only | Run the Telegram bot. |
+| `telegram.owner` | none | positive user ID | file only | Required for Telegram. Included in both tiers. |
+| `telegram.talk` | `[]` | numeric user IDs | file only | May prompt, check status and use enabled board reads. |
+| `telegram.operate` | `[]` | users with talk access | file only | May stop, rotate or approve. |
+| `telegram.groups` | `[]` | negative chat IDs | file only | Explicitly enabled groups and supergroups. |
+| `telegram.directMessages` | `true` | boolean | file only | Direct chats with admitted users. |
+| `telegram.kanban` | `off` | `off` or `read` | file only | Allow scoped reads when the board is on. |
 
 ### auth
 
 | Key | Default | Limits | Environment | Meaning |
 |---|---|---|---|---|
-| `auth.owner` | none | an open_id | `MT_OWNER_OPEN_ID` | You. Required. Always in both tiers, and cannot be revoked. |
+| `auth.owner` | none | an open_id | `MT_OWNER_OPEN_ID` | You. Required for Lark. Always in both tiers, and cannot be revoked. |
 | `auth.talk` | `[]`, the owner alone | open_ids | `MT_ALLOW_TALK`, comma-separated | May prompt the agent and read. Grants add people beside it. |
 | `auth.operate` | `[]`, the owner alone | open_ids | `MT_ALLOW_OPERATE`, comma-separated | May also answer approvals and change things. Needs talk tier too. |
 | `auth.chats` | `[]`, any chat | chat_ids | `MT_ALLOW_CHATS`, comma-separated | The chats the bot acts in, direct messages included. |
@@ -845,7 +940,8 @@ File only, and snake_case.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LARK_APP_SECRET` | none | The app secret. Required. In `$MT_HOME/.env` (0600) or the environment; never in the file. |
+| `MT_TELEGRAM_BOT_TOKEN` | none | Bot token required for Telegram. Store in the private gateway environment. |
+| `LARK_APP_SECRET` | none | The app secret. Required for Lark. In `$MT_HOME/.env` (0600) or the environment; never in the file. |
 | `MT_AGENT_ENV_<NAME>` | none | Given to the `agent:` block's agent as `<NAME>`; wins over `passEnv`; masked. |
 | `MT_HOME` | `~/.manus-team` | The gateway's home: the config file, `.env`, database, roles and workflows. Not in the `.env`. |
 | `MT_CONFIG` | `$MT_HOME/config.yaml` | The config file. Named but missing is an error. Not in the `.env`. |

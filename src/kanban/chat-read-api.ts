@@ -19,7 +19,7 @@ interface Deps {
   db: Db;
   service: Pick<KanbanService, 'chatBoard' | 'boardNamed' | 'boards' | 'list' | 'show' | 'workflows' | 'instances' | 'instance' | 'previewWorkflow'>;
   tokens: Pick<ChatReadTokens, 'reader'>;
-  canTalk(sender: Principal): boolean;
+  canTalk(sender: Principal, key: BindingKey): boolean;
   nameOf: NameOf;
 }
 
@@ -83,11 +83,25 @@ export class ChatReadApi {
       // Keep the binding, grant, board selection and item reads on one snapshot.
       return db.transaction(() => {
         const reader = tokens.reader(token);
-        if (reader === undefined || !canTalk(reader.sender)) return DENIED;
+        if (reader === undefined || !canTalk(reader.sender, reader.key)) return DENIED;
         return this.#read(reader.key, reader.sender, verb as Verb, query);
       }).deferred();
     } catch {
       return { ok: false, code: 'unavailable', message: 'The board could not answer the query.' };
+    }
+  }
+
+  /** A direct read command from an admitted chat, with the same projection and
+   * access check as a typed agent turn. No operator or write path. */
+  command(key: BindingKey, sender: Principal, verb: string, args: string[]): Record<string, unknown> {
+    if (!CHAT_READS.includes(verb as Verb)) return BAD;
+    try {
+      const query = parseQuery(verb as Verb, args);
+      if (!query) return BAD;
+      return this.deps.db.transaction(() => this.deps.canTalk(sender, key)
+        ? this.#read(key, sender, verb as Verb, query) : DENIED).deferred();
+    } catch {
+      return BAD;
     }
   }
 

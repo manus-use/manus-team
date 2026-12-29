@@ -425,6 +425,10 @@ export class SessionRegistry {
    * here is something the user has to be told in the chat.
    */
   async attach(key: BindingKey, sessionId: string): Promise<{ ok: true; session: SessionRow } | { ok: false; reason: string }> {
+    // Include revoked bindings. An archived Telegram session still has private history.
+    if (key.channel === 'telegram' || this.#deps.db.prepare(
+      "SELECT 1 FROM channel_bindings WHERE session_id = ? AND channel = 'telegram' LIMIT 1",
+    ).get(sessionId)) return { ok: false, reason: 'Telegram sessions stay in their original chat and topic.' };
     const session = getSession(this.#deps.db, sessionId);
     if (session === undefined) return { ok: false, reason: `No session ${sessionId}.` };
     if (session.state === 'terminated') {
@@ -643,15 +647,17 @@ export class SessionRegistry {
       // flight", which is what it means.
       const detail = notes.length === 0 ? '' : ` (${notes.join('; ')})`;
 
+      const bindings = bindingsForSession(this.#deps.db, session.id);
+      const recovery = bindings.some((b) => b.channel === 'telegram') ? '/new' : '/attach or /new';
       findings.push({
         sessionId: session.id,
         held,
         message: held
-          ? `Session ${session.id} is held: ${notes.join('; ')}. The log shows what happened up to the restart. Inspect it, then /attach or /new.`
+          ? `Session ${session.id} is held: ${notes.join('; ')}. The log shows what happened up to the restart. Inspect it, then ${recovery}.`
           : `Session ${session.id} was interrupted by a restart${detail}. Send a message to continue: it resumes the agent's own session where it can, else replays history from the log.`,
         // Where to say it. A finding nobody is told about is the same as no
         // reconciliation at all: the user sees a session that simply stopped.
-        bindings: bindingsForSession(this.#deps.db, session.id).map((b) => ({
+        bindings: bindings.map((b) => ({
           channel: b.channel,
           appId: b.appId,
           conversationId: b.conversationId,

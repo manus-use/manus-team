@@ -40,7 +40,7 @@ export abstract class ChatTokens {
   /** The hashes of tokens expired, in the order they were. */
   readonly #expired = new Set<string>();
 
-  protected constructor(deps: ChatTokensDeps, private readonly variable: 'MT_WAKE_TOKEN' | 'MT_KANBAN_CHAT_TOKEN') {
+  protected constructor(deps: ChatTokensDeps, private readonly variable: 'MT_WAKE_TOKEN' | 'MT_KANBAN_CHAT_TOKEN', private readonly telegramReads = false) {
     this.db = deps.db;
     this.#worker = deps.worker;
     this.#roles = deps.roles ?? new Map();
@@ -49,12 +49,11 @@ export abstract class ChatTokens {
 
   /**
    * A chat session's environment, asked at each actor build: a new token, scoped
-   * to the place the actor is built for, its predecessor expired. None for a
-   * session bound anywhere but the Lark channel: a board run's is on `kanban`, a
-   * fire's on `cron`.
+   * to the place the actor is built for, its predecessor expired. Only chat channels
+   * can receive these. Telegram can opt in to reads only.
    */
   envFor(sessionId: string, key: BindingKey): Readonly<Record<string, string>> | undefined {
-    if (key.channel !== 'lark') return undefined;
+    if (key.channel !== 'lark' && !(this.telegramReads && key.channel === 'telegram' && this.variable === 'MT_KANBAN_CHAT_TOKEN')) return undefined;
     const previous = this.#newest.get(sessionId);
     if (previous !== undefined) this.#expire(previous);
     const token = mintToken();

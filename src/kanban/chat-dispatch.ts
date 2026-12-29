@@ -134,7 +134,7 @@ export class ChatDispatchApi {
       result = txImmediate(db, () => {
         const r = tokens.reader(token);
         const grant = r?.dispatch;
-        if (!r || !grant || !r.sender.unionId || r.turnId !== q.turn ||
+        if (!r || r.key.channel !== 'lark' || !grant || !r.sender.unionId || r.turnId !== q.turn ||
             this.#role(r.sessionId, r.sender) !== grant.role) return DENIED;
         if (service.chatBoard(r.key).name !== grant.board) return deny('board_changed', 'The chat moved. Review the destination in a new turn.');
         const cached = this.#receipts.get(grant)?.get(key);

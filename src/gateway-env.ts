@@ -53,7 +53,7 @@ const ACCEPTED: ReadonlySet<string> = new Set(GATEWAY_ENV_NAMES.filter((name) =>
  * in every line that names them, and stop a gate naming the workspace.
  */
 export function isSecretName(name: string): boolean {
-  return name === 'LARK_APP_SECRET' || (name.startsWith(AGENT_ENV_PREFIX) && name.length > AGENT_ENV_PREFIX.length);
+  return name === 'LARK_APP_SECRET' || name === 'MT_TELEGRAM_BOT_TOKEN' || (name.startsWith(AGENT_ENV_PREFIX) && name.length > AGENT_ENV_PREFIX.length);
 }
 
 /** Where the gateway's .env is: `$MT_HOME/.env`. */

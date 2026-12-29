@@ -219,7 +219,7 @@ export class SessionActor {
     this.#driver = deps.driver;
     this.#channel = deps.channel;
     this.#key = deps.key;
-    this.#chat = deps.key.channel === 'lark' ? new ChatQueue() : undefined;
+    this.#chat = (deps.key.channel === 'lark' || deps.key.channel === 'telegram') ? new ChatQueue() : undefined;
     this.#cwd = deps.cwd;
     this.#env = deps.env;
     this.#args = deps.args;

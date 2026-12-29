@@ -135,6 +135,17 @@ export function codexSettings(
   return { codexMode: selected };
 }
 
+export interface TelegramConfig {
+  token: string;
+  botId: string;
+  owner: string;
+  talk: readonly string[];
+  operate: readonly string[];
+  groups: readonly string[];
+  directMessages: boolean;
+  kanban: 'off' | 'read';
+}
+
 export interface GatewayConfig {
   /** SQLite path. Its directory holds the WAL, so it must be writable. */
   dbPath: string;
@@ -146,7 +157,9 @@ export interface GatewayConfig {
   /** The directory the config, database, downloads and roles live under. */
   home: string;
 
+  telegram?: TelegramConfig;
   lark: {
+    enabled?: boolean;
     appId: string;
     appSecret: string;
     domain?: string;
@@ -508,7 +521,10 @@ export function loadConfig(
   const located = locate(env, readFile);
   const { file } = located;
 
-  const ownerOpenId = ownerOf(env, file) ?? fail('an owner is required: set auth.owner in the config file, or MT_OWNER_OPEN_ID');
+  const lark = file.lark.enabled;
+  const telegram = file.telegram ? telegramSettings(file.telegram, env) : undefined;
+  if (!lark && !telegram) fail('Enable at least one channel with lark.enabled or telegram.enabled');
+  const ownerOpenId = !lark ? '' : ownerOf(env, file) ?? fail('an owner is required: set auth.owner in the config file, or MT_OWNER_OPEN_ID');
   const team = teamSettingsFrom(env, located);
 
   const { maxLiveSessions, liveName, maxRunning, maxRunningFrom } = runningLimits(env, file);
@@ -530,7 +546,9 @@ export function loadConfig(
     configPath: team.configPath,
     home: team.home,
 
-    lark: {
+    ...(telegram ? { telegram } : {}),
+    // An empty account is reserved for local workers without Lark.
+    lark: !lark ? { enabled: false, appId: '', appSecret: '' } : {
       appId:
         envString(env, 'LARK_APP_ID') ??
         file.lark.appId ??
@@ -543,7 +561,10 @@ export function loadConfig(
       ...domainOf(envString(env, 'LARK_DOMAIN') ?? file.lark.domain),
     },
 
-    auth: {
+    auth: !lark ? {
+      ownerOpenId: '', allowTalk: [], allowOperate: [], allowChats: [],
+      allowDirectMessages: false, allowMentionAll: false, from: listSources(env),
+    } : {
       ownerOpenId,
       // The owner is always included. An allowlist that excludes the owner locks
       // out the only person who can fix it, and it is not editable from chat.
@@ -614,7 +635,16 @@ function locate(env: Env, readFile: FileReader): Located {
   return { home, path, text, file };
 }
 
-/** The owner, `MT_OWNER_OPEN_ID` else `auth.owner`: `loadConfig`'s, and the terminal's talk check's. */
+/** The channel credentials needed by the service, independent of the operator's shell. */
+export function channelSecrets(env: Env): string[] {
+  const { file } = locate(env, readIfPresent);
+  return [
+    ...(file.lark.enabled ? ['LARK_APP_SECRET'] : []),
+    ...(file.telegram ? ['MT_TELEGRAM_BOT_TOKEN'] : []),
+  ];
+}
+
+/** The owner, `MT_OWNER_OPEN_ID` else `auth.owner`. */
 function ownerOf(env: Env, file: FileConfig): string | undefined {
   return envString(env, 'MT_OWNER_OPEN_ID') ?? file.auth.owner;
 }
@@ -698,8 +728,8 @@ function teamSettingsFrom(env: Env, { home, path, text, file }: Located, opts: L
     ...(maxRunningFrom === undefined ? {} : { maxRunningFrom }),
     ...(file.kanban.maxRunningPerRole === undefined ? {} : { maxRunningPerRole: file.kanban.maxRunningPerRole }),
   };
-  const appId = envString(env, 'LARK_APP_ID') ?? file.lark.appId;
-  const owner = ownerOf(env, file);
+  const appId = file.lark.enabled ? envString(env, 'LARK_APP_ID') ?? file.lark.appId : undefined;
+  const owner = file.lark.enabled ? ownerOf(env, file) : undefined;
   const perRole = limits.maxRunningPerRole;
   if (perRole !== undefined && perRole > maxRunning) {
     // As a board's own max_running is held inside the gateway's (spec §16.6).
@@ -882,6 +912,7 @@ export const GATEWAY_ENV_NAMES = [
   ...AGENT_OVERRIDES,
   'LARK_APP_ID',
   'LARK_APP_SECRET',
+  'MT_TELEGRAM_BOT_TOKEN',
   'LARK_DOMAIN',
 ] as const;
 
@@ -949,6 +980,7 @@ function agentEnv(env: Env, passEnv: readonly string[]): Record<string, string> 
     if (!key.startsWith(AGENT_ENV_PREFIX) || value === undefined) continue;
     const name = key.slice(AGENT_ENV_PREFIX.length);
     if (name === '') continue;
+    if (name === 'MT_TELEGRAM_BOT_TOKEN') fail('MT_TELEGRAM_BOT_TOKEN belongs to the gateway');
     out[name] = value;
   }
 
@@ -959,6 +991,29 @@ function agentEnv(env: Env, passEnv: readonly string[]): Record<string, string> 
 // The file
 // ---------------------------------------------------------------------------
 
+function telegramId(value: unknown, name: string): string {
+  const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  if (!(name === 'groups' ? /^-[1-9]\d*$/ : /^[1-9]\d*$/).test(id) || !Number.isSafeInteger(Number(id))) {
+    fail('telegram.' + name + ' requires ' + (name === 'groups' ? 'negative group IDs' : 'positive numeric user IDs'));
+  }
+  return id;
+}
+
+function telegramIds(value: unknown, name: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return fail('telegram.' + name + ' must be a list');
+  return unique(value.map((v) => telegramId(v, name)));
+}
+
+function telegramSettings(settings: NonNullable<FileConfig['telegram']>, env: Env): TelegramConfig {
+  const token = envString(env, 'MT_TELEGRAM_BOT_TOKEN');
+  if (!token || !/^[1-9]\d*:[A-Za-z0-9_-]{20,}$/.test(token)) {
+    return fail('Set a valid MT_TELEGRAM_BOT_TOKEN in the gateway environment or its private .env');
+  }
+  const botId = telegramId(token.split(':')[0], 'botId');
+  return { ...settings, botId, token };
+}
+
 interface FileConfig {
   workspace: string | undefined;
   workspaces: Record<string, string>;
@@ -966,7 +1021,8 @@ interface FileConfig {
   db: string | undefined;
   downloads: string | undefined;
   maxLiveSessions: number | undefined;
-  lark: { appId: string | undefined; domain: string | undefined };
+  lark: { enabled: boolean; appId: string | undefined; domain: string | undefined };
+  telegram?: Omit<TelegramConfig, 'token' | 'botId'>;
   auth: {
     owner: string | undefined;
     talk: readonly string[];
@@ -998,7 +1054,7 @@ function emptyFile(): FileConfig {
     db: undefined,
     downloads: undefined,
     maxLiveSessions: undefined,
-    lark: { appId: undefined, domain: undefined },
+    lark: { enabled: true, appId: undefined, domain: undefined },
     auth: {
       owner: undefined,
       talk: [],
@@ -1058,12 +1114,15 @@ function parseFile(path: string, text: string): FileConfig {
     'downloads',
     'maxLiveSessions',
     'lark',
+    'telegram',
     'auth',
     'agent',
     'kanban',
     'cron',
   ]);
-  reject(path, 'lark', larkRaw, ['appId', 'domain']);
+  reject(path, 'lark', larkRaw, ['enabled', 'appId', 'domain']);
+  const telegram = subsection(path, root, 'telegram');
+  reject(path, 'telegram', telegram, ['enabled', 'owner', 'talk', 'operate', 'groups', 'directMessages', 'kanban']);
   reject(path, 'auth', authRaw, [
     'owner',
     'talk',
@@ -1100,9 +1159,23 @@ function parseFile(path: string, text: string): FileConfig {
   out.maxLiveSessions = positiveInt(path, 'maxLiveSessions', root['maxLiveSessions']);
 
   out.lark = {
+    enabled: bool(path, 'lark.enabled', larkRaw['enabled']) ?? true,
     appId: str(path, 'lark.appId', larkRaw['appId']),
     domain: str(path, 'lark.domain', larkRaw['domain']),
   };
+
+  if (bool(path, 'telegram.enabled', telegram['enabled'])) {
+    const owner = telegramId(telegram['owner'], 'owner');
+    const talk = unique([owner, ...telegramIds(telegram['talk'], 'talk')]);
+    const operate = unique([owner, ...telegramIds(telegram['operate'], 'operate')]);
+    if (operate.some((id) => !talk.includes(id))) fail('Every telegram.operate user must also be in telegram.talk');
+    const kanban = telegram['kanban'] ?? 'off';
+    if (kanban !== 'off' && kanban !== 'read') fail('telegram.kanban must be off or read');
+    const groups = telegramIds(telegram['groups'], 'groups');
+    const directMessages = bool(path, 'telegram.directMessages', telegram['directMessages']) ?? true;
+    if (!directMessages && groups.length === 0) fail('Enable telegram.directMessages or list telegram.groups');
+    out.telegram = { owner, talk, operate, groups, directMessages, kanban };
+  }
 
   out.auth = {
     owner: str(path, 'auth.owner', authRaw['owner']),

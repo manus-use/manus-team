@@ -195,6 +195,25 @@ async function runPrompt(id, params) {
 
   pendingPrompt = id;
 
+  if (MODE === 'chat-grants') {
+    const { createConnection } = await import('node:net');
+    const token = process.env.MT_KANBAN_CHAT_TOKEN;
+    const ask = (request) => new Promise((resolve, reject) => {
+      const peer = createConnection(process.env.MT_KANBAN_SOCKET);
+      let answer = '';
+      peer.on('connect', () => peer.write(JSON.stringify({ token, ...request }) + '\n'));
+      peer.setEncoding('utf8').on('data', (chunk) => answer += chunk);
+      peer.on('error', reject);
+      peer.on('end', () => resolve(JSON.parse(answer).ok));
+    });
+    record({
+      method: 'agent-grants', channel: process.env.MT_CHAT_CHANNEL, hasBotSecret: !!process.env.MT_TELEGRAM_BOT_TOKEN,
+      cron: !!process.env.MT_CRON_TOKEN, wake: !!process.env.MT_WAKE_TOKEN,
+      read: !!token && await ask({ chat_read: 'board list', args: [] }),
+      dispatch: !!token && await ask({ chat_dispatch: 'workflow start', args: ['test', '--turn', 'fake'] }),
+    });
+  }
+
   if (MODE === 'stray') {
     notify('session/update', {
       sessionId: 'sess_other',

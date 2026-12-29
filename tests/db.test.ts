@@ -138,6 +138,12 @@ describe('seen_messages', () => {
     expect(claimMessage(h.db, 'om_1', 'oc_chat', NOW)).toBe(false);
   });
 
+  it('retains Telegram claims across the full 24-hour update window', () => {
+    claimMessage(h.db, 'telegram:1:2:3', '2', NOW);
+    expect(sweepSeen(h.db, NOW + 24 * 60 * 60 * 1000)).toBe(0);
+    expect(sweepSeen(h.db, NOW + 27 * 60 * 60 * 1000)).toBe(1);
+  });
+
   it('sweeps only past the TTL, which must outlive the whole re-push ladder', () => {
     claimMessage(h.db, 'om_old', 'oc_chat', NOW);
     expect(sweepSeen(h.db, NOW + 7 * 60 * 60 * 1000)).toBe(0);

@@ -5,6 +5,7 @@ import { parse, refuse, UsageError } from './args.js';
 import { jsonLine } from './operator.js';
 import { LIST_FILTERS } from '../kanban/chat-parse.js';
 import { gateAdd, gateList, gateRemove, hasBoardRun, inAgentRun, inAgentSession, inKanbanAgent, runShellRefusal } from './gate.js';
+import { CHAT_CHANNEL } from '../kanban/gates.js';
 import { AGENT_COMMANDS } from '../kanban/worker.js';
 import { hookRelay, kanbanCommand, NOT_IN_A_RUN } from './kanban.js';
 import { operatorCommand, TASK_COMMANDS } from './operator.js';
@@ -278,6 +279,11 @@ export async function runMt(argv: readonly string[], io: MtIo): Promise<number> 
     if (group === 'help' || group === '--help' || group === '-h') {
       io.out(USAGE);
       return 0;
+    }
+    // A Telegram turn deliberately has no cron token. Do not mistake that
+    // for an operator shell or load the gateway's private environment.
+    if (io.env[CHAT_CHANNEL] === 'telegram' && group !== 'kanban') {
+      return refuse(io, 'Only scoped Kanban queries are available to Telegram agents.');
     }
     if (group === 'role' && command === 'list') {
       expectNothing(parse(rest, {}).positionals, 'role list');
