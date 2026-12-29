@@ -9,13 +9,14 @@ const READ_HELP = [
   'Add --board NAME to choose a board for a query.',
 ].join(' ');
 
-export function telegramHelp(reads: boolean, cron = false): string {
+export function telegramHelp(reads: boolean, cron = false, dispatch = false): string {
   return [
     'Manus Team', 'Send a question here. In groups use /status@BotName, @BotName followed by text, or reply to the bot.',
     '/status for progress and queue position', '/sessions for this chat', '/roles for available roles',
     '/stop to cancel the running turn and /new to start over (operators)',
     ...(reads ? [READ_HELP] : []),
-    ...(cron ? ['Owner in private chat only · /cron list or /cron status JOB_ID'] : []),
+    ...(cron ? ['Owner in private chat only · /cron list, /cron show JOB_ID or /cron status'] : []),
+    ...(cron && dispatch ? ['Owner in private chat only · /cron add, run, pause or resume. See /cron help.'] : []),
   ].join('\n');
 }
 

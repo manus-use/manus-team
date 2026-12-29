@@ -664,8 +664,9 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
   let telegramCron: TelegramCron | undefined;
   if (config.cron.enabled) {
     const cronService = new CronService({ db, roles: team.roles, workspaces: new Set(team.workspaces.keys()), zone });
-    if (telegram && config.telegram?.cron === 'owner-read' && config.telegram.directMessages) {
-      telegramCron = new TelegramCron(cronService, telegram.appId, config.telegram.owner);
+    if (telegram && config.telegram?.directMessages && config.telegram.cron !== 'off') {
+      telegramCron = new TelegramCron(cronService, telegram.appId, config.telegram.owner,
+        config.telegram.cron, () => scheduler?.tick());
     }
     tokens = new CronTokens({
       db, worker: access, roles: team.roles,
@@ -675,7 +676,8 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
       db,
       service: cronService,
       sessions: registry,
-      channels: larkChannels,
+      channels: chatChannels,
+      ...(telegramCron && { telegramDelivery: telegramCron.canDeliver.bind(telegramCron) }),
       appId: config.lark.appId,
       settings: config.cron,
       note,
@@ -699,7 +701,7 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     const s = scheduler;
     cronApi = new CronApi({
       db, service: cronService, tokens, appId: config.lark.appId, changed: () => s.tick(),
-      ...(telegramCron && { telegramRead: telegramCron.query.bind(telegramCron) }),
+      ...(telegramCron && { telegramCommand: telegramCron.agent.bind(telegramCron) }),
     });
     cronChat = new CronChat({ db, service: cronService, hasTier: (principal, tier) => authorizer.hasTier(principal, tier), changed: () => s.tick(), people });
   }
@@ -824,14 +826,14 @@ export async function createGateway(config: GatewayConfig, team: Team, startup: 
     db, adapter: telegram, auth: telegramAuth, note,
     router: new Router({
       db, registry, channel: telegram, channelId: telegram.id, appId: telegram.appId, authorizer: telegramAuth,
-      helpText: telegramHelp(telegramReads, !!telegramCron),
+      helpText: telegramHelp(telegramReads, !!telegramCron, config.telegram?.cron === 'dispatch'),
       roles: () => rolesReply(db, team.roles, config.kanban),
       kanban: telegramBoard(telegramReads ? readApi : undefined),
       ...(telegramReads && readTokens ? { boardReads: readTokens } : {}),
       ...(telegramCron && tokens && { cronTurns: tokens }),
       cron: telegramCron ?? { run: async () => config.cron.enabled
-        ? 'Cron commands are unavailable on Telegram. The gateway setting telegram.cron must be owner-read to check status in the owner’s private chat.'
-        : 'The gateway scheduler is disabled. Cron status requires cron.enabled and telegram.cron.' },
+        ? 'Cron commands are unavailable on Telegram. Set telegram.cron.permission to read for the owner’s private chat.'
+        : 'The gateway scheduler is disabled. Cron access requires cron.enabled and telegram.cron.permission.' },
       note,
     }),
   });

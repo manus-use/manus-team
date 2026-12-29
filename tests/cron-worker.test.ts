@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { bindSession } from '../src/db/bindings.js';
 import { TelegramCron } from '../src/channel/telegram/cron.js';
-import { getJob, skipFire, startFire, type JobRow } from '../src/db/cron.js';
+import { endFire, getJob, skipFire, startFire, type JobRow } from '../src/db/cron.js';
 import { createSession } from '../src/db/sessions.js';
 import { createTurn, setTurnState } from '../src/db/turns.js';
 import { CronService } from '../src/cron/service.js';
@@ -11,7 +11,7 @@ import { KanbanService } from '../src/kanban/service.js';
 import { SocketHandler } from '../src/kanban/socket.js';
 import { hashToken, mintToken } from '../src/kanban/token.js';
 import { WorkerApi } from '../src/kanban/worker.js';
-import { clearSecrets } from '../src/secrets.js';
+import { addSecrets, clearSecrets } from '../src/secrets.js';
 import type { BindingKey } from '../src/types.js';
 import { NOW } from './helpers/cron.js';
 import { ManualClock, testDb, type TestDb } from './helpers/db.js';
@@ -114,19 +114,83 @@ describe('Telegram owner cron status', () => {
   const owner = { channel: 'telegram', appId: 'telegram:10', conversationId: '7', threadId: '' };
   let view: TelegramCron;
   let changes: number;
-  beforeEach(() => {
+  function configure(permission: 'read' | 'dispatch') {
     changes = 0;
-    view = new TelegramCron(service, owner.appId, owner.conversationId);
+    view = new TelegramCron(service, owner.appId, owner.conversationId, permission, () => changes++);
     tokens = new CronTokens({ db: h.db, telegramReads: (key) => view.allows(key) });
     api = new CronApi({ db: h.db, service, tokens, appId: 'cli_app', changed: () => { changes++; },
-      telegramRead: (key, command, input) => view.query(key, command, input) });
-  });
+      telegramCommand: view.agent.bind(view) });
+  }
+  beforeEach(() => configure('read'));
   function job() {
     const r = service.add({ schedule: 'every 1h', role: 'worker', prompt: 'private text', delivery: null,
       createdBy: 'session:s_chat', createdVia: {} });
     if (!r.ok) throw new Error(r.message);
     return r.job;
   }
+
+  it('reads full job details and history with known secrets masked, including jobs delivering to Lark', async () => {
+    const secret = 'known-token-fixture';
+    const token = chatTurn(true, 's_chat', 'default', owner);
+    const r = service.add({ schedule: 'every 1h', role: 'worker', prompt: 'review ' + secret, name: 'daily ' + secret,
+      script: 'echo ' + secret, delivery: { channel: 'lark', account: 'cli_app', chat: 'oc_owner', thread: '', root: null },
+      createdBy: 'operator:alice', createdVia: {} });
+    if (!r.ok) throw new Error(r.message);
+    const { jobId, schedule, tz, nextRunAt } = r.job;
+    let slot = nextRunAt!;
+    for (let i = 0; i < 6; i++) {
+      const next = slot + 3_600_000;
+      const f = startFire(h.db, { jobId, schedule, tz, slot, trigger: 'schedule', scheduledAt: slot, next, maxRunning: 2 }, slot);
+      if (!f.ok) throw new Error(f.message);
+      endFire(h.db, { fireId: f.fire.fireId, outcome: 'posted', message: false, result: 'result ' + secret,
+        error: 'detail ' + secret }, slot + 10);
+      slot = next;
+    }
+    addSecrets([secret]);
+    const query = (offset: number) => api.handle({ cron: 'show', token, input: { job_id: jobId, offset } });
+    const info = await query(0);
+    expect(info).toMatchObject({ job: { role: 'worker', name: 'daily ••••', script: 'echo ••••', prompt: 'review ••••',
+      delivery: { channel: 'lark' } }, total_fires: 6, next_offset: 5 });
+    expect(JSON.stringify(info)).not.toContain(secret);
+    expect(await query(5)).toMatchObject({ next_offset: null, fires: [{ result: 'result ••••', error: 'detail ••••' }] });
+    expect(await api.handle({ cron: 'run', token, input: { job_id: jobId, turn: 't_1' } })).toMatchObject({ ok: false });
+    expect(changes).toBe(0);
+  });
+
+  it('enforces turn-bound dispatch, role and field restrictions and server-side retry receipts', async () => {
+    configure('dispatch');
+    const token = chatTurn(true, 's_chat', 'default', owner);
+    const call = (cron: string, input: object) => api.handle({ cron, token, input });
+    const create = { schedule: 'every 1h', role: 'worker', prompt: 'scan', turn: 't_1' };
+    for (const extra of [{ turn: 't_old' }, { script: 'echo' }, { workspace: 'other' }, { role: 'careful' },
+      { chat: 'oc_chat' }, { delivery: null }, { key: '' }, { created_by: 'lark:user' }]) {
+      expect(await call('add', { ...create, ...extra })).toMatchObject({ ok: false });
+    }
+    const result = await call('add', create);
+    if (!result.ok) throw new Error(result.message);
+    expect(await call('add', create)).toMatchObject({ existing: true, job_id: result.job_id });
+    expect(await call('add', { ...create, prompt: 'different' })).toMatchObject({ code: 'key_conflict' });
+    expect(await call('add', { ...create, key: 'second' })).toMatchObject({ ok: true, existing: false });
+    expect(service.list()).toHaveLength(2);
+    const unattended = tokens.mintFire(7, String(result.job_id));
+    expect(await api.handle({ cron: 'list', token: unattended, input: {} })).toMatchObject({ ok: true, jobs: [] });
+    const action = { turn: 't_1', job_id: result.job_id };
+    for (const command of ['edit', 'remove', 'delete']) expect(await call(command, action)).toMatchObject({ ok: false });
+    expect(await call('run', { ...action, script: 'echo' })).toMatchObject({ ok: false });
+    expect(await call('run', action)).toMatchObject({ ok: true, run_requested: true });
+    expect(await call('run', action)).toMatchObject({ ok: true, existing: true });
+    expect(changes).toBe(3);
+    setTurnState(h.db, 's_chat', 't_1', 'completed');
+    createTurn(h.db, { sessionId: 's_chat', turnId: 't_2', generation: 0, idempotencyKey: 'k2' }, NOW);
+    setTurnState(h.db, 's_chat', 't_2', 'running');
+    tokens.turnSubmitted('s_chat', 'k2', true);
+    expect(await call('pause', action)).toMatchObject({ ok: false, code: 'unauthorized' });
+    expect(await call('pause', { ...action, turn: 't_2' })).toMatchObject({ ok: true, state: 'paused' });
+    const d = service.list()[0]!.delivery!;
+    expect(view.canDeliver(d)).toBe(true);
+    expect(view.canDeliver({ ...d, chat: '8' })).toBe(false);
+    expect(view.canDeliver({ ...d, account: 'telegram:99' })).toBe(false);
+  });
 
   it('requires the right channel, bot, owner, active turn and newest token', async () => {
     for (const key of [KEY, { ...owner, appId: 'telegram:99' }, { ...owner, conversationId: '-7' },
@@ -159,7 +223,7 @@ describe('Telegram owner cron status', () => {
     expect(changes).toBe(0);
   });
 
-  it('distinguishes live work from a later skipped slot without returning free text or firing the scheduler', async () => {
+  it('distinguishes live work from a later skipped slot without exposing run output in listings', async () => {
     const token = chatTurn(true, 's_chat', 'default', owner);
     const { jobId, schedule, tz, nextRunAt } = job();
     const slot = nextRunAt!;
@@ -168,10 +232,10 @@ describe('Telegram owner cron status', () => {
     expect(startFire(h.db, { ...expected, slot, scheduledAt: slot, next, maxRunning: 2 }, slot).ok).toBe(true);
     expect(skipFire(h.db, { ...expected, slot: next, scheduledAt: next, next: next + 3_600_000,
       outcome: 'skipped_running', error: 'private error' }, next).ok).toBe(true);
-    const result = await api.handle({ cron: 'show', token, input: { job_id: jobId } });
+    const result = await api.handle({ cron: 'status', token, input: { job_id: jobId } });
     expect(result).toMatchObject({ ok: true, jobs: [{ job_id: jobId, running: true, state: 'active',
       latest_outcome: 'skipped_running', started_at: expect.any(String), next_run_at: expect.any(String) }] });
-    expect(JSON.stringify(result)).not.toMatch(/private|session|name|result|error|script|role|workspace|delivery/);
+    expect(JSON.stringify(result)).not.toMatch(/private error|session|result|error|script|delivery/);
     expect(changes).toBe(0);
   });
 
@@ -181,12 +245,12 @@ describe('Telegram owner cron status', () => {
     expect(service.pause(first!.jobId).ok).toBe(true);
     expect(service.run(second!.jobId).ok).toBe(true);
     expect(service.remove(third!.jobId).ok).toBe(true);
-    expect(view.query(owner, 'show', { job_id: first!.jobId })).toMatchObject({ jobs: [{ state: 'paused', next_run_at: null }] });
+    expect(view.query(owner, 'show', { job_id: first!.jobId })).toMatchObject({ job: { state: 'paused', next_run_at: null } });
     expect(view.query(owner, 'status', { job_id: second!.jobId })).toMatchObject({ jobs: [{ running: false, run_requested_at: expect.any(String) }] });
     expect(view.query(owner, 'status', { job_id: third!.jobId })).toEqual(view.query(owner, 'status', { job_id: 'c_missing' }));
     expect(view.query(owner, 'status', {})).toMatchObject({ next_offset: 10 });
     const last = view.query(owner, 'list', { offset: 10 });
-    expect(last.ok && last.jobs.length).toBe(1);
+    expect(last.ok && 'jobs' in last && last.jobs.length).toBe(1);
     expect(last).toMatchObject({ next_offset: null });
   });
 });

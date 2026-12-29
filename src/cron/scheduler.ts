@@ -104,7 +104,8 @@ export interface CronSchedulerDeps {
   db: Db;
   service: CronService;
   sessions: SessionRegistry;
-  /** By a delivery's channel id: `lark` to the Lark adapter. */
+  /** Telegram delivery must still belong to the configured bot and owner. */
+  telegramDelivery?: (delivery: NonNullable<JobRow['delivery']>) => boolean;
   channels: ReadonlyMap<string, Channel>;
   appId: string;
   settings: CronSettings;
@@ -521,7 +522,8 @@ export class CronScheduler {
     if (fire === undefined || fire.delivery !== 'pending') return;
     const job = getJob(this.#deps.db, fire.jobId);
     const delivery = job?.delivery ?? null;
-    const channel = delivery === null ? undefined : this.#deps.channels.get(delivery.channel);
+    const channel = delivery === null || (delivery.channel === 'telegram' && !this.#deps.telegramDelivery?.(delivery))
+      ? undefined : this.#deps.channels.get(delivery.channel);
     const parts = job === undefined ? [] : this.#messages(job, fire);
     if (job === undefined || delivery === null || channel === undefined || parts.length === 0) {
       markDelivered(this.#deps.db, fireId, 'failed');

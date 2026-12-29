@@ -10,7 +10,7 @@ const tool = {
   name: 'mt_agent',
   description: 'Run an authorized mt kanban or mt cron command. Supply words after mt and optionally the JSON object for stdin.' +
     (process.env[CHAT_CHANNEL] !== 'telegram' ? '' : process.env.MT_CRON_TOKEN
-      ? ' Telegram cron is read-only. Use ["cron","list"] or ["cron","status","c_ID"] for gateway jobs. Names are private.'
+      ? ' Use ["cron","list"], ["cron","status"] or ["cron","show","c_ID"] for gateway jobs. Only with a current gateway dispatch hint, use cron add, run, pause or resume with --turn.'
       : ' Cron is unavailable in this chat, including lookups by ID.'),
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['argv'],

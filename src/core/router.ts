@@ -115,7 +115,10 @@ export interface RouterDeps {
    */
   cronTurns?: { turnSubmitted(sessionId: string, idempotencyKey: string, operate: boolean): void };
   /** `/cron` (the cron spec, §6.1); absent when `cron.enabled` is off, and `/cron` says so. `CronChat`. */
-  cron?: { run(arg: string, message: InboundMessage, key: BindingKey): Promise<string> };
+  cron?: {
+    run(arg: string, message: InboundMessage, key: BindingKey): Promise<string>;
+    hint?(message: InboundMessage, key: BindingKey): ((turnId: string) => string) | undefined;
+  };
   /**
    * `/auth` (tier grants spec §6.1): always on, as the tiers are the gateway's.
    * Its grants and revokes check their own tier, through the same authorizer.
@@ -272,13 +275,14 @@ export class Router {
       const reads = this.#deps.boardReads;
       const dispatch = this.#deps.boardDispatch;
       const grant = dispatch?.offer(session.id, key, message);
+      const hint = dispatch && grant ? (id: string) => dispatch.hint(id, grant) : this.#deps.cron?.hint?.(message, key);
       let retire: (() => void) | undefined;
       queued = actor.submit({
         chatBinding: key,
         messageId: message.messageId,
         appId: message.appId,
         input: { text: message.text, paths: pathsOf(message) },
-        ...(dispatch && grant ? { turnHint: (id: string) => dispatch.hint(id, grant) } : {}),
+        ...(hint ? { turnHint: hint } : {}),
         ...(reads === undefined ? {} : {
           onPrompted: () => {
             retire = reads.begin(session.id, turnIdempotencyKey(message.appId, message.messageId), key, message.sender, grant);

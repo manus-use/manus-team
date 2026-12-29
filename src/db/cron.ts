@@ -260,11 +260,13 @@ export function listJobs(db: Db, chat?: CronChat): JobRow[] {
   return rows.map(decodeJob);
 }
 
-/** A read-only, gateway-wide schedule view. Names can contain prompt text.
- * Read only the public schedule and run fields, in one database snapshot.
+/** Owner schedule summaries, including names, from one database snapshot.
  * A newer skipped slot can coexist with an older fire still running. */
 export interface CronStatus {
   job_id: string;
+  name: string;
+  role: string;
+  workspace: string;
   state: CronState;
   schedule: string;
   tz: string;
@@ -277,7 +279,7 @@ export interface CronStatus {
 
 export function cronStatusPage(db: Db, jobId: string | undefined, offset: number, limit: number): CronStatus[] {
   return db.prepare<[string | null, string | null, number, number], CronStatus>(
-    `SELECT j.job_id, j.state, j.schedule, j.tz, j.next_run_at, j.run_requested_at, live.started_at,
+    `SELECT j.job_id, j.name, j.role, j.workspace, j.state, j.schedule, j.tz, j.next_run_at, j.run_requested_at, live.started_at,
             last.outcome AS latest_outcome, last.ended_at AS latest_ended_at
        FROM cron_jobs j
        LEFT JOIN cron_fires live ON live.job_id = j.job_id AND live.started_at IS NOT NULL AND live.ended_at IS NULL

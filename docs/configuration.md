@@ -146,7 +146,8 @@ telegram:
   # operate: ["234567890"]
   # groups: ["-1001234567890"]
   # kanban: read
-  # cron: owner-read
+  # cron:
+  #   permission: read
 workspace: /home/mt/project
 agent:
   driver: acp
@@ -197,7 +198,7 @@ Each forum topic has its own queue and history. Ordinary replies share the chat.
 Use `/status`, `/sessions` and `/roles`. Operators can use `/stop`, `/new`
 and answer approval buttons in the original chat and topic. Telegram does
 not support `/attach`, files, forwarded prompts, channel posts, Lark grants,
-cron controls, or proactive board delivery.
+or proactive board delivery.
 
 To allow cross-board reads, set both `kanban.enabled: true` and
 `telegram.kanban: read`. Try `/kanban workflow instances --board vi`,
@@ -208,39 +209,55 @@ See the [design and reviews](specs/2026-12-29-telegram-channel-design.md).
 
 #### Telegram cron status
 
-If the gateway already runs cron jobs, add `cron: owner-read` to its existing
-`telegram` section, keep the current owner and restart the gateway. This works
-with Kanban on or off. A Telegram-only gateway can also see jobs left by Lark.
+In the gateway's `config.yaml`, keep your existing Telegram owner and set
+`telegram.cron.permission`. Replace any old scalar value for `telegram.cron`
+with a mapping before upgrading. Restart after a change.
 
 ```yaml
 telegram:
   enabled: true
   owner: "123456789"
-  cron: owner-read
+  cron:
+    permission: read
 ```
 
-The separate top-level `cron.enabled` setting controls the scheduler. When
-it is off, Telegram reports that the scheduler is disabled and the agent
-receives no cron token. Turning the scheduler on can run existing jobs.
+The separate top-level `cron.enabled` switch runs the scheduler. With it off,
+the agent receives no cron token. Enabling it can run existing schedules.
+Direct messages must be enabled. Only the configured owner's private chat
+has access, even if another person has operator permission. Kanban and Lark
+can both be off.
 
-In a private chat with the bot, the configured owner can ask “Which jobs are
-running and when do they run next?” or use these commands.
+| Permission | Owner’s private chat and its agent |
+|---|---|
+| `off` or omitted | No access. |
+| `read` | List all non-removed jobs across the gateway, including Lark jobs. See schedules, roles, prompts, scripts, destinations, history, results and errors. |
+| `dispatch` | All reads plus creating schedules, requesting runs, pausing and resuming. |
+
+Job details may contain private information. The gateway masks registered secrets.
+Other sensitive text can reach the owner and their agent. Only enable access for
+an owner trusted with the entire gateway.
 
 | Command | Result |
 |---|---|
-| `/cron list` or `/cron status` | Ten jobs per page. Follow the returned command, such as `/cron list 10`, for the next page. |
-| `/cron status c_…` or `/cron show c_…` | The job with the given ID. Use an ID from the list. |
+| `/cron list` or `/cron status` | Ten jobs per page. Follow the returned command for more. |
+| `/cron status JOB_ID` | Schedule, next run and current activity. An active schedule can be idle. |
+| `/cron show JOB_ID` | Details and retained run history. Follow the page link for long answers. |
+| `/cron add "every day 09:00" worker Check the queue` | Create a schedule. Optional `name:` and `tz:` go on separate lines. |
+| `/cron run JOB_ID` | Request a run. The scheduler performs it asynchronously. |
+| `/cron pause JOB_ID` or `/cron resume JOB_ID` | Pause future runs or restart the schedule. |
 
-The scope includes all gateway jobs except removed jobs, including Lark jobs
-and jobs without a chat destination. It exposes the job ID, schedule, time zone,
-state, next run, current or pending run and latest outcome with its timestamp.
-`active` means scheduled. `running` means a run is in progress. Job names can
-contain prompt text, so the list omits names along with prompts, scripts,
-results, errors, owners and destinations. Lookups by name are unavailable.
+The last three rows require `dispatch`. New jobs must use an existing unsupervised
+role and report to the owner's originating DM. Existing jobs retain their roles,
+scripts and destinations. Check the destination before requesting a run. Even a
+paused job can be run manually. Telegram cannot edit or remove jobs, supply scripts,
+or override workspaces or destinations.
 
-The owner’s agent uses `mt cron list`, `mt cron list --offset 10` or
-`mt cron status JOB_ID` through its scoped tool. Both interfaces are read-only.
-Groups and other users, including operators, have no access even with a job ID.
+The owner can also ask “Why did the last scheduled report fail?” The agent uses
+`mt cron list`, `mt cron status JOB_ID`, and `mt cron show JOB_ID` through the
+gateway. For more entries use `--offset` with the returned `next_offset`.
+A dispatch request needs the current gateway-provided `--turn`. For example,
+`mt cron add "every 1h" worker "Check the queue" --turn TURN_ID --name Hourly`.
+The agent uses a separate `--key` for each additional schedule in a single request.
 
 ## 2. Who may use it
 
@@ -802,7 +819,7 @@ checked as an IANA zone, and the process's own zone when unset. Every job keeps 
 given.
 
 With cron off, `/cron` says so and chat agents get no cron token. With it on, Telegram
-can opt in to [owner-only status checks](#telegram-cron-status). A Lark chat agent's
+can opt in to [owner-only cron permissions](#telegram-cron-status). A Lark chat agent's
 shell holds `MT_CRON_TOKEN`, so an agent can add a job of its own, and the operator's `mt service`,
 `mt update` and `mt cron` are refused there. Independently, enabling Kanban gives chat agents
 `MT_KANBAN_CHAT_TOKEN`, the socket and `mt` on their `PATH` for
@@ -898,7 +915,7 @@ When Lark is enabled, set `LARK_APP_SECRET` in `$MT_HOME/.env` or the environmen
 | `telegram.groups` | `[]` | negative chat IDs | file only | Explicitly enabled groups and supergroups. |
 | `telegram.directMessages` | `true` | boolean | file only | Direct chats with admitted users. |
 | `telegram.kanban` | `off` | `off` or `read` | file only | Allow scoped reads when the board is on. |
-| `telegram.cron` | `off` | `off` or `owner-read` | file only | Allow [gateway-wide schedule and run status](#telegram-cron-status) in the owner’s DM only. Requires direct messages and a running scheduler. |
+| `telegram.cron.permission` | `off` | `off`, `read`, `dispatch` | file only | Allow [gateway-wide cron access](#telegram-cron-status) in the owner’s DM only. Requires direct messages and a running scheduler. |
 
 ### auth
 

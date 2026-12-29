@@ -1,11 +1,13 @@
+import { parseArgs } from 'node:util';
 import { existsSync } from 'node:fs';
 import { CHAT_ID, NEEDS_BOT, chatRefused } from '../core/lark-ids.js';
-import type { CronDelivery, CronRefusal, FireRow, JobRow } from '../db/cron.js';
+import type { CronDelivery, CronRefusal, JobRow } from '../db/cron.js';
 import { lastResult } from '../db/cron.js';
 import { openDb, type Db } from '../db/open.js';
-import { formatWall, isoWithOffset, processZone } from '../cron/schedule.js';
+import { formatWall, processZone } from '../cron/schedule.js';
 import { CronService, type EditRequest } from '../cron/service.js';
 import { readGatewayZone } from '../cron/zone-file.js';
+import { fireJson, jobJson } from '../cron/view.js';
 import { CRON_COMMANDS } from '../cron/worker.js';
 import { CHAT_CHANNEL } from '../kanban/gates.js';
 import { DEFAULT_MAX_REQUEST_BYTES } from '../kanban/socket.js';
@@ -75,36 +77,6 @@ function open(io: MtIo, what: string, refuseAs: (code: string, message: string) 
   const zoneSource = configured !== undefined ? 'cron.tz' : recorded !== undefined ? 'gateway' : 'shell';
   const service = new CronService({ db, roles: team.roles, workspaces: new Set(team.workspaces.keys()), zone });
   return { service, db, home: settings.home, appId: settings.appId, chats: settings.chats ?? [], enabled: settings.cron?.enabled, zoneSource };
-}
-
-function jobJson(job: JobRow): Record<string, unknown> {
-  return {
-    job_id: job.jobId,
-    name: job.name,
-    schedule: job.schedule,
-    tz: job.tz,
-    role: job.role,
-    workspace: job.workspace,
-    prompt: job.prompt,
-    script: job.script === null ? null : redactKnownSecrets(job.script),
-    delivery: job.delivery,
-    state: job.state,
-    next_run_at: job.nextRunAt === null ? null : isoWithOffset(job.tz, job.nextRunAt),
-    failures: job.failures,
-    created_by: job.createdBy,
-  };
-}
-
-function fireJson(job: JobRow, f: FireRow): Record<string, unknown> {
-  return {
-    fire_id: f.fireId,
-    scheduled_at: isoWithOffset(job.tz, f.scheduledAt),
-    trigger: f.trigger,
-    outcome: f.outcome,
-    delivery: f.delivery,
-    error: f.error,
-    result: f.result,
-  };
 }
 
 function when(job: JobRow, at: number | null): string {
@@ -300,17 +272,50 @@ export async function cronOperator(command: string | undefined, rest: readonly s
   }
 }
 
-/** The agent's JSON API (§6.3). Telegram also accepts a job ID or page offset as arguments. */
+/** Match the operator's positional syntax without inheriting any operator authority.
+ * stdin may supply missing fields. The gateway validates the merged request. */
+function telegramArguments(command: string, rest: readonly string[]): Record<string, unknown> | undefined {
+  const string = { type: 'string' } as const;
+  const allowed: Record<string, string[]> = {
+    list: ['offset'], status: ['offset'], show: ['offset'],
+    add: ['name', 'tz', 'key', 'turn'], run: ['turn'], pause: ['turn'], resume: ['turn'],
+  };
+  const { tokens, values, positionals } = parseArgs({
+    args: [...rest], tokens: true, strict: true, allowPositionals: true,
+    options: { json: { type: 'boolean' }, offset: string, name: string, tz: string, key: string, turn: string },
+  });
+  const seen = new Set<string>();
+  for (const t of tokens) {
+    if (t.kind !== 'option') continue;
+    if (seen.has(t.name) || (t.name !== 'json' && !allowed[command]?.includes(t.name))) return;
+    seen.add(t.name);
+  }
+  const { json: _json, offset, ...input } = values;
+  if (offset !== undefined && !/^\d+$/.test(offset)) return;
+  if (command === 'add') {
+    if (positionals.length === 0) return input;
+    if (positionals.length !== 3) return;
+    const [schedule, role, prompt] = positionals;
+    return { ...input, schedule, role, prompt };
+  }
+  if (positionals.length > 1 || (command === 'list' && positionals.length)) return;
+  const [id] = positionals;
+  if (id !== undefined && !/^c_[a-z0-9]+$/.test(id)) return;
+  return { ...input, ...(offset !== undefined && { offset: Number(offset) }), ...(id && { job_id: id }) };
+}
+
+/** The agent's JSON API (§6.3). */
 export async function cronAgent(command: string, rest: readonly string[], io: MtIo): Promise<number> {
   const say = (answer: Record<string, unknown>): void => io.out(JSON.stringify(answer));
   const telegram = io.env[CHAT_CHANNEL] === 'telegram';
-  const args = telegram && rest.at(-1) === '--json' ? rest.slice(0, -1) : rest;
   let selector: Record<string, unknown> | undefined;
-  if (telegram && command !== 'list' && args.length === 1 && /^c_[a-z0-9]+$/.test(args[0]!)) {
-    selector = { job_id: args[0] };
-  } else if (telegram && command === 'list' && args.length === 2 && args[0] === '--offset' && /^\d+$/.test(args[1]!)) {
-    selector = { offset: Number(args[1]) };
-  } else if (args.length > 0) {
+  if (telegram) {
+    try { selector = telegramArguments(command, rest); } catch { /* reject unknown options without echoing input */ }
+    if (!selector) {
+      say({ ok: false, code: 'bad_request', message: 'Check the cron arguments. Use an ID from mt cron list.' });
+      return 2;
+    }
+  } else if (rest.length > 0) {
     say({ ok: false, code: 'bad_request', message: `mt cron ${command} takes no arguments here: its input is JSON on stdin` });
     return 2;
   }
@@ -346,11 +351,11 @@ export async function cronAgent(command: string, rest: readonly string[], io: Mt
     }
   }
   if (selector !== undefined) {
-    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length > 0) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some((k) => Object.hasOwn(selector!, k))) {
       say({ ok: false, code: 'invalid', message: 'Give a cron selector in the command or JSON input only once.' });
       return 1;
     }
-    input = selector;
+    input = { ...input, ...selector };
   }
   const request = { cron: command, token, input, ...(cronToken === undefined && run !== undefined ? { run } : {}) };
   let line: string;

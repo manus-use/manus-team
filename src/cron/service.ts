@@ -25,7 +25,7 @@ import {
 import type { Db } from '../db/open.js';
 import { holdsSecret } from '../kanban/gate-command.js';
 import type { Role } from '../roles.js';
-import { MASK } from '../secrets.js';
+import { MASK, redactKnownSecrets } from '../secrets.js';
 import { systemClock, type Clock } from '../time.js';
 import { checkZone, firstRun, formatWall, parseSchedule, type Schedule } from './schedule.js';
 
@@ -208,7 +208,7 @@ export class CronService {
       this.#db,
       {
         jobId: newCronJobId(),
-        name: req.name ?? defaultName(req.prompt),
+        name: req.name ?? defaultName(redactKnownSecrets(req.prompt)),
         schedule: sched.schedule.text,
         tz: zone.zone,
         role: req.role,

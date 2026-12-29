@@ -195,6 +195,22 @@ async function runPrompt(id, params) {
 
   pendingPrompt = id;
 
+  if (MODE === 'cron-dispatch' && text.startsWith('schedule fixture')) {
+    const { spawnSync } = await import('node:child_process');
+    const turn = /--turn (t_[a-z0-9]+)/.exec(text)?.[1];
+    const invoke = (...args) => {
+      const r = spawnSync('mt', ['cron', ...args, '--json'], { encoding: 'utf8', input: '', timeout: 15_000 });
+      return r.stdout ? JSON.parse(r.stdout) : { status: r.status };
+    };
+    const add = () => invoke('add', 'every 1h', 'worker', 'Check the schedule', '--name', 'Hourly', '--turn', turn ?? 'stale');
+    const created = add();
+    const id = created.job_id ?? 'c_missing';
+    record({ method: 'owner-cron', hint: !!turn, created, retry: add(), show: invoke('show', id),
+      stale: invoke('run', id, '--turn', 't_previous'),
+      pause: invoke('pause', id, '--turn', turn ?? 'stale'), resume: invoke('resume', id, '--turn', turn ?? 'stale'),
+      start: invoke('run', id, '--turn', turn ?? 'stale') });
+  }
+
   if (MODE === 'chat-grants' || MODE === 'cron-grants') {
     const { createConnection } = await import('node:net');
     const token = process.env.MT_KANBAN_CHAT_TOKEN;

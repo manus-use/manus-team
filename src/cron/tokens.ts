@@ -28,8 +28,11 @@ export const MAX_TOKENS = 1_000;
 /** Turns' tiers kept per session, as the actor's mailbox holds at most 32. */
 export const TURNS_KEPT = 32;
 
+interface SubmittedTurn { sessionId: string; idempotencyKey: string; operate: boolean }
+export interface ActiveCronTurn { grant: SubmittedTurn; turnId: string }
+
 export type Held =
-  | { kind: 'chat'; token: string; sessionId: string; key: BindingKey }
+  | { kind: 'chat'; token: string; sessionId: string; key: BindingKey; active?: ActiveCronTurn }
   | { kind: 'fire'; token: string; fireId: number; jobId: string };
 
 export interface CronTokensDeps {
@@ -38,7 +41,7 @@ export interface CronTokensDeps {
   worker?: WorkerAccess;
   /** The roles, for a session's role's own PATH, as a run's and a fire's (§7.1). */
   roles?: ReadonlyMap<string, Role>;
-  /** Only the configured Telegram owner's DM may get a read-only cron token. */
+  /** Only the configured Telegram owner's DM may get a scoped cron token. */
   telegramReads?: (key: BindingKey) => boolean;
   max?: number;
 }
@@ -74,7 +77,7 @@ export class CronTokens {
   /** A chat session's newest token's hash. */
   readonly #newest = new Map<string, string>();
   /** A session's turns' tiers, by the turn's idempotency key: true for operate. */
-  readonly #turns = new Map<string, Map<string, boolean>>();
+  readonly #turns = new Map<string, Map<string, SubmittedTurn>>();
 
   constructor(deps: CronTokensDeps) {
     this.#db = deps.db;
@@ -119,7 +122,7 @@ export class CronTokens {
   /**
    * A chat session's environment, asked on each actor build (§7.1): a new token,
    * scoped to the place the actor is built for, its predecessor expired.
-   * Telegram tokens are restricted to reads by the gateway API.
+   * The gateway checks Telegram permissions on every request.
    */
   envFor(sessionId: string, key: BindingKey): Readonly<Record<string, string>> | undefined {
     if (key.channel !== 'lark' && !(key.channel === 'telegram' && this.#telegramReads?.(key))) return undefined;
@@ -156,7 +159,7 @@ export class CronTokens {
       this.#turns.set(sessionId, turns);
     }
     turns.delete(idempotencyKey);
-    turns.set(idempotencyKey, operate);
+    turns.set(idempotencyKey, { sessionId, idempotencyKey, operate });
     for (const oldest of turns.keys()) {
       if (turns.size <= TURNS_KEPT) break;
       turns.delete(oldest);
@@ -184,8 +187,11 @@ export class CronTokens {
     if (turns.length === 0) return undefined;
     if (held.key.channel === 'telegram') {
       const running = turns.filter((t) => t.state === 'running');
-      if (!this.#telegramReads?.(held.key) || running.length !== 1 ||
-          this.#turns.get(held.sessionId)?.get(running[0]!.idempotencyKey) !== true) return undefined;
+      const turn = running[0];
+      if (!this.#telegramReads?.(held.key) || running.length !== 1 || !turn) return undefined;
+      const grant = this.#turns.get(held.sessionId)?.get(turn.idempotencyKey);
+      if (!grant?.operate) return undefined;
+      return { ...held, active: { grant, turnId: turn.turnId } };
     }
     return held;
   }
@@ -198,6 +204,6 @@ export class CronTokens {
   runningTurnOperate(sessionId: string): boolean {
     const running = openTurns(this.#db, sessionId).find((t) => t.state !== 'pending');
     if (running === undefined) return false;
-    return this.#turns.get(sessionId)?.get(running.idempotencyKey) === true;
+    return this.#turns.get(sessionId)?.get(running.idempotencyKey)?.operate === true;
   }
 }

@@ -95,6 +95,22 @@ describe('Codex scoped gateway tool', () => {
     ]);
   });
 
+  it('forwards scoped cron dispatch arguments and refuses scripts, duplicate flags, edits and deletion', async () => {
+    const grants = { MT_CRON_TOKEN: 'token-value', MT_CHAT_CHANNEL: 'telegram' };
+    const add = ['cron', 'add', 'every 1h', 'worker', 'Check reports', '--turn', 't_1'];
+    expect(await run(grants, [...add, '--name', 'Hourly', '--tz', 'UTC', '--key', 'first'],
+      ['cron', 'run', 'c_1', '--turn=t_1'], ['cron', 'pause', 'c_1', '--turn', 't_1'],
+      ['cron', 'resume', 'c_1', '--turn', 't_1'], ['cron', 'show', 'c_1', '--offset', '5'],
+      [...add, '--script', 'no'], [...add, '--turn', 't_2'], ['cron', 'edit', 'c_1', '--turn', 't_1'],
+      ['cron', 'remove', 'c_1', '--turn', 't_1'])).toEqual([false, false, false, false, false, true, true, true, true]);
+    expect(requests).toEqual([
+      { cron: 'add', token: 'token-value', input: { schedule: 'every 1h', role: 'worker', prompt: 'Check reports',
+        turn: 't_1', name: 'Hourly', tz: 'UTC', key: 'first' } },
+      ...['run', 'pause', 'resume'].map((cron) => ({ cron, token: 'token-value', input: { job_id: 'c_1', turn: 't_1' } })),
+      { cron: 'show', token: 'token-value', input: { job_id: 'c_1', offset: 5 } },
+    ]);
+  });
+
   it('keeps a cron fire isolated from board commands', async () => {
     expect(await run({ MT_CRON_TOKEN: 'token-value', MT_CRON_FIRE: 'f_test' },
       ['cron', 'list'], ['kanban', 'board', 'list'])).toEqual([false, true]);

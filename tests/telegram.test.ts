@@ -39,7 +39,8 @@ describe('Telegram setup', () => {
 
   it.each([
     { owner: '@somebody' }, { owner: '9007199254740992' }, { groups: [owner] }, { talk: ['-10'] },
-    { cron: 'write' }, { cron: 'owner-read', directMessages: false, groups: [group] },
+    { cron: 'write' }, { cron: 'owner-read' }, { cron: 'read' }, { cron: { permission: 'write' } },
+    { cron: { permission: 'dispatch', access: 'group' } }, { cron: { permission: 'read' }, directMessages: false, groups: [group] },
     { operate: [12] }, { kanban: 'dispatch' }, { directMessages: false }, { token }, { enabled: false },
   ])('rejects invalid channel settings %#', (change) => {
     expect(() => config({ ...base, ...change })).toThrow();

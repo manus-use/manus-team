@@ -135,6 +135,8 @@ export function codexSettings(
   return { codexMode: selected };
 }
 
+export type TelegramCronPermission = 'off' | 'read' | 'dispatch';
+
 export interface TelegramConfig {
   token: string;
   botId: string;
@@ -144,7 +146,7 @@ export interface TelegramConfig {
   groups: readonly string[];
   directMessages: boolean;
   kanban: 'off' | 'read';
-  cron: 'off' | 'owner-read';
+  cron: TelegramCronPermission;
 }
 
 export interface GatewayConfig {
@@ -1124,6 +1126,12 @@ function parseFile(path: string, text: string): FileConfig {
   reject(path, 'lark', larkRaw, ['enabled', 'appId', 'domain']);
   const telegram = subsection(path, root, 'telegram');
   reject(path, 'telegram', telegram, ['enabled', 'owner', 'talk', 'operate', 'groups', 'directMessages', 'kanban', 'cron']);
+  const telegramCron = telegram['cron'] == null ? {} : section(path, 'telegram.cron', telegram['cron']);
+  reject(path, 'telegram.cron', telegramCron, ['permission']);
+  const telegramPermission = telegramCron['permission'] ?? 'off';
+  if (telegramPermission !== 'off' && telegramPermission !== 'read' && telegramPermission !== 'dispatch') {
+    fail('telegram.cron.permission must be off, read or dispatch');
+  }
   reject(path, 'auth', authRaw, [
     'owner',
     'talk',
@@ -1175,10 +1183,8 @@ function parseFile(path: string, text: string): FileConfig {
     const groups = telegramIds(telegram['groups'], 'groups');
     const directMessages = bool(path, 'telegram.directMessages', telegram['directMessages']) ?? true;
     if (!directMessages && groups.length === 0) fail('Enable telegram.directMessages or list telegram.groups');
-    const cron = telegram['cron'] ?? 'off';
-    if (cron !== 'off' && cron !== 'owner-read') fail('telegram.cron must be off or owner-read');
-    if (cron !== 'off' && !directMessages) fail('telegram.cron requires telegram.directMessages');
-    out.telegram = { owner, talk, operate, groups, directMessages, kanban, cron };
+    if (telegramPermission !== 'off' && !directMessages) fail('telegram.cron requires telegram.directMessages');
+    out.telegram = { owner, talk, operate, groups, directMessages, kanban, cron: telegramPermission };
   }
 
   out.auth = {

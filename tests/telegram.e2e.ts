@@ -7,7 +7,7 @@ import { createGateway, loadStartup, type Gateway } from '../src/index.js';
 import { LarkAdapter } from '../src/channel/lark/adapter.js';
 import { LarkInbound } from '../src/channel/lark/inbound.js';
 import { resolveBinding } from '../src/db/bindings.js';
-import { addJob, getJob } from '../src/db/cron.js';
+import { addJob, firesOf, getJob, listJobs } from '../src/db/cron.js';
 import { getApproval } from '../src/db/approvals.js';
 import { clearSecrets, redactKnownSecrets } from '../src/secrets.js';
 
@@ -79,19 +79,28 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function start(mode = 'basic', { reads = false, dual = false, kanban = true, cron = true, ownerCron = false } = {}) {
+async function start(mode = 'basic', { reads = false, dual = false, kanban = true, cron = true, ownerCron = '' } = {}) {
   if (dual && !vi.isMockFunction(LarkAdapter.prototype.connect)) {
     vi.spyOn(LarkAdapter.prototype, 'connect').mockResolvedValue();
     vi.spyOn(LarkAdapter.prototype, 'disconnect').mockResolvedValue();
     vi.spyOn(LarkInbound.prototype, 'start').mockImplementation(() => undefined);
   }
   const script = fileURLToPath(new URL('./fakes/agent.mjs', import.meta.url));
+  if (ownerCron === 'dispatch') {
+    const worker = join(home, 'roles/worker');
+    mkdirSync(worker, { recursive: true });
+    writeFileSync(join(worker, 'config.yaml'), JSON.stringify({
+      agent: { driver: 'structured-cli', command: process.execPath, unsupervised: true,
+        args: [fileURLToPath(new URL('./fakes/cli-agent.mjs', import.meta.url))] },
+    }));
+    writeFileSync(join(worker, '.env'), 'FAKE_CLI_MODE=cron\n', { mode: 0o600 });
+  }
   const file = {
     workspace: join(home, 'workspaces/default'),
     lark: dual ? { appId: 'cli_testing' } : { enabled: false },
     ...(dual ? { auth: { owner: 'ou_owner' } } : {}),
     telegram: { enabled: true, owner: 7, talk: [8], groups: [-123], kanban: reads ? 'read' : 'off',
-      ...(ownerCron && { cron: 'owner-read', operate: [8] }) },
+      ...(ownerCron && { cron: { permission: ownerCron }, operate: [8] }) },
     kanban: { enabled: kanban }, cron: { enabled: cron },
     agent: { driver: 'acp', command: process.execPath, args: [script] },
   };
@@ -203,14 +212,14 @@ describe('Telegram through the gateway', () => {
   }, 15000);
 
   it('keeps the scheduler off when only the Telegram read setting is enabled', async () => {
-    const gateway = await start('basic', { ownerCron: true, kanban: false, cron: false });
+    const gateway = await start('basic', { ownerCron: 'read', kanban: false, cron: false });
     await send(msg(1, '/cron status'));
     expect(heard('scheduler is disabled')).toBe(true);
     expect(gateway.cron).toBeUndefined();
   });
 
   it.each([false, true])('restricts gateway cron status to the owner DM with Kanban %s', async (reads) => {
-    const gateway = await start('cron-grants', { ownerCron: true, kanban: reads, dual: reads, reads });
+    const gateway = await start('cron-grants', { ownerCron: 'read', kanban: reads, dual: reads, reads });
     const lark = { channel: 'lark', account: 'cli_private', chat: 'oc_private', thread: '', root: null };
     for (const [i, delivery] of [lark, null].entries()) {
       expect(addJob(gateway.db, {
@@ -231,7 +240,7 @@ describe('Telegram through the gateway', () => {
     expect(heard('read-only here')).toBe(true);
     expect(resolveBinding(gateway.db, key)).toBeUndefined();
     await send(msg(4, 'check cron'), msg(3, 'other', other), msg(3, '@ManusTestBot group', { chat: group }));
-    await wait(() => heard('world (check cron)') && heard('world (other)') && heard('world (group)'));
+    await wait(() => heard('world (check cron') && heard('world (other)') && heard('world (group)'));
     const log = readFileSync(join(home, 'agent.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     const entries = log.filter((e) => e.method === 'cron-reads');
     expect(entries).toHaveLength(1);
@@ -241,10 +250,47 @@ describe('Telegram through the gateway', () => {
       write: { ok: false, code: 'unauthorized' },
     });
     expect(log.filter((e) => e.method === 'agent-grants' && e.cron)).toHaveLength(1);
-    expect(JSON.stringify(entries) + calls.map((c) => c.text).join(' ')).not.toContain('private-');
-    expect(JSON.stringify(entries)).not.toContain('private');
+    expect(entries[0].listing.jobs[0]).toMatchObject({ name: 'private name', role: 'private-role' });
+    expect(JSON.stringify(entries)).not.toMatch(/private prompt|private script|oc_private/);
+    expect(calls.some((c) => c.chat_id !== '7' && c.text?.includes('private name'))).toBe(false);
     expect(getJob(gateway.db, 'c_0')?.state).toBe('active');
   }, 15000);
+
+  it('dispatches through the actual mt shim, deduplicates a retry and delivers the run only to the owner', async () => {
+    const gateway = await start('cron-dispatch', { kanban: false, ownerCron: 'dispatch' });
+    await send(msg(1, 'schedule fixture'));
+    await vi.waitFor(() => expect(heard('Fired: Check the schedule')).toBe(true), { timeout: 22000 });
+    const log = readFileSync(join(home, 'agent.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const [job] = listJobs(gateway.db);
+    expect(listJobs(gateway.db)).toHaveLength(1);
+    expect(job).toMatchObject({ name: 'Hourly', createdBy: 'telegram:7',
+      delivery: { channel: 'telegram', account: key.appId, chat: '7', thread: '' }, state: 'active' });
+    expect(log.find((r) => r.method === 'owner-cron')).toMatchObject({
+      hint: true, created: { ok: true, job_id: job!.jobId }, retry: { existing: true, job_id: job!.jobId },
+      show: { job: { prompt: 'Check the schedule', name: 'Hourly' } }, stale: { ok: false, code: 'unauthorized' },
+      pause: { state: 'paused' }, resume: { state: 'active' }, start: { run_requested: true },
+    });
+    expect(firesOf(gateway.db, job!.jobId)).toMatchObject([{ outcome: 'posted', delivery: 'sent' }]);
+    expect(calls.filter((c) => c.text?.includes('Fired: Check the schedule')).map((c) => c.chat_id)).toEqual(['7']);
+    await send(msg(2, '/cron show ' + job!.jobId), msg(3, '/cron remove ' + job!.jobId));
+    expect(heard('Run history · 1')).toBe(true);
+    expect(getJob(gateway.db, job!.jobId)?.state).toBe('active');
+  }, 30000);
+
+  it('limits direct dispatch to the private owner even when another user has operate permission', async () => {
+    const gateway = await start('basic', { kanban: false, ownerCron: 'dispatch' });
+    const add = '/cron add "every 1h" worker Check the queue';
+    await send(msg(1, add, { chat: { id: 8, type: 'private' }, from: human(8) }),
+      msg(1, '@ManusTestBot ' + add, { chat: group }), msg(1, add + '\nscript: echo no'));
+    expect(listJobs(gateway.db)).toHaveLength(0);
+    await send(msg(2, add), msg(2, add));
+    expect(listJobs(gateway.db)).toHaveLength(1);
+    const id = listJobs(gateway.db)[0]!.jobId;
+    await send(msg(3, '/cron pause ' + id));
+    expect(getJob(gateway.db, id)?.state).toBe('paused');
+    await send(msg(4, '/cron resume ' + id));
+    expect(getJob(gateway.db, id)?.state).toBe('active');
+  });
 
   it('admits status outside a busy queue and reserves cancellation for operators', async () => {
     await start('hang');

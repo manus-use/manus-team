@@ -287,9 +287,13 @@ export async function runMt(argv: readonly string[], io: MtIo): Promise<number> 
         if (command === 'list' || command === 'status' || command === 'show') {
           return await cronAgent(command, rest, io);
         }
-        return refuse(io, 'Telegram cron access is read-only. Use mt cron list or mt cron status JOB_ID.');
+        if (command && ['add', 'run', 'pause', 'resume'].includes(command) &&
+            rest.some((arg) => arg === '--turn' || arg.startsWith('--turn='))) {
+          return await cronAgent(command, rest, io);
+        }
+        return refuse(io, 'Use mt cron list, status or show. Dispatch requires a current --turn for add, run, pause or resume.');
       }
-      return refuse(io, 'Only scoped Kanban queries and authorized cron status checks are available to Telegram agents.');
+      return refuse(io, 'Only scoped Kanban queries and authorized cron commands are available to Telegram agents.');
     }
     if (group === 'role' && command === 'list') {
       expectNothing(parse(rest, {}).positionals, 'role list');
