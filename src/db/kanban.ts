@@ -1004,7 +1004,7 @@ export function claim(db: Db, input: ClaimInput, now: number): Result<{ run: Run
 /**
  * The run a rework resumes (spec §5.3): only right after a reviewer's
  * `changes`, only from the last work run, only if it ran the same agent --
- * driver, command and arguments; environment names are not compared -- and only
+ * driver, command, arguments and Codex mode; environment names are not compared -- and only
  * if its session observed a provider session id to resume. Anything else starts
  * fresh, and the column stays null: it names the run actually resumed.
  */
@@ -1017,6 +1017,7 @@ function reworkSeed(d: Db, runs: readonly RunRow[], agent: AgentSnapshot | null)
   const same =
     before.driver === agent.driver &&
     before.command === agent.command &&
+    before.codexMode === agent.codexMode &&
     JSON.stringify(before.args) === JSON.stringify(agent.args);
   if (!same) return null;
   const seen = d

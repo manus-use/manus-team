@@ -105,6 +105,7 @@ function sessionFields(params) {
   return {
     ...(params._meta === undefined ? {} : { _meta: params._meta }),
     ...(params.systemPrompt === undefined ? {} : { systemPrompt: params.systemPrompt }),
+    ...(params.additionalDirectories === undefined ? {} : { additionalDirectories: params.additionalDirectories }),
   };
 }
 
@@ -262,9 +263,17 @@ async function runPrompt(id, params) {
         ],
         'permission-allow-only': [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
       }[MODE];
+      const mcp = process.env['FAKE_CODEX_MCP'] === 'yes';
+      if (mcp) {
+        options.push({ optionId: 'persist', name: 'Always', kind: 'allow_always' });
+        update({
+          sessionUpdate: 'tool_call', toolCallId: 'tc_1', title: 'manus_team: mt_agent', status: 'in_progress',
+          rawInput: { server: 'manus_team', tool: 'mt_agent', arguments: { argv: ['kanban', 'workflow', 'start', 'demo', '--turn', 'private'] } },
+        });
+      }
       const response = await request('session/request_permission', {
         sessionId: current,
-        toolCall: { toolCallId: 'tc_1', title: 'rm -rf /tmp/scratch', status: 'pending' },
+        toolCall: { toolCallId: 'tc_1', ...(mcp ? {} : { title: 'rm -rf /tmp/scratch' }), status: 'pending' },
         options,
       });
       const outcome = response?.outcome?.outcome;
@@ -332,7 +341,7 @@ async function handle(message) {
 
   switch (method) {
     case 'initialize':
-      record({ method });
+      record({ method, initialMode: process.env.INITIAL_AGENT_MODE });
       if (MODE === 'banner-only') {
         process.stderr.write('Authenticated as: someone (via OIDC)\n');
       }
@@ -343,7 +352,17 @@ async function handle(message) {
       }
       result(id, {
         protocolVersion: params.protocolVersion,
-        agentCapabilities: capabilities(),
+        ...(process.env.FAKE_CODEX === 'yes' ? {
+          agentInfo: { name: '@agentclientprotocol/codex-acp', version: '2.18.0' },
+          agentCapabilities: {
+            ...capabilities(),
+            sessionCapabilities: {
+              ...capabilities().sessionCapabilities, close: {},
+              ...(process.env.FAKE_CODEX_OMIT === 'prompt' ? {} : { systemPrompt: {} }),
+              ...(process.env.FAKE_CODEX_OMIT === 'skills' ? {} : { additionalDirectories: {} }),
+            },
+          },
+        } : { agentCapabilities: capabilities() }),
       });
       return;
 

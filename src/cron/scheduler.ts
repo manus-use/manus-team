@@ -810,7 +810,7 @@ export class CronScheduler {
     if (!native.ok) return undefined;
     let rendered: Rendered;
     try {
-      rendered = renderNative(root, role, native.renderer, bytes);
+      rendered = renderNative(root, role, native.renderer, bytes, `fire:${entry.fireId}`);
     } catch (err) {
       this.#note(`cron: fire ${entry.fireId}: rendering role ${role.name} for ${native.renderer.id} failed, so its role.md and skills go in the prompt${stepsDropped(role)}: ${message(err)}`);
       return undefined;

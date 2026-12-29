@@ -95,7 +95,7 @@ describe('ACP posture: a new session', () => {
     const asks = agent({ FAKE_AGENT_MODE: 'basic', FAKE_AGENT_REPORTED_MODE: 'default' }, { unsupervised: true });
     await expect(asks.driver.start({ cwd: asks.cwd })).rejects.toThrow(
       'approval posture mismatch: agent.unsupervised is set, but the agent asks for approvals (mode "default"); ' +
-        'give the agent its no-approval setting (one of bypass_permissions, bypassPermissions), or remove agent.unsupervised',
+        'give the agent its no-approval setting (one of bypass_permissions, bypassPermissions, agent-full-access), or remove agent.unsupervised',
     );
     expect(asks.methods()).toEqual(['session/new', 'session/close']);
     const silent = agent({ FAKE_AGENT_MODE: 'basic' }, { unsupervised: true });

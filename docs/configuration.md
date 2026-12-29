@@ -202,22 +202,81 @@ agent:
 **An ACP agent's approvals are checked.** An ACP agent can be told not to ask, by its arguments
 or by its own configuration: TRAE CLI with `approval_policy = "never"` in `~/.trae/traecli.toml`,
 or run with `-y`, asks for nothing. So at every start of an agent's session the gateway reads the
-mode the agent reports and checks it against the role. A mode of `bypass_permissions` or
-`bypassPermissions` means the agent acts without asking; any other mode counts as asking, and an
-agent that reports none is taken as asking too. The mode is written in the start's log line,
+mode the agent reports and checks it against the role. The modes `bypass_permissions`,
+`bypassPermissions` and `agent-full-access` mean the agent acts without asking. Other ACP
+agents may omit the mode when supervised. Codex must always confirm the configured mode. The mode is written in the start's log line,
 `runtime fresh (acp, mode "default")`. A role that does not set `agent.unsupervised` and whose
 agent acts without asking is refused, with `approval posture mismatch: the agent runs without
 approvals`; set `agent.unsupervised: true` to accept that, or turn the agent's approvals on in its
 own configuration. A role that sets it on `acp` is refused unless its agent reports one of those
-two modes. A resumed session is checked by a short session of the agent's own, made and closed
+three modes. A resumed session is checked by a short session of the agent's own, made and closed
 first (about 4 s for TRAE CLI); an agent that cannot close one resumes unchecked for a supervised
-role, and is refused for an unsupervised one.
+role, and is refused for an unsupervised one. Codex requires a successful probe and
+an independent mode check on the restored session.
 An unsupervised role's new session is never given its earlier
 prompts again. A session that leaves approvals while it runs is stopped at once, its turn failed
 with why, and the next message starts a new session.
 
 A subscription-authenticated Claude Code keeps its credentials under `$HOME`, which the agent is
 given already, so it needs no `passEnv`.
+
+### Codex over ACP
+
+Use the [maintained adapter](https://github.com/agentclientprotocol/codex-acp)
+with the existing ACP driver. A role can use Codex alongside TRAE CLI and bytesec.
+Start with a supervised reviewer. Install the tested pair under the gateway
+service account, in a separate directory outside its workspaces.
+
+```sh
+npm install --prefix "$HOME/mt-tools" --save-exact @agentclientprotocol/codex-acp@2.18.0 @openai/codex@0.180.0
+"$HOME/mt-tools/node_modules/.bin/codex" login status
+```
+
+Configure Codex authentication for that account before starting the gateway.
+Use a dedicated `CODEX_HOME` for separate credentials and settings. Check
+`login status` with the same environment. Keep credentials out of YAML.
+For example, set up `$MT_HOME/roles/reviewer/config.yaml` as follows, replacing
+`/home/mt` with the service account's actual home.
+
+```yaml
+agent:
+  driver: acp
+  command: /home/mt/mt-tools/node_modules/.bin/codex-acp
+  codexMode: read-only
+```
+
+Set `CODEX_PATH=/home/mt/mt-tools/node_modules/.bin/codex` in the role's
+private `.env` to select the installed Codex binary. Keep that file mode 0600.
+Leave `args` empty. Use `CODEX_HOME/config.toml` for model settings. The
+gateway owns `INITIAL_AGENT_MODE` and `CODEX_CONFIG`. Run `mt role check reviewer`
+before restarting. This checks configuration locally. The adapter's identity,
+required capabilities and effective mode are checked when a session starts.
+
+| `agent.codexMode` | What the role can do |
+|---|---|
+| `read-only` (default) | Read locally. Codex can request approval for exceptions. |
+| `workspace-write` | Also edit inside its workspace without a card. Exceptions can request approval. |
+| `agent-full-access` | Run without the sandbox or approvals. Requires `agent.unsupervised: true`. Reserve for deliberately isolated, unattended workers. |
+
+The gateway rejects automatic review, custom permission profiles, missing or conflicting
+modes, and mode changes. Codex approval cards offer one-time choices only.
+If a resume or load fails, a fresh session receives no replay of old prompts.
+Use a new chat session when changing providers. Existing roles keep their own agents.
+
+For tasks and cron fires, `role.md` supplies instructions and role skills are staged
+in a private additional directory. The same files are restored on resume. Other
+skills installed for the account or repository may still be visible. Use
+`agent.skills: [mt-kanban]` in a role directory if that skill is installed.
+
+For chat, use the `default` role. Keep its `kanban.permission` setting independent
+of the Codex sandbox. A read-only sandbox can still ask the gateway to dispatch
+if the chat turn and role have that grant. The `manus_team` MCP tool `mt_agent`
+runs the same scoped Kanban and cron commands without opening network access
+in the shell. It can ask for one-time approval. Reserve that server name for the
+gateway. Do not mark the tool read-only in `agent.readOnlyTools`, since a command
+can report work or start a workflow. See the [design and reviews](specs/2026-12-24-codex-acp-design.md).
+
+### Structured CLI
 
 **`structured-cli`** runs one process per turn, with the prompt on its command line, and reads
 JSON back: it is written for bytesec's `run --format json`. It has no way to ask, so the agent
@@ -730,6 +789,7 @@ exists; any `MT_AGENT_*` variable counts as setting it.
 |---|---|---|---|---|
 | `agent.driver` | `acp` | `acp` or `structured-cli` | `MT_AGENT_DRIVER` | How the agent is run. |
 | `agent.command` | none | a binary on `PATH`, or an absolute path; no space unless absolute | `MT_AGENT_COMMAND` | The agent. Required in the block. |
+| `agent.codexMode` | `read-only` for Codex | `read-only`, `workspace-write` or `agent-full-access` | file only | Only for `codex-acp`. Full access requires explicit unsupervised operation. |
 | `agent.args` | `[]` | a list, or one string split on whitespace with quotes honoured | `MT_AGENT_ARGS` | Arguments, passed with no shell. |
 | `agent.unsupervised` | `false` | `true` or `false` | `MT_AGENT_UNSUPERVISED` | Required true by `structured-cli`; on `acp`, says the agent runs without approvals, checked at every start of its session. |
 | `agent.passEnv` | `[]` | variable names; none starting `MT_` or `LARK_`; each must be set | file only | Variables forwarded from the gateway's environment. |
@@ -806,6 +866,7 @@ File only, and snake_case.
 | `tools` | none | refused in this build | A tool policy; no driver can enforce one yet. |
 | `agent.driver` | `acp` | `acp` or `structured-cli` | As the gateway's `agent.driver`. |
 | `agent.command` | none | as the gateway's | Required. |
+| `agent.codexMode` | `read-only` for Codex | as the gateway's | Only for `codex-acp`. |
 | `agent.args` | `[]` | as the gateway's | |
 | `agent.unsupervised` | `false` | as the gateway's | |
 | `agent.passEnv` | `[]` | as the gateway's; not also in the role's `.env` | |

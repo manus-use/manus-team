@@ -335,6 +335,7 @@ function renderAgentConfig(agent: AgentConfig): string {
     args: [...agent.args],
     unsupervised: agent.unsupervised,
   };
+  if (agent.codexMode !== undefined) block['codexMode'] = agent.codexMode;
   if (agent.passEnv.length > 0) block['passEnv'] = [...agent.passEnv];
   if (agent.readOnlyTools.length > 0) block['readOnlyTools'] = [...agent.readOnlyTools];
   if (agent.maskExempt.length > 0) block['maskExempt'] = [...agent.maskExempt];
@@ -546,6 +547,9 @@ function servicePassEnv(roles: readonly Role[], io: MtIo): string[] {
 /** `mt role check`'s line for whether a role's runs are rendered, and as what, or why not (traex renderer spec §7). */
 function nativeLine(role: Role): string {
   const native = nativeFor(role);
+  if (native.ok && native.renderer.id === 'codex') {
+    return `native: role ${role.name} uses Codex ACP instructions and a private copy of its skills per runtime`;
+  }
   if (native.ok && native.renderer === traexRenderer) {
     return `native: role ${role.name} runs as a traex session, with role.md as its system prompt and only its skills`;
   }
@@ -560,6 +564,12 @@ function nativeLine(role: Role): string {
  * for an acp agent, that the declaration is checked against the agent itself.
  */
 function supervisionLine(role: Role): string {
+  if (role.agent.codexMode) {
+    const policy = role.agent.unsupervised
+      ? 'unsupervised, unrestricted filesystem and network access, no approval cards'
+      : 'supervised, human approval for sandbox exceptions';
+    return `supervision: role ${role.name} uses Codex ACP in ${role.agent.codexMode} mode (${policy}). Checked at session start and resume.`;
+  }
   const declared = role.agent.unsupervised
     ? `supervision: role ${role.name} is unsupervised (agent.unsupervised): its agent acts without approval cards`
     : `supervision: role ${role.name} is supervised: its agent asks before it acts, with approval cards`;

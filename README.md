@@ -99,7 +99,7 @@ Bot:   Waking the agent for 1 board update.
 
 - **Lark is the only channel.** Other chat channels are planned, not built.
 - **Two agent drivers.** `acp` (the default) speaks the Agent Client Protocol, for agents such
-  as `claude-agent-acp`, and is the only driver with approval cards. An ACP agent can be told by
+  as TRAE CLI, `claude-agent-acp` and [Codex](docs/configuration.md#codex-over-acp), and is the only driver with approval cards. An ACP agent can be told by
   its own configuration not to ask, so the gateway checks, at every start of its session, the
   mode the agent reports against the role's `agent.unsupervised`, and refuses a mismatch with
   `approval posture mismatch`. `structured-cli` runs one
@@ -110,8 +110,8 @@ Bot:   Waking the agent for 1 board update.
 - **A restart ends live agent runs.** The broker that would keep agents alive across a gateway
   restart is designed, not built. A board run cut short by a restart is retried quietly; a chat
   session's history survives and resumes on the next message.
-- **The agent is not sandboxed.** It runs as the same user as the gateway, so it can read
-  anything on disk that user can. Keep credentials in the `.env` files or the environment, as
+- **The gateway runs agents as its own user.** A provider can sandbox individual tools.
+  Treat the account and its readable files as shared with the agent. Keep credentials in the `.env` files or the environment, as
   [Configuration](#configuration) says.
 - **Wake and progress cards are new.** Both are built and tested, and their smoke checklists
   against a live Lark tenant are still to be run: section 15 of the
@@ -140,7 +140,7 @@ flowchart LR
   end
   subgraph Agents["Agents (on the gateway's host, as its user)"]
     Drivers["Drivers: acp, structured-cli"]
-    Runtimes["Claude Code, bytesec, ..."]
+    Runtimes["TRAE CLI, Codex, Claude Code, bytesec"]
     Work["Workspaces<br/>(named directories, or one<br/>directory or worktree per task)"]
   end
   Mt["Operator's mt<br/>(a terminal)"]
@@ -224,7 +224,7 @@ post a steering comment.
 ## Running it
 
 Requires Node 22.12+ and, on `PATH`, an agent the configured driver can run: an ACP agent,
-such as `claude-agent-acp`, for `acp`, or bytesec, or another CLI that writes the same JSON stream, for
+such as `claude-agent-acp` or `codex-acp`, for `acp`, or bytesec, or another CLI that writes the same JSON stream, for
 `structured-cli`.
 
 ### Installing
@@ -570,6 +570,11 @@ too: one named `bytesec-agent`, which bytesec keeps for its own agent; one whose
 already hold `--agent`; one whose environment sets `BYTESEC_LOCAL_APM_PATH` itself; and one
 with a skill whose name bytesec will not load. `mt role check` says which, and why. Chat
 sessions are not affected.
+
+A [Codex role](docs/configuration.md#codex-over-acp) uses `driver: acp` and
+`command: codex-acp`. Its default sandbox mode is `read-only`. Set `codexMode: workspace-write`
+for local edits. Tasks and fires receive `role.md` and a private copy of the role's skills.
+The gateway retains control of Kanban and cron permissions.
 
 A role whose agent is TRAE CLI (driver `acp`, command `traex`, `traecli`, `trae-cli` or
 `trae-agent`) and which has a `role.md` or skills is rendered too, with no package for the agent
@@ -1276,8 +1281,9 @@ permission requests. We don't reinvent it.
 
 An ACP session resumes the agent's own session (`session/resume`, else `session/load`). When
 the agent has neither, or refuses the stored id (one another agent made, before the role
-changed agents), the gateway starts a fresh session and replays the conversation's prompts
-into it; the log says `replayed`, and why the id was refused. Replay re-sends prompts the
+changed agents), the gateway starts a fresh session. Codex and unsupervised roles skip
+replay. For other supervised ACP agents the gateway replays the conversation's prompts
+and logs `replayed` with the reason the id was refused. Replay re-sends prompts the
 agent may act on again: a tool that needs no approval, or any tool of an agent that asks
 for none, can run a second time. What a replayed prompt asks permission for is refused, once,
 with no card.

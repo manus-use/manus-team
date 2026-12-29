@@ -217,6 +217,7 @@ export interface AgentSnapshot {
   args: readonly string[];
   unsupervised: boolean;
   envNames: readonly string[];
+  codexMode?: string;
   /**
    * Whether the run's role reached its agent as a native package (plan R).
    * Recorded once, by the dispatcher, just after the claim, when the render has

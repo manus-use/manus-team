@@ -1,3 +1,7 @@
+import { rmSync } from 'node:fs';
+import { codexSettings, type CodexMode } from '../../config.js';
+import { stageCodexSkills } from '../../render/native.js';
+import { codexAction, codexTools, TOOL_INSTRUCTIONS } from './codex-tools.js';
 import {
   client,
   PROTOCOL_VERSION,
@@ -26,6 +30,8 @@ import type {
 import type { PermissionOption, TurnTerminal } from '../../types.js';
 import {
   NO_PROBE_REFUSAL,
+  POSTURE_MISMATCH,
+  codexModeMatches,
   cutMode,
   midSessionRefusal,
   postureOf,
@@ -55,6 +61,7 @@ export interface AcpDriverConfig {
   /** Injected at spawn. Where credentials go; never a file in the workspace. */
   env?: Readonly<Record<string, string>>;
   clientName?: string;
+  codexMode?: CodexMode;
   /**
    * The role's declaration that its agent acts without asking, from its
    * `agent.unsupervised` (the ACP supervision spec §3.1): checked against the
@@ -144,15 +151,21 @@ const CLIENT_CAPABILITIES: ClientCapabilities = {
 };
 
 export function createAcpDriver(config: AcpDriverConfig): Driver {
+  const codex = codexSettings({
+    driver: 'acp', command: config.command, args: config.args,
+    env: config.env ?? {}, unsupervised: config.unsupervised === true,
+  }, config.codexMode);
   return {
     id: 'acp',
     async start(opts: StartOptions) {
-      // Nothing renders for an ACP agent, so a session given its own arguments is
-      // a mistake: starting without them would quietly run a different agent.
+      // ACP renderers supply session fields, not per-session command arguments.
       if (opts.args !== undefined && opts.args.length > 0) {
         throw new Error('the acp driver takes no per-session arguments; only a structured-cli agent is given them');
       }
-      return startAcpSession(config, opts);
+      if (opts.session && (opts.session.codexSkills !== undefined) !== (codex.codexMode !== undefined)) {
+        throw new Error('ACP session fields do not match the configured role renderer');
+      }
+      return startAcpSession({ ...config, ...codex }, opts);
     },
   };
 }
@@ -165,17 +178,22 @@ async function startAcpSession(
   config: AcpDriverConfig,
   opts: StartOptions,
 ): Promise<{ runtime: AgentRuntime; result: StartResult }> {
+  const tools = config.codexMode ? codexTools(opts.env) : undefined;
   const proc = spawnAgent({
     command: config.command,
     args: config.args,
     cwd: opts.cwd,
-    env: { ...(config.env ?? {}), ...(opts.env ?? {}) },
+    env: {
+      ...config.env, ...opts.env,
+      ...(tools ? { CODEX_CONFIG: tools } : {}),
+      ...(config.codexMode ? { INITIAL_AGENT_MODE: config.codexMode, NO_BROWSER: '1' } : {}),
+    },
   });
 
   const runtime = new AcpRuntime(proc);
 
   try {
-    const result = await runtime.establish(config, opts);
+    const result = await runtime.establish(config, opts, tools !== undefined);
     return { runtime, result };
   } catch (err) {
     // A half-established runtime must never escape. Two-phase start means the
@@ -268,6 +286,9 @@ class AcpRuntime implements AgentRuntime {
   #stderrMark = 0;
   /** The role's declaration, from `AcpDriverConfig.unsupervised`: set first in `establish`, and read from here alone. */
   #unsupervised = false;
+  #codexMode: CodexMode | undefined;
+  #codexStartupConflict = false;
+  #codexActions = new Map<string, string>();
   /** The start's `onClosed`, called when the runtime is closed for its posture. */
   #onClosed: ((reason: 'posture') => void) | undefined;
   /** Set when the driver closed the runtime itself (the ACP supervision spec §3.2). */
@@ -302,8 +323,9 @@ class AcpRuntime implements AgentRuntime {
    * replay from the log, which is a *worse* outcome and therefore has to be
    * reported rather than hidden.
    */
-  async establish(config: AcpDriverConfig, opts: StartOptions): Promise<StartResult> {
+  async establish(config: AcpDriverConfig, opts: StartOptions, withTools: boolean): Promise<StartResult> {
     this.#unsupervised = config.unsupervised === true;
+    this.#codexMode = config.codexMode;
     this.#onClosed = opts.onClosed;
     const app = client({ name: config.clientName ?? PRODUCT_NAME })
       .onNotification('session/update', ({ params }) => {
@@ -341,6 +363,34 @@ class AcpRuntime implements AgentRuntime {
     const canResume = caps.sessionCapabilities?.resume != null;
     const canLoad = caps.loadSession === true;
     const canClose = caps.sessionCapabilities?.close != null;
+    const codex = this.#codexMode !== undefined;
+    const adapter = init.agentInfo?.name;
+    if (codex && adapter !== '@agentclientprotocol/codex-acp') {
+      throw new Error('Expected @agentclientprotocol/codex-acp. Check the codex-acp executable.');
+    }
+    if (!codex && (adapter === '@agentclientprotocol/codex-acp' || adapter === '@zed-industries/codex-acp' || adapter === 'codex-acp')) {
+      throw new Error('Configure agent.command as codex-acp so the gateway can enforce its permission mode');
+    }
+    const text = withTools
+      ? [opts.session?.systemPrompt, TOOL_INSTRUCTIONS].filter(Boolean).join('\n\n')
+      : opts.session?.systemPrompt;
+    const prompt = text === undefined ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text }] } };
+    const skills = opts.session?.codexSkills;
+    let additionalDirectories: string[] | undefined;
+    const sessionCaps = caps.sessionCapabilities;
+    if (codex && text && !(sessionCaps && 'systemPrompt' in sessionCaps && sessionCaps.systemPrompt)) {
+      throw new Error('Codex ACP adapter lacks systemPrompt support. Upgrade the adapter.');
+    }
+    if (skills?.files.length) {
+      if (!caps.sessionCapabilities?.additionalDirectories) {
+        throw new Error('Codex ACP adapter lacks additionalDirectories support. Upgrade the adapter.');
+      }
+      const dir = stageCodexSkills(skills.root, skills.key, skills.files);
+      additionalDirectories = [dir];
+      void this.#proc.exited.then(() => rmSync(dir, { recursive: true, force: true })).catch(() => {
+        // An abandoned disposable copy must never be reused.
+      });
+    }
 
     // An agent may refuse the id: one another agent made, before the role changed
     // agents, or one its own store no longer has. A refusal is an error response,
@@ -350,22 +400,23 @@ class AcpRuntime implements AgentRuntime {
     const refused: string[] = [];
     // The skill selection on every way in: it does not survive a resume or a
     // load on its own (traex renderer spec §2, §5).
-    const meta = opts.session === undefined ? {} : { _meta: { trae: { options: { skills: [...opts.session.skills] } } } };
+    const meta = codex
+      ? { ...prompt, ...(additionalDirectories ? { additionalDirectories } : {}) }
+      : opts.session === undefined ? {} : { _meta: { trae: { options: { skills: [...opts.session.skills] } } } };
     if (opts.providerSessionId !== undefined && (canResume || canLoad)) {
-      // A resume or a load reports no mode, so the posture is read from a probe
-      // in the same process first (the ACP supervision spec §3.2), and the
-      // resume or load is sent only if it passes.
+      // Some agents omit a mode on restore. Check the process with a probe
+      // first (§3.2). Codex must also confirm the mode on the actual session.
       let probed: string | undefined;
       let unchecked: { detail?: string } = {};
       if (canClose) probed = await this.#probe(conn, config, opts.cwd);
+      else if (codex) throw new Error('Codex ACP requires session/close to verify a resume');
       else if (this.#unsupervised) throw new Error(NO_PROBE_REFUSAL);
       else unchecked = { detail: UNCHECKED_RESUME };
       // The mode a resume or load answers with, if any, is checked too. An
       // agent may answer either with a null result, which carries no mode.
       const resumed = (answer: ModeSource | null, id: string): StartResult => {
         this.#sessionId = id;
-        const reported = reportedMode(answer ?? {}) ?? probed;
-        return { providerSessionId: id, mode: 'resumed', ...unchecked, ...this.#checkPosture(reported) };
+        return { providerSessionId: id, mode: 'resumed', ...unchecked, ...this.#checkPosture(answer ?? {}, probed) };
       };
       if (canResume) {
         const answer = await answerTo(
@@ -402,10 +453,7 @@ class AcpRuntime implements AgentRuntime {
       refused.push('the agent offers neither session/resume nor session/load');
     }
 
-    // The system prompt on a new session only, a refused resume's fresh one
-    // included: a resumed or loaded session keeps it, so it is never sent twice.
-    const text = opts.session?.systemPrompt;
-    const prompt = text === undefined ? {} : { systemPrompt: { mode: 'append', content: [{ type: 'text', text }] } };
+    // TRAE retains instructions on resume. Codex receives them on all paths.
     const created: NewSessionResponse = await conn.agent.request('session/new', {
       cwd: opts.cwd,
       mcpServers: [],
@@ -415,11 +463,11 @@ class AcpRuntime implements AgentRuntime {
     this.#sessionId = created.sessionId;
     // Checked before any prompt, a replayed one included (the ACP supervision
     // spec §3.2): a refused start closes this session and sends nothing.
-    const agentMode = this.#checkPosture(reportedMode(created));
+    const agentMode = this.#checkPosture(created);
 
     // Never for an unsupervised role, on any path to a new session (§3.4).
-    const unreplayed = this.#unsupervised && (opts.replay ?? []).length > 0;
-    if (unreplayed) refused.push(NO_REPLAY);
+    const unreplayed = (codex || this.#unsupervised) && (opts.replay ?? []).length > 0;
+    if (unreplayed) refused.push(codex ? 'Codex started fresh without replaying past actions' : NO_REPLAY);
     const mode: StartMode = !unreplayed && (await this.#maybeReplay(opts)) ? 'replayed' : 'fresh';
     // A start never returns a runtime closed for its posture (§3.2).
     if (this.#postureMessage !== undefined) throw new Error(this.#postureMessage);
@@ -445,7 +493,7 @@ class AcpRuntime implements AgentRuntime {
     const closed = await within(refusal('session/close', conn.agent.request('session/close', { sessionId: probe.sessionId })), ms);
     if (closed === TIMED_OUT) throw new Error(`the posture probe's session/close was not answered within ${ms / 1000} s`);
     if (closed !== undefined) throw new Error(`the posture probe could not be closed: ${closed}`);
-    this.#checkPosture(reported);
+    this.#checkPosture(probe);
     return reported;
   }
 
@@ -454,7 +502,11 @@ class AcpRuntime implements AgentRuntime {
    * (the ACP supervision spec §3.1), by throwing; else the mode, as the start
    * note gives it, for `StartResult.agentMode`.
    */
-  #checkPosture(reported: string | undefined): { agentMode?: string } {
+  #checkPosture(source: ModeSource, probed?: string): { agentMode?: string } {
+    if (this.#codexMode && (this.#codexStartupConflict || !codexModeMatches(source, this.#codexMode))) {
+      throw new Error(`${POSTURE_MISMATCH}: Codex did not confirm ${this.#codexMode} mode`);
+    }
+    const reported = reportedMode(source) ?? probed;
     const refusal = postureRefusal(this.#unsupervised, reported);
     if (refusal !== undefined) throw new Error(refusal);
     return reported === undefined ? {} : { agentMode: cutMode(reported) };
@@ -521,6 +573,7 @@ class AcpRuntime implements AgentRuntime {
     }
 
     const queue = new EventQueue();
+    this.#codexActions.clear();
     this.#turn = queue;
     this.#emitted = 0;
     this.#stderrMark = this.#proc.stderrBytes();
@@ -635,30 +688,37 @@ class AcpRuntime implements AgentRuntime {
   }
 
   #onUpdate(params: SessionNotification): void {
-    // An update for another session is not this one's: an agent may still be
-    // sending for the session it refused, or one it loaded. `#sessionId` is
-    // unset while a probe or a load runs, so their updates are dropped too.
-    if (params.sessionId !== this.#sessionId) return;
-    // The session's mode is watched at all times, inside a turn or not (the
-    // ACP supervision spec §3.2).
+    // During a probe or load, ignore history but check Codex mode announcements.
+    // Once established, only the active session can change its posture.
+    if (this.#sessionId !== undefined && params.sessionId !== this.#sessionId) return;
     const mode = updatedMode(params.update);
-    if (mode !== undefined) this.#watchMode(mode);
+    // A conflicting Codex announcement must not be hidden by a later response,
+    // including when an update precedes the session id in the handshake.
+    if (this.#codexMode && (params.update.sessionUpdate === 'config_option_update'
+      ? !codexModeMatches(params.update, this.#codexMode, false)
+      : params.update.sessionUpdate === 'current_mode_update' && mode !== this.#codexMode)) {
+      if (this.#sessionId === undefined) this.#codexStartupConflict = true;
+      else this.#closeForPosture(mode ?? '');
+      return;
+    }
+    if (this.#sessionId === undefined) return;
+    if (!this.#codexMode && !this.#unsupervised && mode !== undefined && postureOf(mode) === 'bypass') {
+      this.#closeForPosture(mode);
+    }
     const queue = this.#turn;
     // Updates outside a turn are dropped rather than buffered. They arrive during
     // `session/load` replay, and buffering them would deliver the agent's entire
     // history as the first thing the next turn emits.
     if (queue === undefined) return;
+    if (this.#codexMode && params.update.sessionUpdate === 'tool_call') {
+      const call = params.update;
+      this.#codexActions.set(call.toolCallId, codexAction(call.title, call.rawInput));
+    }
     const event = toDriverEvent(params.update);
     if (event !== undefined) {
       this.#emitted += 1;
       queue.push(event);
     }
-  }
-
-  /** A supervised session entering a bypass mode is closed for its posture (§3.2). */
-  #watchMode(mode: string): void {
-    if (this.#unsupervised || postureOf(mode) !== 'bypass') return;
-    this.#closeForPosture(mode);
   }
 
   /**
@@ -672,7 +732,9 @@ class AcpRuntime implements AgentRuntime {
     if (this.#closedReason !== undefined) return;
     this.#closedReason = 'posture';
     this.#closed = true;
-    const message = midSessionRefusal(mode);
+    const message = this.#codexMode
+      ? `${POSTURE_MISMATCH}: Codex changed its configured ${this.#codexMode} mode. The session was stopped.`
+      : midSessionRefusal(mode);
     this.#postureMessage = message;
     const open = this.#turn;
     if (open !== undefined) {
@@ -719,12 +781,17 @@ class AcpRuntime implements AgentRuntime {
         return;
       }
 
+      // Never persist an approval across users of a shared Codex account.
+      const options = this.#codexMode
+        ? params.options.filter((o) => o.kind === 'allow_once' || o.kind === 'reject_once')
+        : params.options;
+      if (this.#codexMode && !options.length) return answer({ kind: 'cancelled' });
       let answered = false;
       queue.push({
         kind: 'permission-request',
         requestId: String(params.toolCall.toolCallId),
-        action: params.toolCall.title ?? String(params.toolCall.toolCallId),
-        options: params.options.map(toPermissionOption),
+        action: this.#codexActions.get(params.toolCall.toolCallId) ?? params.toolCall.title ?? String(params.toolCall.toolCallId),
+        options: options.map(toPermissionOption),
         raw: params,
         resolve: (outcome) => {
           // Guarded because the core reaches this from several places -- a click, a
@@ -733,7 +800,8 @@ class AcpRuntime implements AgentRuntime {
           // believes it succeeded.
           if (answered) return;
           answered = true;
-          answer(outcome);
+          answer(this.#codexMode && outcome.kind === 'selected' && !options.some((o) => o.optionId === outcome.optionId)
+            ? { kind: 'cancelled' } : outcome);
         },
       });
     });
@@ -787,7 +855,9 @@ class AcpRuntime implements AgentRuntime {
     const sessionId = this.#sessionId;
     if (conn !== undefined && sessionId !== undefined) {
       try {
-        await conn.agent.request('session/close', { sessionId });
+        const closing = conn.agent.request('session/close', { sessionId });
+        if (this.#codexMode) await within(closing, PROBE_CLOSE_MS);
+        else await closing;
       } catch {
         // Optional method, possibly unimplemented, possibly a dead connection.
       }

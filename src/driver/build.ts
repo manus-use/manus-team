@@ -23,6 +23,7 @@ export function buildDriver(agent: AgentConfig): Driver {
         env: agent.env,
         clientName: PRODUCT_NAME,
         unsupervised: agent.unsupervised,
+        ...(agent.codexMode === undefined ? {} : { codexMode: agent.codexMode }),
       });
     case 'structured-cli':
       return createCliDriver({ command: agent.command, args: agent.args, env: agent.env });

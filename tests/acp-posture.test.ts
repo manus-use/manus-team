@@ -55,9 +55,10 @@ describe('updatedMode', () => {
 
 describe('postureOf', () => {
   it('is bypass for the listed ids, supervised for any other string, and unknown for none', () => {
-    expect(BYPASS_MODES).toEqual(['bypass_permissions', 'bypassPermissions']);
+    expect(BYPASS_MODES).toEqual(['bypass_permissions', 'bypassPermissions', 'agent-full-access']);
     expect(postureOf('bypass_permissions')).toBe('bypass');
     expect(postureOf('bypassPermissions')).toBe('bypass');
+    expect(postureOf('agent-full-access')).toBe('bypass');
     expect(postureOf('default')).toBe('supervised');
     expect(postureOf('yolo')).toBe('supervised');
     expect(postureOf(undefined)).toBe('unknown');
@@ -78,7 +79,7 @@ describe('postureRefusal: the table', () => {
     expect(postureRefusal(true, 'bypassPermissions')).toBeUndefined();
     expect(postureRefusal(true, 'default')).toBe(
       'approval posture mismatch: agent.unsupervised is set, but the agent asks for approvals (mode "default"); ' +
-        'give the agent its no-approval setting (one of bypass_permissions, bypassPermissions), or remove agent.unsupervised',
+        'give the agent its no-approval setting (one of bypass_permissions, bypassPermissions, agent-full-access), or remove agent.unsupervised',
     );
     expect(postureRefusal(true, undefined)).toBe(
       'approval posture mismatch: agent.unsupervised is set, but the agent reports no mode, so the gateway cannot confirm ' +

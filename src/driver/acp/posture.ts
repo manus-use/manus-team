@@ -10,11 +10,11 @@ import { redactKnownSecrets } from '../../secrets.js';
 
 /**
  * The mode ids known to mean that an agent acts without asking: TRAE CLI's, and
- * Claude's ACP adapter's. Any other mode counts as supervised, a deliberate
+ * Claude's and Codex's ACP adapters'. Any other mode counts as supervised, a deliberate
  * trade-off (§3.1): the mode is written in the session's start note so that an
  * agent with another no-approval mode can be seen.
  */
-export const BYPASS_MODES: readonly string[] = ['bypass_permissions', 'bypassPermissions'];
+export const BYPASS_MODES: readonly string[] = ['bypass_permissions', 'bypassPermissions', 'agent-full-access'];
 
 /** The phrase every refusal begins with, which the board classifies as a provider wall (§5). */
 export const POSTURE_MISMATCH = 'approval posture mismatch';
@@ -83,6 +83,22 @@ export function updatedMode(update: { sessionUpdate: string; currentModeId?: unk
 export function postureOf(mode: string | undefined): Posture {
   if (mode === undefined) return 'unknown';
   return BYPASS_MODES.includes(mode) ? 'bypass' : 'supervised';
+}
+
+/** Codex accepts settings optimistically. Verify every mode field the peer
+ * returns, including contradictory legacy and config-option values. */
+export function codexModeMatches(source: ModeSource, expected: string, requireMode = true): boolean {
+  const modes: unknown[] = [];
+  if (source.modes != null) modes.push(source.modes.currentModeId);
+  for (const option of source.configOptions ?? []) {
+    if (!option || typeof option !== 'object') continue;
+    const o = option as Record<string, unknown>;
+    if (o['id'] === 'mode' || o['category'] === 'mode') {
+      if (!isSelect(option)) return false;
+      modes.push(option.currentValue);
+    }
+  }
+  return (!requireMode || modes.length > 0) && modes.every((value) => value === expected);
 }
 
 /** A mode id as a note or a message gives it, before any quoting: the agent's text, masked, then cut to 80 characters. */

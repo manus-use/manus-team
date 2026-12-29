@@ -7,7 +7,7 @@ import type { Role, Skill } from '../roles.js';
  *
  * A renderer is one coding agent's format. It decides which roles it takes, and
  * says, as files and launch arguments, what a role becomes; `./native.ts` reads
- * the role's files, writes the package and says where it is. bytesec and TRAE
+ * the role's files, writes the package and says where it is. ByteSec, Codex and TRAE
  * CLI have one each; Claude Code's is a later one behind the same interface.
  */
 
@@ -26,11 +26,13 @@ export interface SkillFiles {
 
 /**
  * What a session is given at its start, beside its arguments and environment
- * (traex renderer spec §3, §5): a system prompt, and the only skills it may use.
+ * a system prompt and the role's skills. Provider-level skills may also exist.
  */
 export interface LaunchSession {
   systemPrompt?: string;
   skills: readonly string[];
+  /** Presence selects the Codex session format, including an empty skill set. */
+  codexSkills?: { root: string; key: string; files: readonly PackageFile[] };
 }
 
 /** What a run is given to use a package: arguments after its agent's own, environment, and session fields. */
@@ -64,5 +66,5 @@ export interface Renderer {
   /** The package's files, from the role.md bytes the claim read and the skills as read now. */
   files(role: Role, roleMd: Buffer | undefined, skills: readonly SkillFiles[]): PackageFile[];
   /** How a run uses the package written at `dir`. */
-  launch(role: Role, dir: string): Launch;
+  launch(role: Role, dir: string, snapshot?: { files: readonly PackageFile[]; scope?: string }): Launch;
 }

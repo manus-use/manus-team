@@ -1115,7 +1115,7 @@ export class Dispatcher {
     const runId = claimed.run.runId;
     let rendered: Rendered;
     try {
-      rendered = renderNative(root, role, native.renderer, claimed.roleMdBytes);
+      rendered = renderNative(root, role, native.renderer, claimed.roleMdBytes, `task:${claimed.run.taskId}`);
     } catch (err) {
       this.#note(
         `kanban: run ${runId}: rendering role ${role.name} for ${native.renderer.id} failed, ` +

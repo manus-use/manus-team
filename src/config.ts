@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkZone } from './cron/schedule.js';
@@ -59,6 +59,8 @@ export interface AgentConfig {
   /** Which driver runs the agent. One of `KNOWN_DRIVERS`. */
   driver: KnownDriver;
   command: string;
+  /** Requested and verified for the Codex ACP adapter only. */
+  codexMode?: CodexMode;
   args: readonly string[];
   /** Extra environment for the agent process. Where credentials go. */
   env: Readonly<Record<string, string>>;
@@ -94,6 +96,43 @@ export interface AgentConfig {
    * renderer takes its role.
    */
   maxSteps?: number;
+}
+
+export type CodexMode = 'read-only' | 'workspace-write' | 'agent-full-access';
+
+export function isCodexAdapter(command: string): boolean {
+  return basename(command) === 'codex-acp';
+}
+
+/** Both sources of role configuration and the direct ACP driver use the same opt-in rules. */
+export function codexSettings(
+  agent: Pick<AgentConfig, 'driver' | 'command' | 'args' | 'unsupervised' | 'env'>,
+  mode: string | undefined,
+): { codexMode?: CodexMode } {
+  if (basename(agent.command) === 'codex') {
+    throw new ConfigError('agent.command: use codex-acp with agent.driver: acp. The codex CLI does not speak ACP or the ByteSec JSON protocol.');
+  }
+  if (!isCodexAdapter(agent.command)) {
+    if (mode !== undefined) throw new ConfigError('agent.codexMode requires agent.command: codex-acp');
+    return {};
+  }
+  if (agent.driver !== 'acp' || agent.args.length > 0) {
+    throw new ConfigError('codex-acp requires agent.driver: acp and no agent.args');
+  }
+  if (agent.env['INITIAL_AGENT_MODE'] !== undefined) {
+    throw new ConfigError('codex-acp: set agent.codexMode instead of INITIAL_AGENT_MODE');
+  }
+  if (agent.env['CODEX_CONFIG'] !== undefined) {
+    throw new ConfigError('codex-acp: CODEX_CONFIG is reserved for gateway tools. Use CODEX_HOME/config.toml for provider settings.');
+  }
+  const selected = mode ?? 'read-only';
+  if (selected !== 'read-only' && selected !== 'workspace-write' && selected !== 'agent-full-access') {
+    throw new ConfigError('agent.codexMode must be read-only, workspace-write or agent-full-access');
+  }
+  if ((selected === 'agent-full-access') !== agent.unsupervised) {
+    throw new ConfigError('codex-acp: agent.codexMode: agent-full-access and agent.unsupervised: true must be set together. This disables sandbox and approval protections.');
+  }
+  return { codexMode: selected };
 }
 
 export interface GatewayConfig {
@@ -713,17 +752,18 @@ function legacyAgent(env: Env, file: FileConfig, opts: LoadOptions = {}): AgentC
     driverFromEnv === undefined ? driverOf(file.agent.driver ?? 'acp') : driverOf(driverFromEnv, 'MT_AGENT_DRIVER');
   const unsupervised = envFlag(env, 'MT_AGENT_UNSUPERVISED') ?? file.agent.unsupervised ?? false;
   requireSupervisionMatch(driver, unsupervised);
+  const extra = agentEnv(
+    opts.unsetPassEnv === undefined
+      ? env
+      : withUnsetRecorded('default', env, file.agent.passEnv, opts.unsetPassEnv),
+    file.agent.passEnv,
+  );
   return {
     driver,
     command,
     args,
-    // The MT_/LARK_ refusal still applies to every name: passEnvValues checks it first.
-    env: agentEnv(
-      opts.unsetPassEnv === undefined
-        ? env
-        : withUnsetRecorded('default', env, file.agent.passEnv, opts.unsetPassEnv),
-      file.agent.passEnv,
-    ),
+    env: extra,
+    ...codexSettings({ driver, command, args, unsupervised, env: extra }, file.agent.codexMode),
     unsupervised,
     passEnv: file.agent.passEnv,
     readOnlyTools: file.agent.readOnlyTools,
@@ -939,6 +979,7 @@ interface FileConfig {
   agent: {
     driver: string | undefined;
     command: string | undefined;
+    codexMode: string | undefined;
     args: readonly string[];
     passEnv: readonly string[];
     unsupervised: boolean | undefined;
@@ -970,6 +1011,7 @@ function emptyFile(): FileConfig {
     agent: {
       driver: undefined,
       command: undefined,
+      codexMode: undefined,
       args: [],
       passEnv: [],
       unsupervised: undefined,
@@ -1033,6 +1075,7 @@ function parseFile(path: string, text: string): FileConfig {
   reject(path, 'agent', agentRaw, [
     'driver',
     'command',
+    'codexMode',
     'args',
     'passEnv',
     'unsupervised',
@@ -1073,6 +1116,7 @@ function parseFile(path: string, text: string): FileConfig {
   out.agent = {
     driver: str(path, 'agent.driver', agentRaw['driver']),
     command: str(path, 'agent.command', agentRaw['command']),
+    codexMode: str(path, 'agent.codexMode', agentRaw['codexMode']),
     args: agentArgs(path, agentRaw['args']),
     passEnv: strings(path, 'agent.passEnv', agentRaw['passEnv']),
     unsupervised: bool(path, 'agent.unsupervised', agentRaw['unsupervised']),

@@ -464,6 +464,7 @@ export function agentSnapshot(role: Role): AgentSnapshot {
     command: role.agent.command,
     args: [...role.agent.args],
     unsupervised: role.agent.unsupervised,
+    ...(role.agent.codexMode === undefined ? {} : { codexMode: role.agent.codexMode }),
     envNames: Object.keys(role.agent.env).sort(),
   };
 }

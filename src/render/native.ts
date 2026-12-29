@@ -18,6 +18,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { NAME_PATTERN } from '../names.js';
 import { isOwnSkill, skillMdName, withSkillName, type Role } from '../roles.js';
+import { codexRenderer } from './codex.js';
 import { bytesecRenderer } from './bytesec.js';
 import type { PlaceGit } from './git.js';
 import { copyName, traexRenderer } from './traex.js';
@@ -61,7 +62,7 @@ import type { Launch, PackageFile, Renderer, SkillFiles } from './types.js';
  */
 
 /** The renderers, in the order they are asked. */
-const RENDERERS: readonly Renderer[] = [bytesecRenderer, traexRenderer];
+const RENDERERS: readonly Renderer[] = [bytesecRenderer, traexRenderer, codexRenderer];
 
 /** The most a package may hold: rendering reads it whole at each claim. */
 export const MAX_PACKAGE_BYTES = 16 * 1024 * 1024;
@@ -140,7 +141,7 @@ export interface Rendered extends Launch {
  * and say how a run uses it. Throws when it cannot: the caller falls back to
  * the task prompt.
  */
-export function renderNative(root: string, role: Role, renderer: Renderer, roleMd: Buffer | undefined): Rendered {
+export function renderNative(root: string, role: Role, renderer: Renderer, roleMd: Buffer | undefined, scope?: string): Rendered {
   const budget: Budget = { role: role.name, files: 0, bytes: 0 };
   const files = renderer.files(role, roleMd, renderer.packagedSkills(role).map((s) => readSkill(s, budget)));
   checkFiles(role, files);
@@ -174,7 +175,7 @@ export function renderNative(root: string, role: Role, renderer: Renderer, roleM
       rmSync(aside, { recursive: true, force: true });
     }
   }
-  return { dir, hash, files, ...renderer.launch(role, dir) };
+  return { dir, hash, files, ...renderer.launch(role, dir, { files, ...(scope === undefined ? {} : { scope }) }) };
 }
 
 /**
@@ -195,6 +196,31 @@ function stage(parent: string, files: readonly PackageFile[], prefix = STAGING):
     throw err;
   }
   return staging;
+}
+
+/** Use the same exclusive writes as the shared renderer. Only expose the
+ * copied skills, never the gateway home or the shared package. */
+export function stageCodexSkills(root: string, key: string, files: readonly PackageFile[]): string {
+  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid Codex skill directory');
+  for (const { path } of files) {
+    if (!path.startsWith('.agents/skills/') || path.includes('\\') ||
+        path.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+      throw new Error('Invalid Codex skill path');
+    }
+  }
+  // This reserved directory is outside per-role sweeps. sweepRoles removes
+  // leftovers on boot, before the first task or fire starts.
+  const parent = privateDir(privateDir(root), '.codex-sessions');
+  const dir = join(parent, key);
+  if (lstatSync(dir, { throwIfNoEntry: false })) throw new Error('Codex skill directory already in use');
+  const staging = stage(parent, files);
+  try {
+    renameSync(staging, dir);
+    return dir;
+  } catch (err) {
+    rmSync(staging, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 /**

@@ -125,15 +125,19 @@ agent:
   # The agent binary, on PATH or absolute.
   command: claude-agent-acp
 
+  # To use Codex, replace the command above with codex-acp and keep args empty.
+  # Its default is read-only. To permit local workspace edits, set
+  # codexMode: workspace-write
+  # See docs/configuration.md for installation, auth and approval requirements.
+
   # A list, or one string split on whitespace with quotes honoured. Not a shell:
   # $HOME and $(...) are passed through literally, because the agent is spawned
   # with shell: false.
   args: []
 
-  # Required by, and only by, structured-cli. A written acknowledgement that the
-  # agent will edit files and run commands with no approval card and no gate from
-  # the operate allowlist. Setting it next to the acp driver is an error: a config
-  # must not claim a posture the gateway is not in.
+  # Required for structured-cli and for ACP agents that run without approvals.
+  # Codex additionally requires codexMode: agent-full-access for this setting.
+  # That removes sandbox restrictions and the human approval step.
   # unsupervised: true
 
   # Variables forwarded to the agent from the gateway's own environment. Names

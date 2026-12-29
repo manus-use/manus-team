@@ -410,9 +410,9 @@ describe('requestReview', () => {
 });
 
 describe('requestChanges', () => {
-  function reviewed(agent = AGENT, providerSessionId: string | null = 'prov_impl') {
+  function reviewed(agent = AGENT, providerSessionId: string | null = 'prov_impl', first = AGENT) {
     const task = newTask(h.db, { reviewer: REVIEWER });
-    const work = claimed(h.db, task.taskId);
+    const work = claimed(h.db, task.taskId, { agentConfig: first });
     createSession(
       h.db,
       {
@@ -447,6 +447,12 @@ describe('requestChanges', () => {
       reviewer: 'reviewer',
       reviewerKind: 'role',
     });
+  });
+
+  it('never resumes a Codex work session after its sandbox mode changes', () => {
+    const common = { ...AGENT, driver: 'acp', command: 'codex-acp', args: [], unsupervised: false } as const;
+    const r = reviewed({ ...common, codexMode: 'read-only' }, 'p1', { ...common, codexMode: 'workspace-write' });
+    expect(r.rework.seededFromRun).toBeNull();
   });
 
   it('does not seed a rework on another agent, or from a session that saw no provider session', () => {

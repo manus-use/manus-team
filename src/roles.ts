@@ -9,6 +9,7 @@ import {
   agentArgs,
   bool,
   checkCommand,
+  codexSettings,
   driverOf,
   passEnvValues,
   positiveInt,
@@ -216,7 +217,7 @@ export function loadRoleDir(
     configPath,
     'agent',
     agentRaw,
-    ['driver', 'command', 'args', 'unsupervised', 'passEnv', 'readOnlyTools', 'maskExempt', 'native', 'skills', 'maxSteps'],
+    ['driver', 'command', 'args', 'codexMode', 'unsupervised', 'passEnv', 'readOnlyTools', 'maskExempt', 'native', 'skills', 'maxSteps'],
     HINTS,
   );
   if (root['agent'] === undefined || root['agent'] === null) {
@@ -256,6 +257,11 @@ export function loadRoleDir(
     }
   }
 
+  const extra = { ...fromGateway, ...fromFile };
+  const codex = codexSettings(
+    { driver, command, args, unsupervised, env: extra },
+    str(configPath, 'agent.codexMode', agentRaw['codexMode']),
+  );
   const { skills: own, notes } = readSkills(dir);
   const imported = importSkills(name, configPath, strings(configPath, 'agent.skills', agentRaw['skills']), own, env);
   const skills = [...own, ...imported];
@@ -278,7 +284,8 @@ export function loadRoleDir(
         driver,
         command,
         args,
-        env: { ...fromGateway, ...fromFile },
+        env: extra,
+        ...codex,
         unsupervised,
         passEnv,
         readOnlyTools: strings(configPath, 'agent.readOnlyTools', agentRaw['readOnlyTools']),
@@ -289,7 +296,7 @@ export function loadRoleDir(
       roleMdPath: readRoleMd(dir),
       skills,
       // Empty values are not secrets, and the registry ignores short ones (spec §10.1).
-      secretValues: secretValuesOf({ ...fromGateway, ...fromFile }, maskExempt),
+      secretValues: secretValuesOf(extra, maskExempt),
       ...(traexSkillDirs === undefined ? {} : { traexSkillDirs }),
       ...(maxRunning === undefined ? {} : { maxRunning }),
       ...(permission === undefined ? {} : { kanbanPermission: permission }),
