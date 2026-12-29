@@ -298,7 +298,7 @@ describe('chat', () => {
     const r = await say('workflow start vi-sync');
     const lines = r.split('\n');
     expect(lines[0]).toMatch(/^Started vi-sync as `w_[0-9a-z]+`, 1 task, on board \*\*vi\*\*:$/);
-    expect(lines.slice(2)).toEqual(['Its tasks are on board **vi**: `/kanban task list board:vi` lists that board.', HEARS]);
+    expect(lines.slice(2)).toEqual(['Its tasks are on board **vi**: `/kanban task list --board vi` lists that board.', HEARS]);
     expect(service.show(ids(r)[0] ?? '')).toMatchObject({ ok: true, view: { task: { board: 'vi' } } });
   });
 
@@ -309,7 +309,7 @@ describe('chat', () => {
     expect(onVi).not.toMatch(/Its tasks are on board/);
     const home = await say('workflow start home-sync');
     expect(home.split('\n')[0]).toMatch(/, on board \*\*default\*\*:$/);
-    expect(home).toMatch(/Its tasks are on board \*\*default\*\*: `\/kanban task list board:default` lists that board\./);
+    expect(home).toMatch(/Its tasks are on board \*\*default\*\*: `\/kanban task list --board default` lists that board\./);
   });
 
   it("starts a file naming its board from a chat on an archived board, a file naming none refused in today's sentence", async () => {
@@ -330,39 +330,51 @@ describe('chat', () => {
     expect(list).not.toContain('- **plain** · params: none · board');
   });
 
-  describe('task list board:', () => {
+  describe('stats and task list --board', () => {
+    it('allows talk readers to count on another board without switching or starting work', async () => {
+      await say('workflow start vi-sync');
+      const report = await say('stats --board vi --workflow vi-sync', GUEST);
+      expect(report).toContain('Tasks: 1 · Workflow instances: 1');
+      expect(report).toMatch(/vi-sync\s+running=1/);
+      expect(await say('stats', GUEST)).toContain('Tasks: 0 · Workflow instances: 0');
+      expect(await say('stats --board unknown')).toContain('no board unknown');
+      expect(await say('stats --board vi --board default')).toContain('Usage');
+      expect(await say('task list board:vi', GUEST)).toContain('Usage: `/kanban task list');
+      expect(await say('stats board:vi', GUEST)).toContain('--board <name>');
+    });
+
     it("lists a named board's tasks under its header from a chat on another, the chat's board unchanged", async () => {
       const started = await say('workflow start vi-sync');
       const id = ids(started)[0] ?? '';
-      const r = await say('task list board:vi');
+      const r = await say('task list --board vi');
       expect(r.split('\n')[0]).toBe('Board **vi**:');
       expect(r).toContain(id);
-      expect(await say('task list blocked board:vi')).toBe('No blocked tasks on board vi.');
-      expect(await say('task list board:vi all')).toContain(id);
+      expect(await say('task list blocked --board vi')).toBe('No blocked tasks on board vi.');
+      expect(await say('task list --board vi all')).toContain(id);
       expect(await say('task list')).toBe('No open tasks. `/kanban task list all` shows done and archived ones too.');
     });
 
     it('refuses a board that does not exist, and names default when given', async () => {
-      expect(await say('task list board:nowhere')).toBe('Not done: there is no board nowhere');
-      expect(await say('task list board:default')).toBe('No open tasks on board default. `/kanban task list all board:default` shows done and archived ones too.');
+      expect(await say('task list --board nowhere')).toBe('Not done: there is no board nowhere');
+      expect(await say('task list --board default')).toBe('No open tasks on board default. `/kanban task list all --board default` shows done and archived ones too.');
     });
 
     it('lists an archived board under its archived line, and gives its empty answer after it', async () => {
       createBoard(t.db, 'old', ALICE, NOW);
       archiveBoard(t.db, 'old', ALICE, NOW);
-      expect(await say('task list board:old')).toBe(
-        ['Board **old** is archived: nothing is added to it.', 'No open tasks on board old. `/kanban task list all board:old` shows done and archived ones too.'].join('\n'),
+      expect(await say('task list --board old')).toBe(
+        ['Board **old** is archived: nothing is added to it.', 'No open tasks on board old. `/kanban task list all --board old` shows done and archived ones too.'].join('\n'),
       );
     });
 
     it("carries board: in the 30-line cut's hint", async () => {
       for (let n = 0; n < 31; n += 1) newTask(t.db, { board: 'vi', title: `Task ${n}` });
-      const lines = (await say('task list board:vi')).split('\n');
-      expect(lines.at(-1)).toBe('… and 1 more. `/kanban task list <todo|ready|running|review|reviewing|blocked|done|archived|all> board:vi` narrows it.');
+      const lines = (await say('task list --board vi')).split('\n');
+      expect(lines.at(-1)).toBe('… and 1 more. `/kanban task list <todo|ready|running|review|reviewing|blocked|done|archived|all> --board vi` narrows it.');
     });
 
     it('is talk tier, as the list is: a sender without operator tier is answered, where a start is refused', async () => {
-      expect(await say('task list board:vi', GUEST)).toBe('No open tasks on board vi. `/kanban task list all board:vi` shows done and archived ones too.');
+      expect(await say('task list --board vi', GUEST)).toBe('No open tasks on board vi. `/kanban task list all --board vi` shows done and archived ones too.');
       expect(await say('workflow start vi-sync', GUEST)).toMatch(/needs operator permission/);
     });
   });
@@ -374,7 +386,7 @@ describe("the reply's pointer", () => {
     const text = renderStarted({ instance: { instanceId: 'w_1', name: 'vi-sync', board: 'vi' }, tasks, count: 100, people: false }, 'chat', (a) => `role ${a.name}`, undefined, 'default');
     const lines = text.split('\n');
     expect(text.length).toBeLessThan(3800);
-    expect(lines.at(-2)).toBe('Its tasks are on board **vi**: `/kanban task list board:vi` lists that board.');
+    expect(lines.at(-2)).toBe('Its tasks are on board **vi**: `/kanban task list --board vi` lists that board.');
     expect(lines.at(-3)).toMatch(/^… and \d+ more: `\/kanban workflow show w_1` lists them all\.$/);
   });
 });

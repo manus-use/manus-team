@@ -67,6 +67,7 @@ describe('the running sender', () => {
     allowed = false;
     expect(read('task list')).toMatchObject({ code: 'unauthorized' });
     expect(read('board list')).toMatchObject({ code: 'unauthorized' });
+    expect(read('stats')).toMatchObject({ code: 'unauthorized' });
     expect(read('task list', '--board', 'missing')).toMatchObject({ code: 'unauthorized' });
     allowed = true;
     retire();
@@ -120,7 +121,9 @@ describe('the running sender', () => {
     for (const extra of [{ cron: 'list' }, { wake: 'show' }, { run: 'run' }, { nudge: true }, { board: 'second' }, { sender }]) {
       expect(await handler.handle({ chat_read: 'task list', token, args: [], ...extra })).toMatchObject({ code: 'bad_request' });
     }
-    for (const [verb, ...args] of [['task new'], ['board use', 'second'], ['workflow start'],
+    for (const [verb, ...args] of [['stats', 'board:second'], ['task list', 'board:second'], ['workflow instances', 'board:second'],
+      ['stats', '--board', 'second', '--board', 'default'], ['stats', '--workflow', '../x'],
+      ['stats', '--offset', '-1'], ['stats', '--turn', 't_1'], ['stats', 'unused'], ['task new'], ['board use', 'second'], ['workflow start'],
       ['board list', 'other'], ['board list', '--board', 'second'], ['task list', '--board', 'all'],
       ['task list', '--board', 'second', '--board', 'default'], ['task list', '--board='], ['workflow list', '--board', '../second'], ['task list', 'bad'],
       ['task show'], ['workflow preview', 'vendors', '--param', 'bad'], ['workflow list', 'junk'], ['workflow show', 'id', '--plan'],
@@ -146,14 +149,31 @@ describe('chat board projections', () => {
     const seen = new Set<string>();
     const before = changes();
     for (const match of table.matchAll(/`mt kanban ([^`]+)`/g)) {
-      const [group, action, ...args] = (match[1] ?? '').split(' ');
-      const verb = group + ' ' + action;
+      const [group, ...rest] = (match[1] ?? '').split(' ');
+      const verb = group === 'stats' ? group : group + ' ' + rest[0];
+      const args = group === 'stats' ? rest : rest.slice(1);
       seen.add(verb);
       const id = group === 'task' ? taskId : start.instance.instanceId;
       const filled = args.map((arg) => arg.replace('<id>', id).replace('<name>', 'weekly-report'));
       expect(read(verb, ...filled), match[0]).toMatchObject({ ok: true });
     }
     expect(seen).toEqual(new Set(CHAT_READS));
+    expect(changes()).toEqual(before);
+  });
+
+  it('keeps exact totals across chat pages and gives display names without identifiers or task text', () => {
+    newTask(t.db, { title: 'private title', assignee: { kind: 'human', name: ALICE } });
+    for (let i = 0; i < 13; i++) newTask(t.db, { assignee: { kind: 'role', name: 'worker-' + i } });
+    const before = changes();
+    const answer = read('stats');
+    expect(answer).toMatchObject({ total_tasks: 14, count: 14, next_offset: 12, by_status: { ready: 14 } });
+    expect(answer.by_assignee).toContainEqual(expect.objectContaining({ assignee: { kind: 'human', name: 'Alice' } }));
+    expect(JSON.stringify(answer)).not.toMatch(/private title|on_alice|lark:/);
+    const next = read('stats', '--offset', '12');
+    expect(next).toMatchObject({ total_tasks: 14, next_offset: null });
+    expect(next.by_assignee).toHaveLength(2);
+    expect(read('stats', '--board', 'second')).toMatchObject({ total_tasks: 0, board: 'second' });
+    expect(read('stats', '--board', 'missing')).toMatchObject({ code: 'unknown_board' });
     expect(changes()).toEqual(before);
   });
 

@@ -383,16 +383,16 @@ describe('/kanban workflow list, instances, show and archive', () => {
     expect((await chat.run('workflow instances', message(TEAM), TEAM)).text).toBe(
       'No running or blocked workflow instances. `/kanban workflow instances all` shows done and archived ones too.',
     );
-    const listed = (await chat.run('workflow instances board:research', message(TEAM, { sender: GUEST }), TEAM)).text;
+    const listed = (await chat.run('workflow instances --board research', message(TEAM, { sender: GUEST }), TEAM)).text;
     expect(listed).toMatch(new RegExp(`^Workflow instances on board \\*\\*research\\*\\*:\\n- \`${id}\` \\*\\*vendor-eval\\*\\* running`));
-    expect((await chat.run('workflow instances all board:research', message(TEAM), TEAM)).text).toContain(id);
-    expect((await chat.run('workflow instances board:nowhere', message(TEAM), TEAM)).text).toBe('Not done: there is no board nowhere');
+    expect((await chat.run('workflow instances all --board research', message(TEAM), TEAM)).text).toContain(id);
+    expect((await chat.run('workflow instances --board nowhere', message(TEAM), TEAM)).text).toBe('Not done: there is no board nowhere');
   });
 
   it('says how to see an empty named board\'s finished instances', async () => {
     createBoard(t.db, 'research', 'lark:on_owner', NOW);
-    expect((await chat.run('workflow instances board:research', message(TEAM), TEAM)).text).toBe(
-      'No running or blocked workflow instances on board **research**. `/kanban workflow instances all board:research` shows done and archived ones too.',
+    expect((await chat.run('workflow instances --board research', message(TEAM), TEAM)).text).toBe(
+      'No running or blocked workflow instances on board **research**. `/kanban workflow instances all --board research` shows done and archived ones too.',
     );
   });
 

@@ -117,7 +117,7 @@ export function listText(
   if (shown.length === 0) {
     return [
       filter === undefined
-        ? `no open tasks ${on}; mt kanban task list all shows done and archived ones too`
+        ? `no open tasks ${on}; mt kanban task list all${board === 'default' ? '' : ' --board ' + line(board, 80)} shows done and archived ones too`
         : `no ${filter === 'all' ? '' : `${filter} `}tasks ${on}`,
     ];
   }
@@ -402,7 +402,7 @@ export function instancesText(
   const on = `on board ${line(opts.board, 80)}`;
   const past = opts.total > opts.read ? [`only the ${opts.read} newest are read; an older instance is shown by its id, with mt kanban workflow show`] : [];
   if (summaries.length === 0) {
-    return [opts.all ? `no workflow instances ${on}` : `no running or blocked workflow instances ${on}; mt kanban workflow instances all shows done and archived ones too`, ...past];
+    return [opts.all ? `no workflow instances ${on}` : `no running or blocked workflow instances ${on}; mt kanban workflow instances all${opts.board === 'default' ? '' : ' --board ' + line(opts.board, 80)} shows done and archived ones too`, ...past];
   }
   const rows = summaries.map((s) => [
     s.instance.instanceId,

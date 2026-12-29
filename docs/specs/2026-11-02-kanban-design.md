@@ -2399,7 +2399,7 @@ in it would overwrite each other as two tasks' would.
 | `/kanban board set <name> max_running <number\|none>` · `… workspace <workspace\|none>` | operate | §16.6 |
 | `/kanban board archive <name>` | operate | §16.8 |
 
-*Amended by the workflows spec §19.* `/kanban task list [status|all] board:<name>`, at talk tier,
+*Amended by the workflows spec §19.* `/kanban task list [status|all] --board <name>`, at talk tier,
 lists another board's tasks from chat, archived boards included, without moving the chat; a board
 that does not exist is refused `unknown_board`.
 
@@ -2430,7 +2430,7 @@ that cannot be valid does not look like one that is. A `set` that changes neithe
   `default`. A chat on an archived board is told to move first, and nothing is created.
 - **`/kanban task list`** shows the chat's board alone, under a line naming it unless it is `default`.
   `all` keeps its meaning, every status, on this board; `/kanban board list` is the view across boards.
-  *Amended by the workflows spec §19.* With `board:<name>`, as `/kanban task list blocked board:vi`,
+  *Amended by the workflows spec §19.* With `--board <name>`, as `/kanban task list blocked --board vi`,
   it shows that board instead, under a line naming it, `default` included, with a line saying so
   when the board is archived; `all` keeps its meaning there. The chat stays on its board.
 - **`/kanban task show <id>`**, and every command that names a task, work on any board by the task's id:

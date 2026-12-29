@@ -1725,11 +1725,22 @@ const NONE_UNMADE: UnmadeSteps = { waiting: 0, skippedUnsettled: 0, skippedSettl
  * one is; a skipped step settled, as finished; a handler never routed to, as
  * nothing.
  */
-export function instanceStatus(phases: readonly Phase[], unmade: UnmadeSteps = NONE_UNMADE): InstanceState {
-  const total = phases.length + unmade.waiting + unmade.skippedUnsettled + unmade.skippedSettled;
-  const done = phases.filter((p) => p === 'done' || p === 'archived').length + unmade.skippedSettled;
-  const blocked = phases.filter((p) => p === 'blocked').length;
-  const status: InstanceStatus = phases.every((p) => p === 'archived')
+export function instanceStatus(
+  phases: readonly (Phase | { phase: Phase; n: number })[], unmade: UnmadeSteps = NONE_UNMADE,
+): InstanceState {
+  // Both individual tasks and grouped reads use the same rule, without expanding counts into task arrays.
+  let total = unmade.waiting + unmade.skippedUnsettled + unmade.skippedSettled;
+  let done = unmade.skippedSettled;
+  let blocked = 0;
+  let archived = true;
+  for (const entry of phases) {
+    const { phase, n } = typeof entry === 'string' ? { phase: entry, n: 1 } : entry;
+    total += n;
+    if (phase !== 'archived') archived = false;
+    if (phase === 'done' || phase === 'archived') done += n;
+    if (phase === 'blocked') blocked += n;
+  }
+  const status: InstanceStatus = archived
     ? 'archived'
     : done === total
       ? 'done'

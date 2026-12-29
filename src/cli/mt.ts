@@ -88,6 +88,7 @@ const USAGE = [
   SERVICE_USAGE,
   '  mt update [--check | --yes]',
   AUTH_USAGE,
+  '  mt kanban stats [--board <name>] [--workflow <name>] [--json]',
   '  mt kanban board list [all] [--json]',
   '  mt kanban board create <name> [--json]',
   '  mt kanban board set <name> max_running <number|none> [--json]',
@@ -120,9 +121,9 @@ const USAGE = [
   '  mt kanban workflow reconcile <instance> [--board <name>] [--json]',
   '  mt kanban people [--json]',
   'Chat agents can read through the gateway (JSON only). Use /kanban for changes outside dispatch.',
-  '  board list [all], task list, task show, workflow list, workflow instances, workflow show and workflow preview',
-  '  Lists and previews default to the chat board. Use --board <name> on task and workflow reads to select another.',
-  '  Show finds IDs across boards. With --board it checks the board. Use --offset N for another page of 30 (except task show).',
+  '  stats, board list [all], task list, task show, workflow list, workflow instances, workflow show and workflow preview',
+  '  Stats, lists and previews default to the chat board. Use --board <name> to select another.',
+  '  Show finds IDs across boards. With --board it checks the board. Use --offset N with next_offset for another page.',
   'Chat dispatch (role permission dispatch and an operator sender, only with the current --turn <id>):',
   '  task new <title> --assignee <role>, workflow start <name> [--param key=value]..., task comment <id> <text>',
   '  Optional --key <name> for another action of the same kind. Use --wake only on creation or start.',
@@ -167,7 +168,7 @@ function gate(argv: readonly string[], io: MtIo): number {
  * The operator's groups (spec §2.6), which refuse to run in an agent's shell.
  * Every other `mt kanban <command>` is the worker CLI's (spec §7.3).
  */
-const OPERATOR_GROUPS: readonly string[] = ['task', 'board', 'gate', 'workflow', 'people'];
+const OPERATOR_GROUPS: readonly string[] = ['stats', 'task', 'board', 'gate', 'workflow', 'people'];
 
 /** The subcommands whose name a run's refusal gives: `mt kanban board set`, not just `mt kanban board`. */
 const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
@@ -176,6 +177,7 @@ const SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   gate: ['add', 'list', 'remove'],
   workflow: ['list', 'instances', 'show', 'preview', 'start', 'apply', 'archive', 'reconcile'],
   people: [],
+  stats: [],
 };
 
 /**

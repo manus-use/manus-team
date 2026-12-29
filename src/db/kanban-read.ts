@@ -744,6 +744,32 @@ export function boardList(db: Db, board?: string): BoardEntry[] {
     .map((task) => ({ task, status: statusOf(db, task) }));
 }
 
+/** Group only the facts used by displayStatus. An undecided run is always open,
+ * and a task belongs to at most one workflow, so neither join multiplies tasks. */
+export function taskStatusCounts(db: Db, board: string, workflow?: string) {
+  const members = workflow === undefined ? '' : `
+    JOIN kanban_workflow_tasks m ON m.task_id = t.task_id
+    JOIN kanban_workflow_instances i ON i.instance_id = m.instance_id AND i.board = t.board AND i.name = @workflow`;
+  return db.prepare<[{ board: string; workflow?: string }], {
+    kind: Assignee['kind'] | null; name: string | null; phase: Phase;
+    run: RunKind | null; waiting: number; n: number;
+  }>(`SELECT t.assignee_kind AS kind, t.assignee AS name, t.phase, r.kind AS run,
+             CASE WHEN t.phase IN ('open', 'review') THEN EXISTS (
+               SELECT 1 FROM kanban_links l JOIN kanban_tasks p ON p.task_id = l.parent_id
+                WHERE l.child_id = t.task_id AND p.phase NOT IN ('done', 'archived')
+             ) ELSE 0 END AS waiting, count(*) AS n
+        FROM kanban_tasks t ${members}
+        LEFT JOIN kanban_runs r ON r.task_id = t.task_id AND r.ended_at IS NULL AND r.outcome IS NULL
+       WHERE t.board = @board
+       GROUP BY t.assignee_kind, t.assignee, t.phase, r.kind, waiting
+       ORDER BY t.assignee IS NULL, t.assignee, t.assignee_kind`)
+    .all(workflow === undefined ? { board } : { board, workflow })
+    .map((r) => ({
+      assignee: assignee(r.kind, r.name), n: r.n,
+      status: displayStatus({ phase: r.phase, parentsFinished: !r.waiting, undecidedRun: r.run ?? undefined }),
+    }));
+}
+
 /**
  * When each task of a board last changed phase (kanban spec §22.3): the time of
  * its newest event among those that set one, as db/kanban.ts writes them --
@@ -1184,21 +1210,30 @@ export function membersWithTasks(db: Db, instanceId: string): Array<MemberRow & 
   });
 }
 
+/** All workflow starts and applied DAGs, including historical definitions.
+ * Read only identities for stats, never DAGs, parameters or execution plans. */
+export function instanceNames(db: Db, board: string, workflow?: string) {
+  return db.prepare<[string, string | null, string | null], { id: string; name: string | null }>(
+    `SELECT instance_id AS id, name FROM kanban_workflow_instances
+      WHERE board = ? AND (? IS NULL OR name = ?) ORDER BY name IS NULL, name`,
+  ).all(board, workflow ?? null, workflow ?? null);
+}
+
 /**
  * The phases of the members of a board's newest `limit` instances, as
  * `instancesOn` reads them, in one aggregate query: by instance, how many
  * members are in each phase. An instance with no member is absent.
  */
-export function memberPhases(db: Db, board: string, limit: number): Map<string, Array<{ phase: Phase; n: number }>> {
+export function memberPhases(db: Db, board: string, limit: number, workflow?: string): Map<string, Array<{ phase: Phase; n: number }>> {
   const rows = db
-    .prepare<[string, number], { instance_id: string; phase: Phase; n: number }>(
+    .prepare<[string, string | null, string | null, number], { instance_id: string; phase: Phase; n: number }>(
       `SELECT m.instance_id, t.phase, count(*) AS n
          FROM kanban_workflow_tasks m JOIN kanban_tasks t ON t.task_id = m.task_id
-        WHERE m.instance_id IN (SELECT instance_id FROM kanban_workflow_instances WHERE board = ?
+        WHERE m.instance_id IN (SELECT instance_id FROM kanban_workflow_instances WHERE board = ? AND (? IS NULL OR name = ?)
                                  ORDER BY created_at DESC, rowid DESC LIMIT ?)
         GROUP BY m.instance_id, t.phase`,
     )
-    .all(board, limit);
+    .all(board, workflow ?? null, workflow ?? null, limit);
   const out = new Map<string, Array<{ phase: Phase; n: number }>>();
   for (const r of rows) out.set(r.instance_id, [...(out.get(r.instance_id) ?? []), { phase: r.phase, n: r.n }]);
   return out;
@@ -1210,22 +1245,22 @@ export function memberPhases(db: Db, board: string, limit: number): Map<string, 
  * pending rows: by instance, how many wait, and how many were skipped, settled
  * or not. An instance with no pending row is absent; none on a database before 015.
  */
-export function unmadeSteps(db: Db, board: string, limit: number): Map<string, { waiting: number; skippedUnsettled: number; skippedSettled: number }> {
+export function unmadeSteps(db: Db, board: string, limit: number, workflow?: string): Map<string, { waiting: number; skippedUnsettled: number; skippedSettled: number }> {
   const out = new Map<string, { waiting: number; skippedUnsettled: number; skippedSettled: number }>();
   if (!hasRouting(db)) return out;
   const rows = db
-    .prepare<[string, number], { instance_id: string; waiting: number; unsettled: number; settled: number }>(
+    .prepare<[string, string | null, string | null, number], { instance_id: string; waiting: number; unsettled: number; settled: number }>(
       `SELECT p.instance_id,
               sum(p.state = 'waiting') AS waiting,
               sum(p.state = 'skipped' AND s.ref IS NULL) AS unsettled,
               sum(p.state = 'skipped' AND s.ref IS NOT NULL) AS settled
          FROM kanban_workflow_pending p
          LEFT JOIN kanban_workflow_settled s ON s.instance_id = p.instance_id AND s.step = p.step AND s.ref = p.step
-        WHERE p.instance_id IN (SELECT instance_id FROM kanban_workflow_instances WHERE board = ?
+        WHERE p.instance_id IN (SELECT instance_id FROM kanban_workflow_instances WHERE board = ? AND (? IS NULL OR name = ?)
                                  ORDER BY created_at DESC, rowid DESC LIMIT ?)
         GROUP BY p.instance_id`,
     )
-    .all(board, limit);
+    .all(board, workflow ?? null, workflow ?? null, limit);
   for (const r of rows) out.set(r.instance_id, { waiting: r.waiting, skippedUnsettled: r.unsettled, skippedSettled: r.settled });
   return out;
 }

@@ -1,3 +1,4 @@
+import { statsText } from './stats.js';
 import { timingSafeEqual } from 'node:crypto';
 import { forDisplay } from '../channel/escape.js';
 import { mentionedPerson } from '../channel/mentions.js';
@@ -20,6 +21,7 @@ import {
 } from './chat-parse.js';
 import {
   label,
+  chatStats,
   renderBoards,
   renderCardOutcome,
   renderGateFailure,
@@ -133,6 +135,7 @@ const REPORTED: ReadonlySet<string> = new Set(REPORTED_OUTCOMES);
 /** Who may run each command (spec §9.1, §10); a person's own reports check who is named, below. */
 const TIERS: Readonly<Record<KanbanCommand['verb'], Tier>> = {
   help: 'talk',
+  stats: 'talk',
   new: 'operate',
   list: 'talk',
   show: 'talk',
@@ -345,8 +348,15 @@ export class KanbanChat {
     switch (command.verb) {
       case 'help':
         return renderHelp();
+      case 'stats': {
+        const service = this.#deps.service;
+        const selected = command.board ?? service.chatBoard(chatAt(key)).name;
+        if (!service.boardNamed(selected)) return refused({ ok: false, code: 'unknown_board', message: `there is no board ${visible(selected)}` });
+        const page = chatStats(service.stats(selected, command.workflow), command.offset, this.#nameOf);
+        return statsText(page, label).join('\n');
+      }
       case 'list': {
-        // A board named by `board:`, archived ones included, the chat's own unchanged (workflows spec §19.5).
+        // A board named by `--board`, archived ones included, the chat's own unchanged (workflows spec §19.5).
         if (command.board !== undefined) {
           const named = this.#deps.service.boardNamed(command.board);
           if (named === undefined) return refused({ ok: false, code: 'unknown_board', message: `there is no board ${visible(command.board)}` });
@@ -520,7 +530,7 @@ export class KanbanChat {
         });
       }
       case 'workflow instances': {
-        // A board named by `board:`, archived ones included, the chat's own unchanged, as task list's (workflows spec §19.5).
+        // A board named by `--board`, archived ones included, the chat's own unchanged, as task list's (workflows spec §19.5).
         let on = board.name;
         let named = false;
         if (command.board !== undefined) {

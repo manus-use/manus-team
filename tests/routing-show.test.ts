@@ -81,6 +81,9 @@ describe('workflow show of a routed instance', () => {
     const id = await staged();
     const r = service.instance(id);
     if (!r.ok) throw new Error(r.message);
+    const stats = service.stats('vi', 'vi-workflow');
+    expect(stats.total_tasks).toBe(r.view.members.length);
+    expect(stats.by_workflow).toMatchObject([{ name: 'vi-workflow', counts: { [r.view.status]: 1 } }]);
     const text = renderInstance(r.view, 'vi', (a) => (a === null ? 'nobody' : `role ${a.name}`), () => undefined);
     // The flow diagram first, in a code block, unescaped (flow diagram spec §3.3).
     expect(anon(text).split('\n').slice(0, 14)).toEqual([

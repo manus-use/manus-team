@@ -7,7 +7,7 @@ Board agents still execute work. This amends the shell rules in tier grants §6.
 9 and 13. It needs no migration, new human tier, configuration switch or new daemon.
 
 [Chat dispatch](2026-12-22-chat-kanban-dispatch-design.md) extends these defaults for roles
-that opt in. All seven reads and the human slash-command fallback remain available.
+that opt in. All reads and the human slash-command fallback remain available.
 
 ## 1. Choice
 
@@ -31,6 +31,7 @@ These commands return structured data. The same queries accept --json.
 
 | Agent command after mt kanban | Result |
 | --- | --- |
+| stats [--board NAME] [--workflow NAME] | Task counts by status and assignee and instance counts by workflow across the full board |
 | board list [all] | Board names, current and archived flags, and task counts by stored phase |
 | task list [status or all] | Active tasks by default, using chat's display statuses |
 | task show ID | Status, assignment, reason for waiting or blocking, dependencies and handoff |
@@ -55,13 +56,13 @@ record a Kanban event. Never open the terminal's database as a fallback.
 
 **Revised decision.** Follow the [Kanban board model](2026-11-02-kanban-design.md#16-boards).
 Boards organize queues. A sender with talk permission can already read across boards in chat.
-The same visibility applies to the seven agent queries. A subscription determines where updates
+The same visibility applies to the agent queries. A subscription determines where updates
 go. It is unnecessary for a read. This replaces the initial followed-task exception.
 
 - `board list` returns active boards and the current board even if archived. Add `all` to
   include every archived board. Omit workspace and operator metadata. Counts are by stored
   phase. Use task list for detailed display statuses.
-- Task lists, workflow catalogs, instance lists and previews default to the shared conversation
+- Stats, task lists, workflow catalogs, instance lists and previews default to the shared conversation
   board at query time. A single `--board <name>` selects another queue for just that query.
   For a team-wide question, page through board list and query relevant boards individually.
   The word `all` on task list means every status within one board.
@@ -133,9 +134,14 @@ or dependency lists. Never repeat a failed preview's raw diagnostic, which can n
 workflows or people. Preview takes repeated --param arguments using the terminal's value
 syntax and returns a summary, never a file suitable for apply.
 
+Stats uses one database snapshot. It groups task facts by current assignee and derives the
+same display statuses as task list. Workflow counts include all instances on the selected
+board and account for deferred steps. Filtering by workflow includes only member tasks.
+Chat pages the assignee and workflow rows together in groups of 12 and repeats overall totals.
+
 ### Round 5. Check integration and rollout
 
-Use a dedicated socket envelope with exactly chat_read (one of the seven verbs), token and args
+Use a dedicated socket envelope with exactly chat_read (one of the allowed read verbs), token and args
 (an array of strings). Reject mixed envelopes, invalid flags and extra arguments. Each read
 returns one JSON object with ok and either the result or code and message. The CLI reports
 failure with a nonzero exit. Preserve the wake CLI's existing text and JSON. A turn the board

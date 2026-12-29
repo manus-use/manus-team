@@ -10,6 +10,7 @@ import { LIST_FILTERS, USAGE } from './chat-parse.js';
 import { describeReported } from './commit.js';
 import { FLOW_TOO_LARGE, flowFor, type FlowTask } from './flow.js';
 import { laterCount, laterLines, type Plan } from './routing.js';
+import type { BoardStats } from './stats.js';
 import type { DisplayStatus } from './status.js';
 import { DEFAULT_BOARD, REPORTED_OUTCOMES, type Assignee, type DeferredState, type DeferredWhy, type FailedGate, type GateRow, type KanbanEvent, type RunOutcome, type RunRow, type TaskRow, type TodoStatus, type Waiting } from './types.js';
 
@@ -97,6 +98,23 @@ function tail(text: string, max: number): string {
  * two people of one name (spec §9.3).
  */
 export type NameOf = (principal: string) => string | undefined;
+
+/** Bound chat replies even on boards with many assignees or workflows. Page
+ * the two sections in display order, repeating the complete totals. */
+export function chatStats(stats: BoardStats, offset: number, nameOf: NameOf) {
+  const { by_assignee, by_workflow } = stats;
+  const count = by_assignee.length + by_workflow.length;
+  const end = offset + 12;
+  const rows = by_assignee.slice(offset, end).map(({ assignee, counts }) => {
+    if (assignee?.kind !== 'human') return { assignee, counts };
+    const display = nameOf(assignee.name) || 'person';
+    const safe = named(masked(display), () => 'person').replace(/\s+/g, ' ').trim();
+    return { assignee: { ...assignee, name: head(safe, 60, '…') || 'person' }, counts };
+  });
+  const start = Math.max(0, offset - by_assignee.length);
+  const workflows = by_workflow.slice(start, Math.max(0, end - by_assignee.length));
+  return { ...stats, by_assignee: rows, by_workflow: workflows, count, next_offset: end < count ? end : null };
+}
 
 /** How long a person's name may be in chat: a label's cut. */
 const NAME_MAX = 80;
@@ -191,6 +209,7 @@ export function renderHelp(): string {
   const reviewer = 'its reviewer, or an operator';
   const lines: Array<[string, string]> = [
     [USAGE.help, talk],
+    [USAGE.stats, talk],
     [USAGE.new, operate],
     [USAGE.list, talk],
     [USAGE.show, talk],
@@ -228,7 +247,7 @@ export function renderHelp(): string {
     "Name a person with an @-mention: they are sent the task as a card, in the task's thread when they are in its group, else by direct message, with Done and Block, or a review with Approve and Request changes. A person named may comment on, and report on, their own task.",
     "A task with a `reviewer:` is reviewed before it is done: its assignee's done, or its agent's, goes to the reviewer. An operator may answer any review, ending a reviewer role's run.",
     'The chat a task is created in hears when it is done, needs review, has changes requested, blocks, is retried after a failure, gives up, or is stranded, and who a person was given it.',
-    "A board is a queue of tasks of its own. Each chat is on one, `default` until `/kanban board use` moves it, and its `/kanban task new` and `/kanban task list` act on that board, though `/kanban task list board:<name>` lists another; a task's follow-ups and parents are on its board.",
+    "A board is a queue of tasks of its own. Each chat is on one, `default` until `/kanban board use` moves it, and its `/kanban task new` and `/kanban task list` act on that board, though `/kanban task list --board <name>` lists another; a task's follow-ups and parents are on its board.",
     "A workflow is a graph of tasks written once, in a file the operator keeps; a start makes all of its tasks at once, on the board its file names, else on this chat's board, and this chat hears each of them.",
   ].join('\n');
 }
@@ -258,7 +277,7 @@ export function renderList(
 ): string {
   // A board named by `board:` is always named, `default` too, and its hints carry it (workflows spec §19.5).
   const on = board === DEFAULT_BOARD && named === undefined ? '' : ` on board ${label(board)}`;
-  const also = named === undefined ? '' : ` board:${board}`;
+  const also = named === undefined ? '' : ` --board ${board}`;
   const header = named?.archived === true ? [`Board **${label(board)}** is archived: nothing is added to it.`] : [];
   const ordered = listed(entries, filter);
   if (ordered.length === 0) {
@@ -1161,7 +1180,7 @@ export function renderStarted(reply: StartedReply, where: 'thread' | 'chat', who
   // Named when not default, or not the chat's; on another board than the chat's, pointed to (workflows spec §19.3).
   const elsewhere = chatBoard !== undefined && instance.board !== chatBoard;
   const board = instance.board === DEFAULT_BOARD && !elsewhere ? '' : `, on board **${label(instance.board)}**`;
-  const pointer = elsewhere ? [`Its tasks are on board **${label(instance.board)}**: \`/kanban task list board:${instance.board}\` lists that board.`] : [];
+  const pointer = elsewhere ? [`Its tasks are on board **${label(instance.board)}**: \`/kanban task list --board ${instance.board}\` lists that board.`] : [];
   const lines = tasks.map((t) => {
     const assignee = t.assignee === null ? 'nobody yet' : whom({ kind: t.assigneeKind === 'human' ? 'human' : 'role', name: t.assignee });
     return `- ${id(t.taskId)} ${titleText(t.title, nameOf, WORKFLOW_TITLE_MAX)}, for ${assignee}`;
@@ -1228,7 +1247,7 @@ export function membersDone(s: { status: string; done: number; total: number }):
   return `${s.done} of ${s.total} ${s.status === 'archived' ? 'finished' : 'done'}`;
 }
 
-/** `/kanban workflow instances [all] [board:<name>]` (workflows spec §10, §19.5): the board's instances, newest first, at most 30 lines. */
+/** `/kanban workflow instances [all] [--board <name>]` (workflows spec §10, §19.5): the board's instances, newest first, at most 30 lines. */
 export function renderInstances(
   summaries: readonly { instance: { instanceId: string; name: string | null; createdBy: string; createdAt: number }; status: string; done: number; total: number; blocked: number }[],
   opts: {
@@ -1242,7 +1261,7 @@ export function renderInstances(
   },
 ): string {
   const on = opts.board === DEFAULT_BOARD && opts.named !== true ? '' : ` on board **${label(opts.board)}**`;
-  const again = opts.named === true ? ` board:${opts.board}` : '';
+  const again = opts.named === true ? ` --board ${opts.board}` : '';
   const past = opts.total > opts.read ? [`Only the ${opts.read} newest are read; an older instance is shown by its id, with \`/kanban workflow show\`.`] : [];
   if (summaries.length === 0) {
     return [

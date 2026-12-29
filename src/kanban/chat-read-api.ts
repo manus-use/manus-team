@@ -4,7 +4,8 @@ import { nameProblem } from '../names.js';
 import { redactKnownSecrets } from '../secrets.js';
 import type { BindingKey, Principal } from '../types.js';
 import { LIST_FILTERS } from './chat-parse.js';
-import { chatTaskBody, listed, named, type NameOf } from './chat-render.js';
+import { parseStats } from './stats.js';
+import { chatStats, chatTaskBody, listed, named, type NameOf } from './chat-render.js';
 import { personPrincipal } from './people.js';
 import type { ChatReadTokens } from './chat-read-tokens.js';
 import { cutToBytes } from './limits.js';
@@ -13,17 +14,17 @@ import type { TaskRow } from './types.js';
 
 /** The chat read protocol is deliberately smaller than talk tier. No CLI or
  * human command is dispatched here. See the chat Kanban reads design §6. */
-export const CHAT_READS = ['board list', 'task list', 'task show', 'workflow list', 'workflow instances', 'workflow show', 'workflow preview'] as const;
+export const CHAT_READS = ['stats', 'board list', 'task list', 'task show', 'workflow list', 'workflow instances', 'workflow show', 'workflow preview'] as const;
 type Verb = typeof CHAT_READS[number];
 interface Deps {
   db: Db;
-  service: Pick<KanbanService, 'chatBoard' | 'boardNamed' | 'boards' | 'list' | 'show' | 'workflows' | 'instances' | 'instance' | 'previewWorkflow'>;
+  service: Pick<KanbanService, 'chatBoard' | 'boardNamed' | 'boards' | 'stats' | 'list' | 'show' | 'workflows' | 'instances' | 'instance' | 'previewWorkflow'>;
   tokens: Pick<ChatReadTokens, 'reader'>;
   canTalk(sender: Principal, key: BindingKey): boolean;
   nameOf: NameOf;
 }
 
-const BAD = { ok: false, code: 'bad_request', message: 'Invalid chat board query. Check the verb, arguments and flags.' };
+const BAD = { ok: false, code: 'bad_request', message: 'Invalid chat board query. Check the arguments. Use --board NAME to select a board.' };
 const DENIED = { ok: false, code: 'unauthorized', message: 'This turn cannot read the board.' };
 const MISSING = { ok: false, code: 'not_found', message: 'No such item is visible here.' };
 const OTHER = { ok: false, code: 'other_board', message: 'This item belongs to another board. Check the board name.' };
@@ -35,6 +36,11 @@ function page<T>(rows: readonly T[], offset: number, select: (row: T) => unknown
 }
 
 function parseQuery(verb: Verb, args: string[]) {
+  if (verb === 'stats') {
+    const stats = parseStats(args, 'agent');
+    if (!stats) return;
+    return { word: undefined, offset: stats.offset, pairs: [], asked: stats.board, workflow: stats.workflow };
+  }
   const { positionals, values } = parseArgs({
     args, strict: true, allowPositionals: true,
     options: {
@@ -57,7 +63,7 @@ function parseQuery(verb: Verb, args: string[]) {
     if (eq <= 0) return;
     pairs.push({ key: param.slice(0, eq), value: param.slice(eq + 1) });
   }
-  return { word, offset, pairs, asked };
+  return { word, offset, pairs, asked, workflow: undefined };
 }
 
 function progress({ instance, status, total, done, blocked }: InstanceSummary) {
@@ -130,6 +136,8 @@ export class ChatReadApi {
       created_at: task.createdAt, closed_at: task.closedAt,
     });
     switch (verb) {
+      case 'stats':
+        return { ...result, ...chatStats(service.stats(board, query.workflow), offset, this.deps.nameOf) };
       case 'board list': {
         if (word !== undefined && word !== 'all') return BAD;
         const boards = service.boards({ archived: word === 'all', including: current });

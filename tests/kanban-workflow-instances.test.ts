@@ -85,6 +85,36 @@ describe('workflows', () => {
   });
 });
 
+describe('board stats', () => {
+  it('counts older instances and keeps workflow membership separate from standalone tasks', () => {
+    const first = start();
+    for (const t of first.tasks) archive(h.db, t.taskId, ALICE, NOW);
+    const other = start();
+    block(h.db, other.tasks[0]!.taskId, { kind: 'person', principal: ALICE }, { kind: 'needs_input', reason: 'why?' }, NOW);
+    for (let i = 0; i < 199; i++) start();
+    expect(service.instances('default', true).read).toBe(200);
+    expect(createTask(h.db, { title: 'standalone', createdBy: ALICE, createdVia: VIA }, NOW).ok).toBe(true);
+    const spy = vi.spyOn(h.db, 'prepare');
+    const stats = service.stats('default', 'vendor-eval');
+    expect(spy.mock.calls.length).toBeLessThan(10);
+    spy.mockRestore();
+    expect(stats).toMatchObject({ total_tasks: 804, total_instances: 201, by_status: { archived: 4, blocked: 1 },
+      by_workflow: [{ name: 'vendor-eval', counts: { running: 199, blocked: 1, archived: 1, done: 0 } }] });
+    expect(service.stats('default')).toMatchObject({ total_tasks: 805, total_instances: 201 });
+    expect(service.stats('default').by_assignee).toContainEqual(expect.objectContaining({ assignee: null }));
+  }, 20000);
+
+  it('matches displayed statuses with dependencies, completed parents and a live run', () => {
+    const w = start();
+    finish(w.tasks[0]!.taskId);
+    claimed(h.db, w.tasks[1]!.taskId);
+    const counts = service.stats('default').by_status;
+    expect(counts).toMatchObject({ done: 1, running: 1, ready: 1, todo: 1 });
+    const entries = service.list('default');
+    for (const [status, n] of Object.entries(counts)) expect(n).toBe(entries.filter((e) => e.status === status).length);
+  });
+});
+
 describe('instances', () => {
   it('lists the running and blocked by default, newest first, and every one with all', () => {
     const a = start();

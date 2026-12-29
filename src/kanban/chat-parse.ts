@@ -1,5 +1,6 @@
+import { parseStats } from './stats.js';
 import { forDisplay } from '../channel/escape.js';
-import { NAME_PATTERN } from '../names.js';
+import { NAME_PATTERN, nameProblem } from '../names.js';
 import { redactKnownSecrets } from '../secrets.js';
 import { stripControl } from '../text.js';
 import type { DisplayStatus } from './status.js';
@@ -61,6 +62,7 @@ export interface NewTaskCommand {
 
 export type KanbanCommand =
   | { verb: 'help' }
+  | { verb: 'stats'; board: string | undefined; workflow: string | undefined; offset: number }
   | NewTaskCommand
   | { verb: 'list'; filter: DisplayStatus | 'all' | undefined; board?: string }
   | { verb: 'show'; taskId: string }
@@ -141,8 +143,9 @@ export function typed(verb: KanbanCommand['verb']): string {
 /** Each verb's usage line, as `/kanban help` shows it. */
 export const USAGE = {
   help: '/kanban help',
+  stats: '/kanban stats [--board <name>] [--workflow <name>] [--offset <n>]',
   new: '/kanban task new <title>, then lines assignee:, reviewer:, workspace:, parent:, outcome:, verify:, constraints:, boundaries:, stop when:, wake:, and the body',
-  list: `/kanban task list [${LIST_FILTERS.join('|')}] [board:<name>]`,
+  list: `/kanban task list [${LIST_FILTERS.join('|')}] [--board <name>]`,
   show: '/kanban task show <task>',
   assign: '/kanban task assign <task> <role or @person>',
   link: '/kanban task link <parent> <child>',
@@ -166,7 +169,7 @@ export const USAGE = {
   'board set': '/kanban board set <name> max_running <number|none>, or workspace <workspace|none>',
   'board archive': '/kanban board archive <name>',
   'workflow list': '/kanban workflow list',
-  'workflow instances': '/kanban workflow instances [all] [board:<name>]',
+  'workflow instances': '/kanban workflow instances [all] [--board <name>]',
   'workflow show': '/kanban workflow show <instance>',
   'workflow preview': '/kanban workflow preview <name> key=value ...',
   'workflow start': '/kanban workflow start <name> key=value ...',
@@ -317,6 +320,12 @@ export function parseKanban(arg: string, mentions: readonly string[] = []): Pars
     case '':
     case 'help':
       return { ok: true, command: { verb: 'help' } };
+    case 'stats': {
+      const parsed = parseStats(rest.trim() ? rest.trim().split(/\s+/) : [], 'chat');
+      if (!parsed) return usage('stats');
+      const { board, workflow, offset } = parsed;
+      return { ok: true, command: { verb: 'stats', board, workflow, offset } };
+    }
     case 'task':
       return parseTask(rest);
     case 'gate':
@@ -330,6 +339,25 @@ export function parseKanban(arg: string, mentions: readonly string[] = []): Pars
   }
 }
 
+/** Board selection for both lists, with the optional filter on either side. */
+function listArgs(text: string) {
+  const tokens = text.trim() ? text.trim().split(/\s+/) : [];
+  let board: string | undefined;
+  let filter: string | undefined;
+  for (let i = 0; i < tokens.length; i++) {
+    const word = tokens[i]!;
+    if (word === '--board' || word.startsWith('--board=')) {
+      if (board !== undefined) return;
+      board = word === '--board' ? tokens[++i] : word.slice('--board='.length);
+      if (!board || nameProblem('board', board)) return;
+    } else {
+      if (filter !== undefined) return;
+      filter = word.toLowerCase();
+    }
+  }
+  return { filter, ...(board !== undefined && { board }) };
+}
+
 /** `/kanban task <verb> …` (spec §9.1). */
 function parseTask(text: string): ParsedKanban {
   const [rawVerb, rest] = shift(text.replace(START_ZW, '$1'));
@@ -338,23 +366,11 @@ function parseTask(text: string): ParsedKanban {
     case 'new':
       return parseNew(rest);
     case 'list': {
-      // At most a filter and a `board:<name>`, one token, in either order (workflows spec §19.5).
-      const w = rest.trim() === '' ? [] : rest.trim().split(/\s+/);
-      if (w.length > 2) return usage('list');
-      let filter: DisplayStatus | 'all' | undefined;
-      let board: string | undefined;
-      for (const word of w) {
-        const named = /^board:(.*)$/i.exec(word);
-        if (named !== null) {
-          if (board !== undefined || named[1] === '' || named[1] === undefined) return usage('list');
-          board = named[1];
-          continue;
-        }
-        const known = LIST_FILTERS.find((f) => f === word.toLowerCase());
-        if (filter !== undefined || known === undefined) return usage('list');
-        filter = known;
-      }
-      return { ok: true, command: { verb: 'list', filter, ...(board === undefined ? {} : { board }) } };
+      const args = listArgs(rest);
+      if (!args) return usage('list');
+      const filter = LIST_FILTERS.find((f) => f === args.filter);
+      if (args.filter !== undefined && filter === undefined) return usage('list');
+      return { ok: true, command: { verb: 'list', ...args, filter } };
     }
     case 'show':
     case 'stop':
@@ -586,22 +602,10 @@ function parseWorkflow(text: string, mentions: readonly string[]): ParsedKanban 
     case 'list':
       return words(rest, 0) === undefined ? usage('workflow list') : { ok: true, command: { verb: 'workflow list' } };
     case 'instances': {
-      // At most `all` and a `board:<name>`, one token, in either order, as task list takes them (workflows spec §19.5).
-      const w = rest.trim() === '' ? [] : rest.trim().split(/\s+/);
-      if (w.length > 2) return usage('workflow instances');
-      let all = false;
-      let board: string | undefined;
-      for (const word of w) {
-        const named = /^board:(.*)$/i.exec(word);
-        if (named !== null) {
-          if (board !== undefined || named[1] === '' || named[1] === undefined) return usage('workflow instances');
-          board = named[1];
-          continue;
-        }
-        if (all || word.toLowerCase() !== 'all') return usage('workflow instances');
-        all = true;
-      }
-      return { ok: true, command: { verb: 'workflow instances', all, ...(board === undefined ? {} : { board }) } };
+      const args = listArgs(rest);
+      if (!args || (args.filter !== undefined && args.filter !== 'all')) return usage('workflow instances');
+      const { filter, ...board } = args;
+      return { ok: true, command: { verb: 'workflow instances', all: filter === 'all', ...board } };
     }
     case 'show':
     case 'archive': {

@@ -10,6 +10,7 @@ import { migrate, openDb, type Db } from '../src/db/open.js';
 import { listenWorker, workerSocketPath, type WorkerServer } from '../src/kanban/socket.js';
 import { clearSecrets } from '../src/secrets.js';
 import { SCHEMA_DIR } from './helpers/db.js';
+import { newTask } from './helpers/kanban.js';
 import { mtFixture, type MtFixture } from './helpers/mt.js';
 
 /**
@@ -65,6 +66,51 @@ async function listening(): Promise<void> {
     return { ok: true };
   });
 }
+
+describe('mt kanban stats', () => {
+  it('prints status, assignee and workflow totals or JSON for one board without nudging', async () => {
+    await mt(['board', 'create', 'vi']);
+    newTask(gateway, { board: 'vi', title: 'sensitive title' });
+    newTask(gateway);
+    await listening();
+    const report = await mt(['stats', '--board', 'vi']);
+    expect(report.code).toBe(0);
+    expect(report.out).toMatch(/By status:[\s\S]*ready\s+1/);
+    expect(report.out).toContain('By assignee:\n  implementer  ready=1');
+    expect(report.out).toContain('By workflow:\n  (none)');
+    expect(report.out).not.toContain('sensitive title');
+    const json = await mt(['stats', '--board=vi', '--json']);
+    expect(JSON.parse(json.out)).toMatchObject({ ok: true, board: 'vi', total_tasks: 1, total_instances: 0,
+      by_status: { ready: 1, todo: 0 }, by_assignee: [{ assignee: { kind: 'role', name: 'implementer' } }] });
+    expect(JSON.parse((await mt(['stats', '--json'])).out)).toMatchObject({ board: 'default', total_tasks: 1 });
+    expect(JSON.parse((await mt(['stats', '--workflow', 'unused', '--json'])).out)).toMatchObject({ total_tasks: 0 });
+    expect(requests).toEqual([]);
+  });
+
+  it('rejects missing and ambiguous selectors and refuses board runs and cron fires', async () => {
+    expect(JSON.parse((await mt(['stats', '--board', 'missing', '--json'])).out)).toMatchObject({ code: 'unknown_board' });
+    for (const args of [['--board'], ['--board', 'a', '--board', 'b'], ['--workflow='], ['all'], ['--offset', '1']]) {
+      expect((await mt(['stats', ...args])).code).toBe(2);
+    }
+    for (const args of [['task', 'list'], ['workflow', 'instances'], ['stats']]) {
+      for (const legacy of ['board:vi', 'BOARD:vi']) {
+        expect(await mt([...args, legacy])).toMatchObject({ code: 2, err: expect.stringContaining('--board') });
+      }
+      expect((await mt([...args, '--board', 'vi', '--board', 'default'])).code).toBe(2);
+    }
+    for (const env of [{ MT_KANBAN_RUN: 'r_test' }, { MT_CRON_FIRE: '1' }]) {
+      expect(JSON.parse((await mt(['stats', '--json'], env)).out)).toMatchObject({ code: 'operator_command' });
+    }
+  });
+
+  it('passes the single-word command and all flags through the chat read socket', async () => {
+    await listening();
+    const flags = ['--board', 'default', '--workflow', 'vendors'];
+    const r = await mt(['stats', ...flags], { MT_KANBAN_CHAT_TOKEN: 'test', MT_KANBAN_SOCKET: workerSocketPath(f.home) });
+    expect(r.code).toBe(0);
+    expect(requests).toEqual([{ chat_read: 'stats', args: flags, token: 'test' }]);
+  });
+});
 
 describe('mt kanban board', () => {
   it('creates, sets, lists and archives a board, as the operator', async () => {

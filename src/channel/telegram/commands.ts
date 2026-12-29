@@ -1,10 +1,11 @@
 import type { KanbanCommands } from '../../core/router.js';
+import { statsText, type BoardStats } from '../../kanban/stats.js';
 import { CHAT_READS, type ChatReadApi } from '../../kanban/chat-read-api.js';
 import { truncate } from '../escape.js';
 import { record } from './adapter.js';
 
 const READ_HELP = [
-  'Kanban is read-only here. Try /kanban board list, /kanban task list, /kanban task show ID,',
+  'Kanban is read-only here. Try /kanban stats, /kanban board list, /kanban task list, /kanban task show ID,',
   '/kanban workflow list, /kanban workflow instances or /kanban workflow show ID.',
   'Add --board NAME to choose a board for a query.',
 ].join(' ');
@@ -22,6 +23,7 @@ export function telegramHelp(reads: boolean, cron = false, dispatch = false): st
 
 function format(answer: Record<string, unknown>): string {
   if (answer.ok !== true) return String(answer.message ?? 'Board query unavailable.');
+  if ('by_status' in answer) return statsText(answer as BoardStats).join('\n');
   const lines = ['Board ' + String(answer.board)];
   if (record(answer.task)) {
     const t = answer.task;
@@ -50,8 +52,9 @@ export function telegramBoard(api: ChatReadApi | undefined): KanbanCommands {
   return {
     async run(arg, message, key) {
       if (!api) return { text: 'Telegram board reads are disabled.' };
-      const [group, action, ...args] = arg.trim().split(/\s+/);
-      const verb = group + ' ' + action;
+      const [group, ...rest] = arg.trim().split(/\s+/);
+      const verb = group === 'stats' ? group : group + ' ' + rest[0];
+      const args = group === 'stats' ? rest : rest.slice(1);
       if (!CHAT_READS.some((v) => v === verb)) return { text: READ_HELP };
       return { text: format(api.command(key, message.sender, verb, args)) };
     },

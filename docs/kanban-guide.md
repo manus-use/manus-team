@@ -56,7 +56,7 @@ reports on their own task.
 
 | Who | Commands |
 |---|---|
-| Anyone at talk tier | `/kanban help`, `task list`, `task show`, `task comment`, `gate list`, `board list` |
+| Anyone at talk tier | `/kanban help`, `stats`, `task list`, `task show`, `task comment`, `gate list`, `board list` |
 | Operators | `/kanban task new`, `task assign`, `task link`, `task workspace`, `task unblock`, `task stop`, `task archive`, `gate add`, `gate remove`, `board create`, `board use`, `board set`, `board archive`, and every talk-tier command |
 | The person a task is assigned to | `/kanban task done`, `task block` and `task review` on that task, while it is being worked on |
 | The person named as a task's reviewer, or any operator | `/kanban task approve` and `task changes` on that task, while it waits for review |
@@ -757,6 +757,7 @@ to send. The gateway checks your tier when you send it and records the action un
 
 | In a chat agent's shell | What the gateway returns |
 | --- | --- |
+| `mt kanban stats` | Task counts by status and assignee and instance counts by workflow across the entire board. |
 | `mt kanban board list` | Board names, phase counts and the current board. Add `all` to include archived boards. |
 | `mt kanban task list` | Active tasks. Add a status such as `blocked` or `all` for every status. |
 | `mt kanban task show <id>` | Assignment, dependencies, wait or block reason and latest report, when present |
@@ -774,7 +775,7 @@ The agent can list boards, then use `mt kanban task list blocked --board billing
 For several projects it can repeat the query for each relevant board and label the results.
 Boards organize queues. Everyone with talk access can ask about any board, including in groups.
 
-Task lists, workflow lists, instance lists and previews default to the conversation's current
+Stats, task lists, workflow lists, instance lists and previews default to the conversation's current
 board, shared by all threads. `--board <name>` selects another board for that one query.
 Task and workflow instance IDs work across boards without a subscription. Adding `--board`
 to a show command checks that the ID belongs there. The response identifies the result's
@@ -1292,15 +1293,38 @@ A chat is the whole conversation: a group and every thread in it are on one boar
 chat moves with it. Keep each project's group on its project's board; a direct message with the
 bot can move between boards as you need.
 
+### Board statistics
+
+Use `mt kanban stats --board vuln-pipeline` in a terminal or
+`/kanban stats --board vuln-pipeline` in Lark or Telegram. The command is read-only.
+Without `--board`, the terminal uses `default` and chat uses its current board.
+Selecting another board leaves the conversation on its original board.
+
+- **By status** counts every task once, including archived tasks. It uses the same
+  statuses as `task list all`, including zero counts.
+- **By assignee** groups the same tasks by their current assignee. Unassigned tasks
+  have their own row. Only nonzero counts appear on each row.
+- **By workflow** counts instances by name and state across all starts, including those
+  older than the 200 newest. Applied DAGs without a name share a separate row.
+  A workflow can be running while its tasks wait for dependencies.
+
+Add `--workflow vi-exposure` to limit every section to that workflow's instances and
+their member tasks. The filter uses the name stored at start, so historical runs remain
+visible after a definition changes. A name with no matching instances returns zero counts.
+A standalone task or a follow-up outside the instance is excluded by this filter.
+
+Use `--json` for structured output in a terminal. Chat agents always receive JSON.
+Chat returns up to 12 assignee and workflow rows per page. Use the suggested
+`--offset` for more rows. Each page repeats the full task and instance totals.
+
 ### What a board changes
 
 - `/kanban task new` creates the task on this chat's board. The reply names the board, unless it is
   `default`.
 - `/kanban task list` shows this chat's board alone. On a board other than `default`, a line of its
   own names the board above the tasks; on `default` there is none, as before. `all` still means
-  every status, on this board. `/kanban task list board:<name>`, as `/kanban task list blocked
-  board:vi`, shows another board's tasks instead, an archived one's too, and leaves the chat on its
-  board.
+  every status on this board. `/kanban task list blocked --board vi` shows blocked tasks on
+  another board, including an archived board. The old `board:NAME` selector is rejected.
 - `/kanban task show k_…` shows a task on any board, by its id, and names its board once any board
   but `default` is involved.
 - Every other command that names a task (`assign`, `comment`, `approve` and the rest) works on
@@ -1542,7 +1566,7 @@ gateway. The files are read at each preview and start, so an edit needs no resta
   that lands in `assignee` or `reviewer`.
 - **An operator's command**, as `/kanban task new` is: a start starts agents. The tasks go on the
   file's board when it names one, else on this chat's board, and this chat follows every one;
-  the reply names a board that is not this chat's, with `/kanban task list board:<name>` to list
+  the reply names a board that is not this chat's, with `/kanban task list --board <name>` to list
   it; in a group the reply opens a thread of its own, the instance's, where its cards and notices
   go.
 - **One failure refuses the whole start**, naming the task, and nothing is made:
@@ -1557,7 +1581,7 @@ would make, with each task's parents and gates, and makes nothing. Anyone allowe
 
 ```
 /kanban workflow list                 # the workflow files: name, description, params
-/kanban workflow instances [all] [board:<name>]  # this chat's board's instances, or a named board's: running and blocked unless all
+/kanban workflow instances [all] [--board <name>]  # this chat's board's instances, or a named board's: running and blocked unless all
 /kanban workflow show w_…             # one instance: its steps' tasks, and its related tasks apart
 /kanban workflow archive w_…          # archive every task of it
 ```

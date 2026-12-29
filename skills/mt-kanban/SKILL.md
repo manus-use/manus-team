@@ -118,6 +118,7 @@ task with a busy workspace is waiting for capacity. It needs no unblock.
 | Question | Read through the gateway |
 |---|---|
 | Which boards exist? | `mt kanban board list` for names, current board and phase counts. Add `all` to include archived boards. |
+| How many tasks and workflow instances? | `mt kanban stats` for all statuses, assignees and workflows. Use `mt kanban stats --board second --workflow <name>` to count just that workflow's members and instances. |
 | What's blocked elsewhere? | `mt kanban task list blocked --board second` with the requested board's name |
 | What's active? | `mt kanban task list` or `mt kanban task list blocked`. Add `all` instead for every status. |
 | Why is it waiting? | `mt kanban task show <id>` for dependencies, waits, blocks and the latest report |
@@ -128,12 +129,11 @@ task with a busy workspace is waiting for capacity. It needs no unblock.
 
 Check JSON `ok`, page with `--offset N` from `next_offset`, and flag truncation. A preview
 creates nothing. Distinguish initial tasks from later decisions. Reads never move the chat.
-Use `--board <name>` for another board's lists, instances or preview. Show finds IDs across
-boards and checks an explicit board. For team-wide questions, list boards, page through each
-relevant board and label results by board. Leave unrelated projects out of replies.
-On refusal, explain what you couldn't verify. Offer `/kanban task show <id>` or
-`/kanban workflow preview <name> key=value` as appropriate. Never change environment,
-open the database or use another identity to bypass a refusal.
+Stats covers every instance. Keep task and instance counts separate. Never add totals across pages.
+Use `--board <name>` to select a board. Show finds IDs across boards and checks an explicit board.
+For team totals, list boards, query each relevant board and label results by board.
+On refusal, explain the gap. Offer `/kanban task show <id>` or `/kanban workflow preview <name> key=value`.
+Never change environment, open the database or use another identity to bypass a refusal.
 Omit parameters marked `source: sender_union_id` from preview and start. The gateway binds
 them. Never look up, ask for or guess an ID. On `sender_required`, explain that the gateway
 needs a Lark message with a verified sender.

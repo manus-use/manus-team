@@ -9,8 +9,8 @@ import { jsonLine } from './operator.js';
  * distinct envelope. Neither route opens the operator's database. */
 export async function chatKanban(group: string, rest: readonly string[], io: MtIo): Promise<number | undefined> {
   const token = io.env['MT_KANBAN_CHAT_TOKEN'];
-  const [sub, ...args] = rest;
-  const verb = `${group} ${sub}`;
+  const verb = group === 'stats' ? group : `${group} ${rest[0]}`;
+  const args = group === 'stats' ? rest : rest.slice(1);
   const read = CHAT_READS.some((v) => v === verb);
   const dispatch = CHAT_DISPATCH.some((v) => v === verb) && args.some((s) => s === '--turn' || s.startsWith('--turn='));
   if (token === undefined || (!read && !dispatch)) return undefined;

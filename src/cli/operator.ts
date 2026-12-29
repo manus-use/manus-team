@@ -1,3 +1,4 @@
+import { parseStats, statsText } from '../kanban/stats.js';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { listed, previewLines, whenMade } from '../kanban/chat-render.js';
@@ -414,7 +415,7 @@ const BOARD_FLAGS = { ...JSON_FLAG, board: { type: 'string' } } as const;
 
 /** A refusal unless a board of this name exists, archived or not. */
 function noSuchBoard(service: KanbanService, board: string): Outcome | undefined {
-  if (service.boards({ archived: true }).some((s) => s.board.name === board)) return undefined;
+  if (service.boardNamed(board)) return undefined;
   return refused({ code: 'unknown_board', message: `there is no board ${visible(board)}` });
 }
 
@@ -602,9 +603,18 @@ async function create(rest: readonly string[], io: MtIo): Promise<number> {
   );
 }
 
+/** A board list selector has one value, even when the flag follows the status. */
+function listOptions(rest: readonly string[]) {
+  const { values, positionals } = parse(rest, { ...JSON_FLAG, board: { type: 'string', multiple: true } });
+  if ((values.board?.length ?? 0) > 1 || positionals.some((word) => /^board:/i.test(word))) {
+    throw new UsageError('Use --board <name> once to select a board');
+  }
+  return { values: { json: values.json, board: values.board?.[0] }, positionals };
+}
+
 /** `mt kanban task list [<status>|all] [--board <name>]` (spec §9.1): one board's tasks, `default`'s unless named. */
 function list(rest: readonly string[], io: MtIo): Promise<number> {
-  const { values, positionals } = parse(rest, BOARD_FLAGS);
+  const { values, positionals } = listOptions(rest);
   const [word, extra] = positionals;
   const filter = word === undefined ? undefined : LIST_FILTERS.find((f) => f === word.toLowerCase());
   if (extra !== undefined || (word !== undefined && filter === undefined)) {
@@ -893,6 +903,17 @@ function people(rest: readonly string[], io: MtIo): Promise<number> {
 
 /** `mt kanban task …`, `board …`, `workflow …` and `people`, outside a board run: the operator's. */
 export async function operatorCommand(command: string, rest: readonly string[], io: MtIo): Promise<number> {
+  if (command === 'stats') {
+    const args = parseStats(rest, 'operator');
+    if (!args) throw new UsageError('kanban stats takes [--board <name>] [--workflow <name>] [--json]');
+    const selected = args.board ?? DEFAULT_BOARD;
+    return act(io, args.json, 'mt kanban stats', (service) => {
+      const missing = noSuchBoard(service, selected);
+      if (missing) return missing;
+      const stats = service.stats(selected, args.workflow);
+      return { ok: true, lines: statsText(stats, (name) => line(name, 80)), json: stats };
+    }, { workflows: true });
+  }
   if (command === 'people') return people(rest, io);
   if (command === 'board') return board(rest, io);
   if (command === 'task') return task(rest, io);
@@ -1196,7 +1217,7 @@ function listWorkflowFiles(rest: readonly string[], io: MtIo): Promise<number> {
 
 /** `mt kanban workflow instances [all] [--board]` (workflows spec §10): `default`'s unless named. */
 function instances(rest: readonly string[], io: MtIo): Promise<number> {
-  const { values, positionals } = parse(rest, BOARD_FLAGS);
+  const { values, positionals } = listOptions(rest);
   const [word, extra] = positionals;
   const all = word?.toLowerCase();
   if (extra !== undefined || (all !== undefined && all !== 'all')) throw new UsageError('kanban workflow instances takes at most all');

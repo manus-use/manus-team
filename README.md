@@ -673,6 +673,7 @@ mt update [--check | --yes]
 mt auth grant lark:<union_id> talk|operate [--json]
 mt auth revoke lark:<union_id> [--json]
 mt auth list [--json]
+mt kanban stats [--board <name>] [--workflow <name>] [--json]
 mt kanban board list [all]
 mt kanban board create <name>
 mt kanban board set <name> max_running <number|none>
@@ -733,6 +734,10 @@ a running gateway, through the board's own service, and take effect at once.
   package, and why not.
 - `workspace add` edits `workspaces:` in the config file, keeping its comments, and refuses
   anything the next start would refuse. `--clone` clones into `$MT_HOME/workspaces/<name>`.
+- `mt kanban stats --board vi` counts tasks by status and assignee, then counts workflow
+  instances by name and status across the entire board. Use `--workflow vi-exposure` to
+  restrict all three sections to one workflow. Without `--board`, the terminal uses `default`
+  and chat uses the current board. See [board statistics](docs/kanban-guide.md#board-statistics).
 - The operator's `kanban` commands are chat's `/kanban` commands at a terminal, in the same
   groups, with the same meaning, for whoever runs the gateway: `board list`, `create`, `set` and
   `archive`; `task new`, `list`, `show`, `assign`, `link`, `unblock`, `stop`, `archive` and
@@ -971,7 +976,8 @@ typed without `task`, such as `/kanban new`, is an unknown command.
 | Command | Tier |
 |---|---|
 | `/kanban task new <title>` + lines | operate |
-| `/kanban task list [todo\|ready\|running\|review\|reviewing\|blocked\|done\|archived\|all] [board:<name>]` | talk; without a status, the tasks someone may still act on; with `board:`, another board's, the chat staying on its own |
+| `/kanban stats [--board <name>] [--workflow <name>]` | talk. Counts tasks by status and assignee and instances by workflow. |
+| `/kanban task list [todo\|ready\|running\|review\|reviewing\|blocked\|done\|archived\|all] [--board <name>]` | talk. Lists active tasks by default. Use `--board` for a single query on another board. |
 | `/kanban task show <task>` | talk: the task, its parents and children with their status, its contract, gates, runs, latest output and comments; for a claimable task the dispatcher passes over, a `waiting:` line for each reason |
 | `/kanban task assign <task> <role or @person>` | operate: an undecided run ends `superseded` |
 | `/kanban task link <parent> <child>` | operate: refused for a child past `open`, or with a run open |
@@ -996,7 +1002,7 @@ typed without `task`, such as `/kanban new`, is an unknown command.
 | `/kanban board set <name> max_running <number\|none>`, or `workspace <workspace\|none>` | operate: the board's own limit, inside `kanban.max_running`, or its tasks' default workspace; `none` clears either |
 | `/kanban board archive <name>` | operate: refused while any of its tasks is open, in review or blocked; never `default` |
 | `/kanban workflow list` | talk: the workflow files, each with its params, and each broken one with why |
-| `/kanban workflow instances [all] [board:<name>]` | talk: this chat's board's instances, or a named board's, running and blocked ones unless `all` |
+| `/kanban workflow instances [all] [--board <name>]` | talk: this chat's board's instances, or a named board's, running and blocked ones unless `all` |
 | `/kanban workflow show <instance>` | talk: one instance, a text flow diagram of its steps and their states, then its steps' tasks in order, and its related tasks apart |
 | `/kanban workflow preview <name> key=value ...` | talk: what a start would make, a text flow diagram of its steps, then one line a task; makes nothing |
 | `/kanban workflow start <name> key=value ...` | operate: makes every task of the workflow at once, on this chat's board; this chat hears each |
@@ -1037,7 +1043,7 @@ tasks with its own list, its turn in each dispatcher pass, and optionally its ow
 `max_running`, inside the gateway's, and default workspace. One database and one dispatcher
 serve every board. A board called `default` always exists, holds every task from before boards,
 and is where every chat starts; `/kanban board use` moves a chat, and `/kanban task new` and
-`/kanban task list` act on the chat's board, though `board:<name>` lists another, and a workflow
+`/kanban task list` act on the chat's board, though `--board <name>` lists another, and a workflow
 whose file names a board puts its tasks there. `/kanban task show` and the commands that name a
 task work on any board, by id. A task's follow-ups, its parents and its links stay on its board, and its
 notices go to the chat it was created in, as before. One agent at a time per workspace still

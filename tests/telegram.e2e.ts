@@ -192,7 +192,13 @@ describe('Telegram through the gateway', () => {
   it('allows projected board reads without a write, a Lark identity, or a cron command', async () => {
     const gateway = await start('basic', { reads: true });
     await send(msg(1, '/kanban board list'), msg(2, '/kanban workflow instances'), msg(3, '/kanban task new bad'),
-      msg(4, '/cron list'), msg(5, '/auth list'));
+      msg(4, '/cron list'), msg(5, '/auth list'), msg(6, '/kanban stats --board default'),
+      msg(7, '/kanban task list blocked --board default'), msg(8, '/kanban stats --board missing'),
+      msg(9, '/kanban task list board:default'), msg(10, '/kanban stats board:default'));
+    expect(heard('Use --board NAME')).toBe(true);
+    expect(heard('By status:')).toBe(true);
+    expect(heard('Tasks: 0 · Workflow instances: 0')).toBe(true);
+    expect(heard('No board has that name')).toBe(true);
     expect(heard('Board ')).toBe(true);
     expect(heard('No matching items.')).toBe(true);
     expect(heard('read-only here')).toBe(true);

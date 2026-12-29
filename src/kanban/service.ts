@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { boardStats } from './stats.js';
 import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { isBusy, type Db } from '../db/open.js';
 import * as board from '../db/kanban.js';
@@ -110,7 +111,6 @@ import {
   type Follow,
   type GateRow,
   type KanbanEvent,
-  type Phase,
   type Refusal,
   type Rendering,
   type ReportedBlockKind,
@@ -1810,6 +1810,11 @@ export class KanbanService {
     return busy === undefined ? reached : [...reached, busy];
   }
 
+  /** A board's totals, assignees and workflow instances from the same snapshot. */
+  stats(onBoard: string, workflow?: string) {
+    return this.#db.transaction(() => boardStats(this.#db, onBoard, workflow)).deferred();
+  }
+
   /** Every task on a board -- or on every board -- with its display status (spec §4.1): `/kanban task list`. */
   list(onBoard?: string): BoardEntry[] {
     return boardList(this.#db, onBoard);
@@ -2295,7 +2300,7 @@ export class KanbanService {
     return withBoards(listWorkflows(this.#workflowsDir, this.#workflowFacts()), boards);
   }
 
-  /** A board by its name, archived or not, or undefined (workflows spec §19.5): chat's `task list board:`. */
+  /** A board by its name, archived or not, or undefined (workflows spec §19.5): chat's `task list --board`. */
   boardNamed(name: string): BoardRow | undefined {
     return getBoard(this.#db, name);
   }
@@ -2315,7 +2320,7 @@ export class KanbanService {
     const summaries = instances.map((instance) => ({
       instance,
       ...instanceStatus(
-        (phases.get(instance.instanceId) ?? []).flatMap(({ phase, n }) => Array<Phase>(n).fill(phase)),
+        phases.get(instance.instanceId) ?? [],
         unmade.get(instance.instanceId),
       ),
     }));
